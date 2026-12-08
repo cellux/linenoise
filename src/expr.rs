@@ -1,0 +1,297 @@
+//! Numeric expression parsing and evaluation.
+//!
+//! The grammar supports decimal integers and floats, slot references
+//! (`$name`), unary `+`/`-`, binary `+ - * /`, and parentheses. Rationals
+//! such as `1/4` fall out of ordinary division. Evaluation is per step: a
+//! slot reference resolves to the value that slot holds for the step being
+//! rendered, and a reference that resolves to a rest (`.`) makes the whole
+//! expression a rest.
+
+use crate::error::{Error, Result};
+use crate::util::is_base36;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Expr {
+    Num(f64),
+    Slot(String),
+    Neg(Box<Expr>),
+    Add(Box<Expr>, Box<Expr>),
+    Sub(Box<Expr>, Box<Expr>),
+    Mul(Box<Expr>, Box<Expr>),
+    Div(Box<Expr>, Box<Expr>),
+}
+
+impl Expr {
+    /// The distinct slot references contained in this expression, in order.
+    pub fn slots(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        self.collect_slots(&mut out);
+        out
+    }
+
+    fn collect_slots(&self, out: &mut Vec<String>) {
+        match self {
+            Expr::Num(_) => {}
+            Expr::Slot(name) => {
+                if !out.contains(name) {
+                    out.push(name.clone());
+                }
+            }
+            Expr::Neg(e) => e.collect_slots(out),
+            Expr::Add(a, b) | Expr::Sub(a, b) | Expr::Mul(a, b) | Expr::Div(a, b) => {
+                a.collect_slots(out);
+                b.collect_slots(out);
+            }
+        }
+    }
+}
+
+pub fn parse_expr(source: &str, line: usize) -> Result<Expr> {
+    let mut parser = Parser {
+        bytes: source.as_bytes(),
+        pos: 0,
+        line,
+    };
+    parser.skip_ws();
+    let expr = parser.parse_additive()?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return Err(Error::at(
+            line,
+            format!(
+                "unexpected character '{}' in expression",
+                parser.bytes[parser.pos] as char
+            ),
+        ));
+    }
+    Ok(expr)
+}
+
+struct Parser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    line: usize,
+}
+
+impl Parser<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(b' ') | Some(b'\t')) {
+            self.pos += 1;
+        }
+    }
+
+    fn parse_additive(&mut self) -> Result<Expr> {
+        let mut left = self.parse_multiplicative()?;
+        loop {
+            self.skip_ws();
+            match self.peek() {
+                Some(b'+') => {
+                    self.pos += 1;
+                    let right = self.parse_multiplicative()?;
+                    left = Expr::Add(Box::new(left), Box::new(right));
+                }
+                Some(b'-') => {
+                    self.pos += 1;
+                    let right = self.parse_multiplicative()?;
+                    left = Expr::Sub(Box::new(left), Box::new(right));
+                }
+                _ => break,
+            }
+        }
+        Ok(left)
+    }
+
+    fn parse_multiplicative(&mut self) -> Result<Expr> {
+        let mut left = self.parse_unary()?;
+        loop {
+            self.skip_ws();
+            match self.peek() {
+                Some(b'*') => {
+                    self.pos += 1;
+                    let right = self.parse_unary()?;
+                    left = Expr::Mul(Box::new(left), Box::new(right));
+                }
+                Some(b'/') => {
+                    self.pos += 1;
+                    let right = self.parse_unary()?;
+                    left = Expr::Div(Box::new(left), Box::new(right));
+                }
+                _ => break,
+            }
+        }
+        Ok(left)
+    }
+
+    fn parse_unary(&mut self) -> Result<Expr> {
+        self.skip_ws();
+        match self.peek() {
+            Some(b'+') => {
+                self.pos += 1;
+                self.parse_unary()
+            }
+            Some(b'-') => {
+                self.pos += 1;
+                let inner = self.parse_unary()?;
+                Ok(Expr::Neg(Box::new(inner)))
+            }
+            _ => self.parse_primary(),
+        }
+    }
+
+    fn parse_primary(&mut self) -> Result<Expr> {
+        self.skip_ws();
+        match self.peek() {
+            Some(b'(') => {
+                self.pos += 1;
+                let inner = self.parse_additive()?;
+                self.skip_ws();
+                if self.peek() != Some(b')') {
+                    return Err(Error::at(self.line, "expected ')'"));
+                }
+                self.pos += 1;
+                Ok(inner)
+            }
+            Some(b'$') => {
+                self.pos += 1;
+                let start = self.pos;
+                while self.pos < self.bytes.len()
+                    && is_base36(self.bytes[self.pos] as char)
+                    && self.pos - start < 4
+                {
+                    self.pos += 1;
+                }
+                if self.pos == start {
+                    return Err(Error::at(self.line, "expected a slot name after '$'"));
+                }
+                let name = String::from_utf8_lossy(&self.bytes[start..self.pos]).into_owned();
+                Ok(Expr::Slot(name))
+            }
+            Some(c) if c.is_ascii_digit() || c == b'.' => self.parse_number(),
+            Some(c) => Err(Error::at(
+                self.line,
+                format!("unexpected character '{}' in expression", c as char),
+            )),
+            None => Err(Error::at(self.line, "unexpected end of expression")),
+        }
+    }
+
+    fn parse_number(&mut self) -> Result<Expr> {
+        let start = self.pos;
+        while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+            self.pos += 1;
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+                self.pos += 1;
+            }
+        }
+        let text = std::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| Error::at(self.line, "invalid number"))?;
+        text.parse::<f64>()
+            .map(Expr::Num)
+            .map_err(|_| Error::at(self.line, format!("invalid number '{}'", text)))
+    }
+}
+
+/// Evaluate `expr` for a single step.
+///
+/// `resolve` maps a slot reference to its value for the current step.
+/// Returning `None` from `resolve` means the slot holds a rest (`.`), which
+/// propagates through the expression.
+pub fn eval<F>(expr: &Expr, line: usize, resolve: &F) -> Result<Option<f64>>
+where
+    F: Fn(&str) -> Option<f64>,
+{
+    match expr {
+        Expr::Num(n) => Ok(Some(*n)),
+        Expr::Slot(name) => Ok(resolve(name)),
+        Expr::Neg(e) => Ok(eval(e, line, resolve)?.map(|v| -v)),
+        Expr::Add(a, b) => combine(a, b, line, resolve, |x, y| Ok(x + y)),
+        Expr::Sub(a, b) => combine(a, b, line, resolve, |x, y| Ok(x - y)),
+        Expr::Mul(a, b) => combine(a, b, line, resolve, |x, y| Ok(x * y)),
+        Expr::Div(a, b) => combine(a, b, line, resolve, |x, y| {
+            if y == 0.0 {
+                Err(Error::at(line, "division by zero"))
+            } else {
+                Ok(x / y)
+            }
+        }),
+    }
+}
+
+fn combine<F, G>(a: &Expr, b: &Expr, line: usize, resolve: &F, op: G) -> Result<Option<f64>>
+where
+    F: Fn(&str) -> Option<f64>,
+    G: Fn(f64, f64) -> Result<f64>,
+{
+    match (eval(a, line, resolve)?, eval(b, line, resolve)?) {
+        (Some(x), Some(y)) => op(x, y).map(Some),
+        _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn num(source: &str) -> f64 {
+        let e = parse_expr(source, 1).unwrap();
+        eval(&e, 1, &|_| None).unwrap().unwrap()
+    }
+
+    #[test]
+    fn arithmetic() {
+        assert_eq!(num("1+2*3"), 7.0);
+        assert_eq!(num("(1+2)*3"), 9.0);
+        assert_eq!(num("1/4"), 0.25);
+        assert_eq!(num("-3+1"), -2.0);
+        assert_eq!(num("2*-3"), -6.0);
+        assert_eq!(num(".5*2"), 1.0);
+        assert_eq!(num("10-2-3"), 5.0);
+        assert_eq!(num("+4"), 4.0);
+    }
+
+    #[test]
+    fn division_by_zero_is_an_error() {
+        let e = parse_expr("1/0", 7).unwrap();
+        let err = eval(&e, 7, &|_| None).unwrap_err();
+        assert_eq!(err.line, Some(7));
+    }
+
+    #[test]
+    fn slot_values_resolve() {
+        let e = parse_expr("$a+$b", 1).unwrap();
+        let v = eval(&e, 1, &|name| match name {
+            "a" => Some(2.0),
+            "b" => Some(3.0),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(v, Some(5.0));
+    }
+
+    #[test]
+    fn rest_propagates() {
+        let e = parse_expr("$a+1", 1).unwrap();
+        let v = eval(&e, 1, &|_| None).unwrap();
+        assert_eq!(v, None);
+    }
+
+    #[test]
+    fn slot_names_are_capped() {
+        let e = parse_expr("$abcd", 1).unwrap();
+        assert_eq!(e, Expr::Slot("abcd".to_string()));
+        assert!(parse_expr("$abcde", 1).is_err());
+    }
+
+    #[test]
+    fn rejects_trailing_garbage() {
+        assert!(parse_expr("1+2)", 1).is_err());
+        assert!(parse_expr("1 2", 1).is_err());
+    }
+}
