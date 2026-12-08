@@ -20,6 +20,19 @@ pub fn base36_value(c: char) -> Option<u32> {
     }
 }
 
+/// The largest integer exactly representable in `f64` (`2^53 - 1`).
+pub const MAX_EXACT_INT: f64 = 9_007_199_254_740_991.0;
+
+/// Convert a finite, integer-valued `f64` to `i64` if it lies within the
+/// exactly representable integer range `[-(2^53-1), 2^53-1]`.
+pub fn exact_int(value: f64) -> Option<i64> {
+    if value.is_finite() && value.fract() == 0.0 && value.abs() <= MAX_EXACT_INT {
+        Some(value as i64)
+    } else {
+        None
+    }
+}
+
 /// A slot name is one to four base-36 characters.
 pub fn is_slot_name(s: &str) -> bool {
     let mut len = 0;
@@ -62,5 +75,17 @@ mod tests {
         assert_eq!(base36_value('|'), None);
         assert_eq!(base36_value('A'), None);
         assert_eq!(base36_value('Z'), None);
+    }
+
+    #[test]
+    fn exact_integers() {
+        assert_eq!(exact_int(0.0), Some(0));
+        assert_eq!(exact_int(-7.0), Some(-7));
+        assert_eq!(exact_int(MAX_EXACT_INT), Some(9_007_199_254_740_991));
+        assert_eq!(exact_int(-MAX_EXACT_INT), Some(-9_007_199_254_740_991));
+        assert_eq!(exact_int(1.5), None);
+        assert_eq!(exact_int(f64::NAN), None);
+        assert_eq!(exact_int(f64::INFINITY), None);
+        assert_eq!(exact_int(MAX_EXACT_INT + 1.0), None);
     }
 }

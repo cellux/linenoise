@@ -214,6 +214,28 @@ fn success_replaces_an_existing_output() {
 }
 
 #[test]
+fn scale_degree_syntax_renders_to_wav() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_score(
+        dir.path(),
+        "scales.ln",
+        "bpm=120 step=1b sr=8000\nscale=minor root=D4 mode=1\n0: 0123456\n: sine degree=$0 amp=0.2\n",
+    );
+    let destination = dir.path().join("scales.wav");
+
+    let output = run(&[
+        source.to_str().unwrap(),
+        "-o",
+        destination.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let reader = hound::WavReader::open(&destination).unwrap();
+    // Seven steps of 0.5 s at 8 kHz.
+    assert_eq!(reader.duration(), 7 * 4000);
+}
+
+#[test]
 fn mono_output_is_written() {
     let dir = tempfile::tempdir().unwrap();
     let source = write_score(dir.path(), "mono.ln", "ch=1 sr=8000\n: sine amp=0.5\n");

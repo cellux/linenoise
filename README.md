@@ -49,19 +49,66 @@ Settings are whitespace-separated assignments on their own line:
 bpm=120 step=1b sr=48000 ch=2 bits=16
 ```
 
-Defaults: `bpm=120`, `step=1b`, `sr=48000`, `ch=2`, `bits=16`.
+Defaults: `bpm=120`, `step=1b`, `sr=48000`, `ch=2`, `bits=16`,
+`scale=major`, `root=C4`, `mode=0`.
 
 - `bpm` is the tempo used to interpret beat durations. It may be changed
   anywhere and affects only later commands.
 - `step` is the duration of one step, written with a `b` (beats, using the
   current BPM) or `s` (seconds) suffix. It may be changed anywhere and affects
   only later commands.
+- `scale` selects the scale used by `degree` pitches (see below). It may be
+  changed anywhere and affects only later commands.
+- `root` is the absolute MIDI pitch of scale degree `0`. It accepts the same
+  complete note-base spelling as a pitch base (`C4`, `C#4`, `Db3`, `C-4`, or an
+  unsigned MIDI number such as `60`) and may be changed anywhere. It is not
+  range-clamped; only the final computed pitch is.
+- `mode` is a finite integer that rotates the scale's step pattern (see
+  below). Expressions such as `mode=1+1` are accepted; fractional, non-finite,
+  or out-of-exact-range results are errors. It may be changed anywhere and
+  affects only later commands.
 - `sr`, `ch`, and `bits` are output settings. Each may be declared at most once
   and only before the first slot definition or command. `ch` is `1` (mono) or
   `2` (stereo, the mono mix duplicated). Only `bits=16` is supported.
 
 Durations and numeric values accept decimal integers, decimal floats, and
 rationals such as `1/4`, with parentheses, unary signs, and `+ - * /`.
+
+### Scales and modes
+
+A scale is a list of semitone offsets within one octave, always starting at
+`0`. Named scales are matched case-sensitively:
+
+| Name | Offsets | Alias |
+|---|---:|---|
+| `major` | `024579b` | `M` |
+| `minor` | `023578a` | `m` |
+| `harmonic-minor` | `023578b` | `hm` |
+| `melodic-minor` | `023579b` | `mm` |
+| `major-pentatonic` | `02479` | `Mp` |
+| `minor-pentatonic` | `0357a` | `mp` |
+| `blues` | `03478a` | `b` |
+| `chromatic` | `0123456789ab` | `c` |
+| `whole-tone` | `02468a` | `wt` |
+| `diminished` | `0235689b` | `dim` |
+
+A custom scale uses the same compact offset string, for example
+`scale=02479`. It must begin with `0`, use only the lowercase digits `0`
+through `b`, contain strictly increasing offsets, and fit within one octave.
+`scale=0` is a valid one-note scale. Unknown names and malformed custom scales
+are errors.
+
+`mode` rotates the scale's cyclic *step intervals* and rebases the result at
+zero, so degree `0` is always the configured `root`. With `scale=major`:
+
+```text
+mode=0  -> 024579b  // Ionian
+mode=1  -> 023579a  // Dorian
+mode=2  -> 013578a  // Phrygian
+```
+
+Negative and large modes wrap by the number of notes in the scale. A one-note
+scale is unaffected by its mode. To change the tonic, change `root`.
 
 ### Slots
 
@@ -108,10 +155,28 @@ initial version provides one command:
 
 - `pitch` (optional, default `A4`) is a note name (`C4`, `C#4`, `Db3`, or the
   alias `C-4`), a MIDI note number, or a base plus a per-step semitone offset
-  expression such as `C4+$0`. A `.` is a rest.
+  expression such as `C4+$0`. A `.` is a rest. `pitch` and `degree` are
+  mutually exclusive; supplying both is an error.
+- `degree` (optional, alternative to `pitch`) selects a scale degree. It is a
+  numeric expression or a base-36 sequence evaluated per step, and must produce
+  a finite integer within `[-(2^53-1), 2^53-1]`; fractional results are errors.
+  A `.` is a rest, and a slot reference that resolves to a rest propagates it.
+  For degree `d` and a scale of `n` offsets, `d = 0` is the `root`, `d = n` is
+  one octave above it, and negative degrees wrap downwards (Euclidean
+  division). The result is configured by `scale`, `root`, and `mode`; explicit
+  `pitch` is unaffected by `mode`.
+- `transpose` (optional, default `0`) is a numeric semitone offset, possibly
+  fractional, evaluated per step and added to the selected pitch (explicit
+  `pitch`, `degree`, or the implicit `A4`). A `.` or a slot that resolves to a
+  rest makes the step a rest. It participates in command-length calculation
+  like any other sequence.
 - `amp` (optional, default `1.0`) is a numeric expression or a base-36 sequence
   where `0` is `0.0` and `z` is `1.0`. Expressions with slot references are
   evaluated per step, so `amp=$0/2` halves each step's value.
+
+The computed MIDI value, after transpose, is clamped to `0..127` before
+frequency conversion. `root` itself is not independently clamped. A degree rest
+contributes silence while preserving the oscillator phase-continuity behavior.
 
 A command's duration is the longest slot-backed sequence length among its
 parameters times the active `step`. A parameter without slots is a one-step
@@ -157,3 +222,7 @@ bpm=120 step=1b
 Eight steps of half a second each (four seconds) at 48 kHz, 16-bit stereo,
 playing a C major scale over `C4`..`G4`. Run
 `ln examples/first.ln -o examples/first.wav` to write it out.
+
+`examples/scales.ln` demonstrates the scale-degree features: named and custom
+scales, degree sequences, a `root` change, a mode, and a fractional
+`transpose`.

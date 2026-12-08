@@ -12,6 +12,10 @@ use crate::util::base36_value;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeqKind {
     Pitch,
+    /// A scale-degree sequence: like `Pitch`, base-36 digits with `.` as a rest.
+    Degree,
+    /// A semitone-transpose sequence: like `Pitch`, digits with `.` as a rest.
+    Transpose,
     Amp,
 }
 
@@ -65,12 +69,12 @@ pub fn parse_slot_seq(value: &str, kind: SeqKind, line: usize) -> Result<SlotSeq
         }
         if c == '.' {
             values.push(match kind {
-                SeqKind::Pitch => None,
+                SeqKind::Pitch | SeqKind::Degree | SeqKind::Transpose => None,
                 SeqKind::Amp => Some(0.0),
             });
         } else if let Some(digit) = base36_value(c) {
             values.push(match kind {
-                SeqKind::Pitch => Some(digit as f64),
+                SeqKind::Pitch | SeqKind::Degree | SeqKind::Transpose => Some(digit as f64),
                 SeqKind::Amp => Some(digit as f64 / 35.0),
             });
         } else {
@@ -102,60 +106,9 @@ pub fn parse_pitch(value: &str, line: usize) -> Result<PitchSpec> {
         return Ok(PitchSpec::Rest);
     }
 
-    let bytes = value.as_bytes();
-    let mut pos = 0usize;
-    let mut base: Option<f64> = None;
-
-    if let Some(&first) = bytes.first() {
-        if (b'A'..=b'G').contains(&first) {
-            let pitch_class = match first {
-                b'C' => 0,
-                b'D' => 2,
-                b'E' => 4,
-                b'F' => 5,
-                b'G' => 7,
-                b'A' => 9,
-                b'B' => 11,
-                _ => unreachable!(),
-            };
-            pos += 1;
-            let mut pitch_class = pitch_class;
-            if let Some(&accidental) = bytes.get(pos) {
-                if accidental == b'#' || accidental == b'b' {
-                    pitch_class += if accidental == b'#' { 1 } else { -1 };
-                    pos += 1;
-                }
-            }
-            // `C-4` is an accepted alias for `C4`.
-            if bytes.get(pos) == Some(&b'-') {
-                pos += 1;
-            }
-            let octave_start = pos;
-            while matches!(bytes.get(pos), Some(c) if c.is_ascii_digit()) {
-                pos += 1;
-            }
-            if pos == octave_start {
-                return Err(Error::at(line, "expected an octave number in note name"));
-            }
-            let octave: i64 = value[octave_start..pos]
-                .parse()
-                .map_err(|_| Error::at(line, "invalid octave number"))?;
-            base = Some(((octave + 1) * 12 + pitch_class as i64) as f64);
-        } else if first.is_ascii_digit() {
-            let number_start = pos;
-            while matches!(bytes.get(pos), Some(c) if c.is_ascii_digit()) {
-                pos += 1;
-            }
-            let midi: i64 = value[number_start..pos]
-                .parse()
-                .map_err(|_| Error::at(line, "invalid MIDI note number"))?;
-            base = Some(midi as f64);
-        }
-    }
-
-    let rest = &value[pos..];
-    match base {
-        Some(base) => {
+    match parse_base(value, line)? {
+        Some((base, len)) => {
+            let rest = &value[len..];
             if rest.is_empty() {
                 Ok(PitchSpec::Expr {
                     base,
@@ -178,6 +131,120 @@ pub fn parse_pitch(value: &str, line: usize) -> Result<PitchSpec> {
             let offset = expr::parse_expr(value, line)?;
             Ok(PitchSpec::Expr { base: 69.0, offset })
         }
+    }
+}
+
+/// Parse a leading absolute pitch base.
+///
+/// Returns the absolute MIDI value and the number of bytes consumed, or `None`
+/// when the value does not begin with a note name or unsigned MIDI number.
+fn parse_base(value: &str, line: usize) -> Result<Option<(f64, usize)>> {
+    let bytes = value.as_bytes();
+    let mut pos = 0usize;
+
+    let Some(&first) = bytes.first() else {
+        return Ok(None);
+    };
+
+    if (b'A'..=b'G').contains(&first) {
+        let mut pitch_class = match first {
+            b'C' => 0,
+            b'D' => 2,
+            b'E' => 4,
+            b'F' => 5,
+            b'G' => 7,
+            b'A' => 9,
+            b'B' => 11,
+            _ => unreachable!(),
+        };
+        pos += 1;
+        if let Some(&accidental) = bytes.get(pos) {
+            if accidental == b'#' || accidental == b'b' {
+                pitch_class += if accidental == b'#' { 1 } else { -1 };
+                pos += 1;
+            }
+        }
+        // `C-4` is an accepted alias for `C4`.
+        if bytes.get(pos) == Some(&b'-') {
+            pos += 1;
+        }
+        let octave_start = pos;
+        while matches!(bytes.get(pos), Some(c) if c.is_ascii_digit()) {
+            pos += 1;
+        }
+        if pos == octave_start {
+            return Err(Error::at(line, "expected an octave number in note name"));
+        }
+        let octave: i64 = value[octave_start..pos]
+            .parse()
+            .map_err(|_| Error::at(line, "invalid octave number"))?;
+        let midi = ((octave + 1) * 12 + pitch_class as i64) as f64;
+        Ok(Some((midi, pos)))
+    } else if first.is_ascii_digit() {
+        let number_start = pos;
+        while matches!(bytes.get(pos), Some(c) if c.is_ascii_digit()) {
+            pos += 1;
+        }
+        let midi: i64 = value[number_start..pos]
+            .parse()
+            .map_err(|_| Error::at(line, "invalid MIDI note number"))?;
+        Ok(Some((midi as f64, pos)))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Parse a complete absolute pitch base for a `root` setting.
+///
+/// Accepts the same note-name and unsigned-MIDI syntax as a pitch base, but
+/// requires the whole value to be consumed. The result is not range-clamped.
+pub fn parse_root(value: &str, line: usize) -> Result<f64> {
+    match parse_base(value, line)? {
+        Some((base, len)) if len == value.len() => Ok(base),
+        _ => Err(Error::at(
+            line,
+            "root must be a complete note name or MIDI note number",
+        )),
+    }
+}
+
+/// A per-step numeric parameter (degree or transpose) that may be a rest.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StepExpr {
+    /// A constant rest (`.`).
+    Rest,
+    /// A numeric expression evaluated independently for each step.
+    Expr(Expr),
+}
+
+impl StepExpr {
+    /// The distinct slot references contained in this parameter, in order.
+    pub fn slots(&self) -> Vec<String> {
+        match self {
+            StepExpr::Rest => Vec::new(),
+            StepExpr::Expr(expr) => expr.slots(),
+        }
+    }
+
+    /// Evaluate the parameter for one step; `None` is a rest.
+    pub fn eval<F>(&self, line: usize, resolve: &F) -> Result<Option<f64>>
+    where
+        F: Fn(&str) -> Option<f64>,
+    {
+        match self {
+            StepExpr::Rest => Ok(None),
+            StepExpr::Expr(expr) => expr::eval(expr, line, resolve),
+        }
+    }
+}
+
+/// Parse a `degree` or `transpose` value: `.` is a rest, anything else is a
+/// numeric expression.
+pub fn parse_step_expr(value: &str, line: usize) -> Result<StepExpr> {
+    if value == "." {
+        Ok(StepExpr::Rest)
+    } else {
+        Ok(StepExpr::Expr(expr::parse_expr(value, line)?))
     }
 }
 
@@ -205,6 +272,14 @@ mod tests {
 
         let s = parse_slot_seq("0.1", SeqKind::Pitch, 1).unwrap();
         assert_eq!(s.at(1), None);
+
+        // Degree and transpose sequences are pitch-like: digits with `.` rests.
+        let s = parse_slot_seq("0.2", SeqKind::Degree, 1).unwrap();
+        assert_eq!(s.at(0), Some(0.0));
+        assert_eq!(s.at(1), None);
+        assert_eq!(s.at(2), Some(2.0));
+        let s = parse_slot_seq("0b", SeqKind::Transpose, 1).unwrap();
+        assert_eq!(s.at(1), Some(11.0));
     }
 
     #[test]
@@ -247,6 +322,38 @@ mod tests {
             _ => panic!(),
         }
         assert_eq!(parse_pitch(".", 1).unwrap(), PitchSpec::Rest);
+    }
+
+    #[test]
+    fn roots() {
+        assert_eq!(parse_root("C4", 1).unwrap(), 60.0);
+        assert_eq!(parse_root("C-4", 1).unwrap(), 60.0);
+        assert_eq!(parse_root("C#4", 1).unwrap(), 61.0);
+        assert_eq!(parse_root("Db3", 1).unwrap(), 49.0);
+        assert_eq!(parse_root("60", 1).unwrap(), 60.0);
+        // Note names without an octave, expressions, and trailing text are
+        // rejected: a root is a complete absolute base.
+        assert!(parse_root("C", 1).is_err());
+        assert!(parse_root("60+1", 1).is_err());
+        assert!(parse_root("C4#", 1).is_err());
+        assert!(parse_root(".", 1).is_err());
+        assert!(parse_root("-1", 1).is_err());
+        assert!(parse_root("", 1).is_err());
+    }
+
+    #[test]
+    fn step_expressions() {
+        assert_eq!(parse_step_expr(".", 1).unwrap(), StepExpr::Rest);
+        assert_eq!(
+            parse_step_expr("1+1", 1).unwrap(),
+            StepExpr::Expr(Expr::Add(
+                Box::new(Expr::Num(1.0)),
+                Box::new(Expr::Num(1.0))
+            ))
+        );
+        assert_eq!(parse_step_expr("$0", 1).unwrap().slots(), vec!["0"]);
+        assert_eq!(StepExpr::Rest.slots(), Vec::<String>::new());
+        assert!(parse_step_expr("", 1).is_err());
     }
 
     #[test]

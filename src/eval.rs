@@ -4,8 +4,10 @@ use std::collections::HashMap;
 
 use crate::error::{Error, Result};
 use crate::expr::{self, Expr};
-use crate::params::{self, PitchSpec, SeqKind, SlotSeq};
+use crate::params::{self, PitchSpec, SeqKind, SlotSeq, StepExpr};
+use crate::scale::{self, degree_to_midi, Scale};
 use crate::score::{self, Command, Statement};
+use crate::util::exact_int;
 
 /// The result of rendering a score.
 #[derive(Debug)]
@@ -27,6 +29,9 @@ struct Evaluator {
     bpm: f64,
     step_value: f64,
     step_unit: Unit,
+    scale: Scale,
+    root: f64,
+    mode: i64,
     sample_rate: u32,
     channels: u16,
     bits: u16,
@@ -44,6 +49,9 @@ impl Evaluator {
             bpm: 120.0,
             step_value: 1.0,
             step_unit: Unit::Beats,
+            scale: Scale::major(),
+            root: 60.0,
+            mode: 0,
             sample_rate: 48000,
             channels: 2,
             bits: 16,
@@ -128,6 +136,21 @@ impl Evaluator {
                 self.bits = 16;
                 self.declared_bits = true;
             }
+            "scale" => {
+                self.scale = scale::parse_scale(value, line)?;
+            }
+            "root" => {
+                self.root = params::parse_root(value, line)?;
+            }
+            "mode" => {
+                let v = parse_number(value, line)?;
+                self.mode = exact_int(v).ok_or_else(|| {
+                    Error::at(
+                        line,
+                        "mode must be an integer within the exactly representable range",
+                    )
+                })?;
+            }
             other => {
                 return Err(Error::at(line, format!("unknown setting '{}'", other)));
             }
@@ -150,29 +173,37 @@ impl Evaluator {
 
     fn render_command(&mut self, command: &Command) -> Result<()> {
         let line = command.line;
-        let mut pitch = PitchSpec::Expr {
-            base: 69.0,
-            offset: Expr::Num(0.0),
-        };
-        let mut amp = Expr::Num(1.0);
-        let mut seen_pitch = false;
-        let mut seen_amp = false;
+
+        let mut pitch: Option<PitchSpec> = None;
+        let mut degree: Option<StepExpr> = None;
+        let mut transpose: Option<StepExpr> = None;
+        let mut amp: Option<Expr> = None;
 
         for (name, value) in &command.params {
             match name.as_str() {
                 "pitch" => {
-                    if seen_pitch {
+                    if pitch.is_some() {
                         return Err(Error::at(line, "duplicate 'pitch' parameter"));
                     }
-                    pitch = params::parse_pitch(value, line)?;
-                    seen_pitch = true;
+                    pitch = Some(params::parse_pitch(value, line)?);
+                }
+                "degree" => {
+                    if degree.is_some() {
+                        return Err(Error::at(line, "duplicate 'degree' parameter"));
+                    }
+                    degree = Some(params::parse_step_expr(value, line)?);
+                }
+                "transpose" => {
+                    if transpose.is_some() {
+                        return Err(Error::at(line, "duplicate 'transpose' parameter"));
+                    }
+                    transpose = Some(params::parse_step_expr(value, line)?);
                 }
                 "amp" => {
-                    if seen_amp {
+                    if amp.is_some() {
                         return Err(Error::at(line, "duplicate 'amp' parameter"));
                     }
-                    amp = expr::parse_expr(value, line)?;
-                    seen_amp = true;
+                    amp = Some(expr::parse_expr(value, line)?);
                 }
                 other => {
                     return Err(Error::at(
@@ -186,27 +217,88 @@ impl Evaluator {
             }
         }
 
+        if pitch.is_some() && degree.is_some() {
+            return Err(Error::at(
+                line,
+                "'pitch' and 'degree' are mutually exclusive",
+            ));
+        }
+
+        let transpose = transpose.unwrap_or(StepExpr::Expr(Expr::Num(0.0)));
+        let amp = amp.unwrap_or(Expr::Num(1.0));
+
         let pitch_refs = match &pitch {
-            PitchSpec::Rest => Vec::new(),
-            PitchSpec::Expr { offset, .. } => offset.slots(),
+            Some(PitchSpec::Expr { offset, .. }) => offset.slots(),
+            _ => Vec::new(),
         };
+        let degree_refs = degree.as_ref().map(StepExpr::slots).unwrap_or_default();
+        let transpose_refs = transpose.slots();
         let amp_refs = amp.slots();
 
         let pitch_map = self.resolve_slots(&command.prefix, &pitch_refs, SeqKind::Pitch, line)?;
+        let degree_map =
+            self.resolve_slots(&command.prefix, &degree_refs, SeqKind::Degree, line)?;
+        let transpose_map =
+            self.resolve_slots(&command.prefix, &transpose_refs, SeqKind::Transpose, line)?;
         let amp_map = self.resolve_slots(&command.prefix, &amp_refs, SeqKind::Amp, line)?;
 
         let pitch_len = pitch_map.values().map(SlotSeq::len).max().unwrap_or(1);
+        let degree_len = degree_map.values().map(SlotSeq::len).max().unwrap_or(1);
+        let transpose_len = transpose_map.values().map(SlotSeq::len).max().unwrap_or(1);
         let amp_len = amp_map.values().map(SlotSeq::len).max().unwrap_or(1);
-        let command_len = pitch_len.max(amp_len).max(1);
+        let command_len = pitch_len
+            .max(degree_len)
+            .max(transpose_len)
+            .max(amp_len)
+            .max(1);
 
+        // Snapshot the scale, root, and mode for this command; later changes
+        // do not affect it.
+        let root = self.root;
+        let effective = self.scale.mode_offsets(self.mode);
+
+        // Base MIDI pitch per step, before transpose. `None` is a rest.
+        let mut base_steps = Vec::with_capacity(command_len);
+        for step in 0..command_len {
+            let value = if let Some(degree) = &degree {
+                let resolve = |name: &str| degree_map.get(name).and_then(|s| s.at(step));
+                match degree.eval(line, &resolve)? {
+                    None => None,
+                    Some(value) => {
+                        let integer = exact_int(value).ok_or_else(|| {
+                            Error::at(
+                                line,
+                                "degree must be an integer within the exactly representable range",
+                            )
+                        })?;
+                        Some(degree_to_midi(&effective, root, integer, 0.0))
+                    }
+                }
+            } else {
+                match &pitch {
+                    None => Some(69.0),
+                    Some(PitchSpec::Rest) => None,
+                    Some(PitchSpec::Expr { base, offset }) => {
+                        let resolve = |name: &str| pitch_map.get(name).and_then(|s| s.at(step));
+                        expr::eval(offset, line, &resolve)?.map(|offset| base + offset)
+                    }
+                }
+            };
+            base_steps.push(value);
+        }
+
+        let mut transpose_steps = Vec::with_capacity(command_len);
+        for step in 0..command_len {
+            let resolve = |name: &str| transpose_map.get(name).and_then(|s| s.at(step));
+            transpose_steps.push(transpose.eval(line, &resolve)?);
+        }
+
+        // A rest in either the pitch source or the transpose is a rest.
         let mut pitch_steps = Vec::with_capacity(command_len);
         for step in 0..command_len {
-            let value = match &pitch {
-                PitchSpec::Rest => None,
-                PitchSpec::Expr { base, offset } => {
-                    let resolve = |name: &str| pitch_map.get(name).and_then(|s| s.at(step));
-                    expr::eval(offset, line, &resolve)?.map(|offset| base + offset)
-                }
+            let value = match (base_steps[step], transpose_steps[step]) {
+                (Some(base), Some(offset)) => Some(base + offset),
+                _ => None,
             };
             pitch_steps.push(value);
         }
@@ -256,7 +348,10 @@ impl Evaluator {
                     }
                 }
                 Some(midi) => {
-                    let freq = params::midi_to_freq(midi);
+                    if !midi.is_finite() {
+                        return Err(Error::at(line, "pitch produced an invalid MIDI value"));
+                    }
+                    let freq = params::midi_to_freq(midi.clamp(0.0, 127.0));
                     if !freq.is_finite() || freq < 0.0 {
                         return Err(Error::at(line, "pitch produced an invalid frequency"));
                     }
@@ -504,5 +599,205 @@ mod tests {
         let b = render_ok("bpm=240 step=1s sr=8\n: sine amp=0.5\n");
         assert_eq!(a.samples.len(), 8);
         assert_eq!(b.samples.len(), 8);
+    }
+
+    /// Render a single-step command and compare it to an equivalent pitch.
+    fn assert_degree_equals_pitch(settings: &str, params: &str, pitch: &str) {
+        let by_degree = render_ok(&format!(
+            "bpm=120 step=1b sr=8\n{}\n: sine {} amp=0.5\n",
+            settings, params
+        ));
+        let by_pitch = render_ok(&format!(
+            "bpm=120 step=1b sr=8\n: sine pitch={} amp=0.5\n",
+            pitch
+        ));
+        assert_eq!(by_degree.samples, by_pitch.samples);
+        assert_eq!(by_degree.samples.len(), 4);
+    }
+
+    #[test]
+    fn defaults_are_major_c4_mode_zero() {
+        assert_degree_equals_pitch("", "degree=0", "C4");
+        assert_degree_equals_pitch("", "degree=4", "G4");
+        assert_degree_equals_pitch("", "degree=7", "C5");
+        assert_degree_equals_pitch("", "degree=-1", "B3");
+        assert_degree_equals_pitch("", "degree=-7", "C3");
+    }
+
+    #[test]
+    fn named_and_custom_scales_map_degrees() {
+        assert_degree_equals_pitch("scale=minor", "degree=2", "D#4");
+        assert_degree_equals_pitch("scale=harmonic-minor", "degree=6", "B4");
+        assert_degree_equals_pitch("scale=whole-tone", "degree=3", "F#4");
+        assert_degree_equals_pitch("scale=02479", "degree=3", "G4");
+        // A one-note scale still advances in octaves.
+        assert_degree_equals_pitch("scale=0", "degree=5", "C9");
+    }
+
+    #[test]
+    fn root_setting_selects_the_tonic() {
+        assert_degree_equals_pitch("root=G3", "degree=0", "G3");
+        assert_degree_equals_pitch("root=60", "degree=4", "G4");
+        assert_degree_equals_pitch("root=C-4", "degree=0", "C4");
+    }
+
+    #[test]
+    fn mode_affects_degrees_but_not_explicit_pitch() {
+        // Dorian degree 6 is A#4 rather than the Ionian B4.
+        assert_degree_equals_pitch("mode=1", "degree=6", "A#4");
+        // Explicit pitch ignores the mode.
+        let mode_two = render_ok("bpm=120 step=1b sr=8\nmode=2\n: sine pitch=C4 amp=0.5\n");
+        let mode_zero = render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n");
+        assert_eq!(mode_two.samples, mode_zero.samples);
+    }
+
+    #[test]
+    fn mode_wraps_and_negatives_match() {
+        let wrapped = render_ok("bpm=120 step=1b sr=8\nmode=8\n: sine degree=6 amp=0.5\n");
+        let explicit = render_ok("bpm=120 step=1b sr=8\nmode=1\n: sine degree=6 amp=0.5\n");
+        assert_eq!(wrapped.samples, explicit.samples);
+
+        let negative = render_ok("bpm=120 step=1b sr=8\nmode=-1\n: sine degree=6 amp=0.5\n");
+        let positive = render_ok("bpm=120 step=1b sr=8\nmode=6\n: sine degree=6 amp=0.5\n");
+        assert_eq!(negative.samples, positive.samples);
+    }
+
+    #[test]
+    fn scale_settings_affect_only_later_commands() {
+        // A scale change after a command leaves that command untouched.
+        let before =
+            render_ok("bpm=120 step=1b sr=8\nscale=major\n0: 6\n: sine degree=$0 amp=0.5\n");
+        let after =
+            render_ok("bpm=120 step=1b sr=8\n0: 6\n: sine degree=$0 amp=0.5\nscale=minor\n");
+        assert_eq!(before.samples, after.samples);
+        // But it does change a later command.
+        let minor =
+            render_ok("bpm=120 step=1b sr=8\nscale=minor\n1: 2\n: sine degree=$1 amp=0.5\n");
+        let major = render_ok("bpm=120 step=1b sr=8\n1: 2\n: sine degree=$1 amp=0.5\n");
+        assert_ne!(minor.samples, major.samples);
+    }
+
+    #[test]
+    fn scale_root_and_mode_are_mutable_anywhere() {
+        assert!(render(
+            "bpm=120 step=1b sr=8\n: sine amp=0.5\nscale=minor root=D4 mode=1\n: sine degree=0 amp=0.5\n"
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn degree_expressions_and_prefix_slot_references() {
+        let render = render_ok("bpm=120 step=1b sr=8\n123c: 00\n:123 sine degree=$c amp=0.5\n");
+        assert_eq!(render.samples.len(), 8);
+        // Expressions are evaluated per step; degree `0+0` is the root.
+        assert_degree_equals_pitch("", "degree=0+0", "C4");
+    }
+
+    #[test]
+    fn degree_rests_are_silent_and_propagate() {
+        let direct = render_ok("bpm=120 step=1b sr=8\n: sine degree=. amp=0.5\n");
+        assert!(direct.samples.iter().all(|&s| s == 0.0));
+        let via_slot = render_ok("bpm=120 step=1b sr=8\n0: .\n: sine degree=$0+1 amp=0.5\n");
+        assert!(via_slot.samples.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn degree_must_be_an_exact_integer() {
+        assert!(render(": sine degree=1.5\n").is_err());
+        assert!(render(": sine degree=9007199254740992\n").is_err());
+        assert!(render(": sine degree=0/0\n").is_err());
+        assert!(render(": sine degree=9007199254740991\n").is_ok());
+        assert!(render(": sine degree=-9007199254740991\n").is_ok());
+    }
+
+    #[test]
+    fn mode_must_be_an_exact_integer() {
+        assert!(render("mode=1.5\n: sine\n").is_err());
+        assert!(render("mode=9007199254740992\n: sine\n").is_err());
+        assert!(render("mode=1+1\n: sine\n").is_ok());
+        assert!(render("mode=-3\n: sine\n").is_ok());
+    }
+
+    #[test]
+    fn pitch_and_degree_are_mutually_exclusive() {
+        let err = render(": sine pitch=C4 degree=0\n").unwrap_err();
+        assert!(err.message.contains("mutually exclusive"));
+        assert!(render(": sine degree=0 pitch=C4\n").is_err());
+    }
+
+    #[test]
+    fn implicit_a4_and_transpose() {
+        let implicit = render_ok("bpm=120 step=1b sr=8\n: sine transpose=12 amp=0.5\n");
+        let explicit = render_ok("bpm=120 step=1b sr=8\n: sine pitch=A5 amp=0.5\n");
+        assert_eq!(implicit.samples, explicit.samples);
+    }
+
+    #[test]
+    fn transpose_combines_with_pitch_and_degree() {
+        assert_degree_equals_pitch("", "degree=0 transpose=1", "C#4");
+        let by_transpose = render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 transpose=2 amp=0.5\n");
+        let by_pitch = render_ok("bpm=120 step=1b sr=8\n: sine pitch=D4 amp=0.5\n");
+        assert_eq!(by_transpose.samples, by_pitch.samples);
+    }
+
+    #[test]
+    fn fractional_transpose_is_added() {
+        let fractional = render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 transpose=0.5 amp=0.5\n");
+        let equivalent = render_ok("bpm=120 step=1b sr=8\n: sine pitch=60+0.5 amp=0.5\n");
+        assert_eq!(fractional.samples, equivalent.samples);
+    }
+
+    #[test]
+    fn transpose_rest_propagates() {
+        let via_slot =
+            render_ok("bpm=120 step=1b sr=8\n0: .\n: sine pitch=C4 transpose=$0 amp=0.5\n");
+        assert!(via_slot.samples.iter().all(|&s| s == 0.0));
+        let direct = render_ok("bpm=120 step=1b sr=8\n: sine transpose=. amp=0.5\n");
+        assert!(direct.samples.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn transpose_sequence_participates_in_command_length() {
+        // The transpose sequence is two steps long, so the command is two
+        // steps (8 samples at 8 Hz, 0.5 s per step).
+        let render =
+            render_ok("bpm=120 step=1b sr=8\n1: 12\n: sine pitch=C4 transpose=$1 amp=0.5\n");
+        assert_eq!(render.samples.len(), 8);
+    }
+
+    #[test]
+    fn computed_midi_is_clamped_to_the_midi_range() {
+        let low = render_ok("bpm=120 step=1b sr=8\n: sine pitch=-1000 amp=0.5\n");
+        let zero = render_ok("bpm=120 step=1b sr=8\n: sine pitch=0 amp=0.5\n");
+        assert_eq!(low.samples, zero.samples);
+
+        let high = render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 transpose=1000 amp=0.5\n");
+        let top = render_ok("bpm=120 step=1b sr=8\n: sine pitch=127 amp=0.5\n");
+        assert_eq!(high.samples, top.samples);
+
+        // The root is not independently clamped before transposition.
+        let high_root =
+            render_ok("bpm=120 step=1b sr=8\nroot=200\n: sine degree=0 transpose=-140 amp=0.5\n");
+        let c4 = render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n");
+        assert_eq!(high_root.samples, c4.samples);
+    }
+
+    #[test]
+    fn duplicate_and_unknown_parameters_are_rejected() {
+        assert!(render(": sine pitch=C4 pitch=C4\n").is_err());
+        assert!(render(": sine degree=0 degree=0\n").is_err());
+        assert!(render(": sine transpose=0 transpose=0\n").is_err());
+        assert!(render(": sine amp=1 amp=1\n").is_err());
+        assert!(render(": sine bogus=1\n").is_err());
+    }
+
+    #[test]
+    fn invalid_scale_and_root_settings_are_rejected() {
+        assert!(render("scale=bogus\n: sine\n").is_err());
+        assert!(render("scale=1\n: sine\n").is_err());
+        assert!(render("scale=0z\n: sine\n").is_err());
+        assert!(render("root=H4\n: sine\n").is_err());
+        assert!(render("root=C\n: sine\n").is_err());
+        assert!(render("root=C4+1\n: sine\n").is_err());
     }
 }
