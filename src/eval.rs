@@ -6,7 +6,7 @@ use crate::error::{Error, Result};
 use crate::expr::{self, Expr};
 use crate::params::{self, PitchSpec, SeqKind, SlotSeq, StepExpr};
 use crate::scale::{self, degree_to_midi, Scale};
-use crate::score::{self, Command, Statement};
+use crate::score::{self, Command, Item, Statement};
 use crate::util::exact_int;
 
 /// The result of rendering a score.
@@ -39,6 +39,16 @@ struct Evaluator {
     declared_sample_rate: bool,
     declared_channels: bool,
     declared_bits: bool,
+    /// The open pattern's local mix, rendered from the pattern's time zero.
+    pattern: Vec<f64>,
+    /// The open pattern's logical duration in seconds (the maximum command
+    /// duration), which is independent of the rendered buffer length.
+    pattern_duration: f64,
+    /// True once at least one command has joined the open pattern.
+    pattern_open: bool,
+    /// Cumulative score-level logical time in seconds at the next pattern start.
+    score_time: f64,
+    /// The completed score mix.
     mix: Vec<f64>,
 }
 
@@ -59,28 +69,84 @@ impl Evaluator {
             declared_sample_rate: false,
             declared_channels: false,
             declared_bits: false,
+            pattern: Vec::new(),
+            pattern_duration: 0.0,
+            pattern_open: false,
+            score_time: 0.0,
             mix: Vec::new(),
+        }
+    }
+
+    fn exec_item(&mut self, item: &Item) -> Result<()> {
+        match item {
+            Item::Separator => {
+                self.commit_pattern();
+                Ok(())
+            }
+            Item::Statement(statement) => self.exec(statement),
         }
     }
 
     fn exec(&mut self, statement: &Statement) -> Result<()> {
         match statement {
             Statement::Settings { line, assignments } => {
+                if self.pattern_open {
+                    return Err(Error::at(
+                        *line,
+                        "settings must appear before a pattern or after a blank line",
+                    ));
+                }
                 for (name, value) in assignments {
                     self.apply_setting(name, value, *line)?;
                 }
                 Ok(())
             }
-            Statement::Slot { name, value, .. } => {
+            Statement::Slot { line, name, value } => {
+                if self.pattern_open {
+                    return Err(Error::at(
+                        *line,
+                        "slot definitions must appear before a pattern or after a blank line",
+                    ));
+                }
                 self.seen_music = true;
                 self.slots.insert(name.clone(), value.clone());
                 Ok(())
             }
             Statement::Command(command) => {
                 self.seen_music = true;
+                self.pattern_open = true;
                 self.render_command(command)
             }
         }
+    }
+
+    /// Mix the open pattern into the score buffer at the current score cursor
+    /// and advance the score-level logical clock by its exact duration.
+    ///
+    /// A no-op when no pattern is open, so repeated separators add no time.
+    /// The rendered buffer and the logical duration are handled separately so a
+    /// future effect can produce a tail beyond the logical duration.
+    fn commit_pattern(&mut self) {
+        if !self.pattern_open {
+            return;
+        }
+        if !self.pattern.is_empty() {
+            let start = (self.score_time * self.sample_rate as f64).round();
+            if start.is_finite() && start >= 0.0 {
+                let start = start as usize;
+                let end = start.saturating_add(self.pattern.len());
+                if self.mix.len() < end {
+                    self.mix.resize(end, 0.0);
+                }
+                for (offset, sample) in self.pattern.iter().enumerate() {
+                    self.mix[start + offset] += *sample;
+                }
+            }
+        }
+        self.score_time += self.pattern_duration;
+        self.pattern.clear();
+        self.pattern_duration = 0.0;
+        self.pattern_open = false;
     }
 
     fn apply_setting(&mut self, name: &str, value: &str, line: usize) -> Result<()> {
@@ -324,8 +390,13 @@ impl Evaluator {
         }
         let duration_samples = duration_samples as usize;
 
-        if self.mix.len() < duration_samples {
-            self.mix.resize(duration_samples, 0.0);
+        // The command's logical duration is exact; its rendered length is the
+        // independently rounded sample count. The pattern's logical duration is
+        // the maximum over its commands.
+        self.pattern_duration = self.pattern_duration.max(command_len as f64 * step_seconds);
+
+        if self.pattern.len() < duration_samples {
+            self.pattern.resize(duration_samples, 0.0);
         }
 
         let boundaries: Vec<usize> = (0..=command_len)
@@ -358,7 +429,7 @@ impl Evaluator {
                     last_freq = Some(freq);
                     let gain = amp_steps[step];
                     for i in start..end {
-                        self.mix[i] += (std::f64::consts::TAU * phase).sin() * gain;
+                        self.pattern[i] += (std::f64::consts::TAU * phase).sin() * gain;
                         phase += freq / sample_rate;
                     }
                 }
@@ -394,7 +465,9 @@ impl Evaluator {
         Ok(map)
     }
 
-    fn finish(self) -> Result<Render> {
+    fn finish(mut self) -> Result<Render> {
+        // A file may end without a trailing separator; commit the last pattern.
+        self.commit_pattern();
         for (index, sample) in self.mix.iter().enumerate() {
             if !sample.is_finite() || *sample < -1.0 || *sample > 1.0 {
                 return Err(Error::new(format!(
@@ -437,10 +510,10 @@ fn parse_duration(value: &str, line: usize) -> Result<(f64, Unit)> {
 
 /// Parse and render a complete source file.
 pub fn render(source: &str) -> Result<Render> {
-    let statements = score::parse(source)?;
+    let items = score::parse(source)?;
     let mut evaluator = Evaluator::new();
-    for statement in &statements {
-        evaluator.exec(statement)?;
+    for item in &items {
+        evaluator.exec_item(item)?;
     }
     evaluator.finish()
 }
@@ -472,10 +545,11 @@ mod tests {
     }
 
     #[test]
-    fn later_bpm_changes_affect_later_commands() {
-        let render = render_ok("step=1b bpm=60\n: sine amp=0.25\nbpm=120\n: sine amp=0.25\n");
-        // First command: 1 second. Second: 0.5 second. Mix length is the max.
-        assert_eq!(render.samples.len(), 48_000);
+    fn later_bpm_changes_affect_later_patterns() {
+        let render = render_ok("step=1b bpm=60\n: sine amp=0.25\n\nbpm=120\n: sine amp=0.25\n");
+        // First pattern: 1 second (48 000 samples). Second pattern begins at
+        // sample 48 000 and lasts 0.5 second, so the mix is 72 000 samples.
+        assert_eq!(render.samples.len(), 72_000);
     }
 
     #[test]
@@ -664,11 +738,12 @@ mod tests {
 
     #[test]
     fn scale_settings_affect_only_later_commands() {
-        // A scale change after a command leaves that command untouched.
+        // A scale change in a later pattern leaves the earlier pattern
+        // untouched.
         let before =
             render_ok("bpm=120 step=1b sr=8\nscale=major\n0: 6\n: sine degree=$0 amp=0.5\n");
         let after =
-            render_ok("bpm=120 step=1b sr=8\n0: 6\n: sine degree=$0 amp=0.5\nscale=minor\n");
+            render_ok("bpm=120 step=1b sr=8\n0: 6\n: sine degree=$0 amp=0.5\n\nscale=minor\n");
         assert_eq!(before.samples, after.samples);
         // But it does change a later command.
         let minor =
@@ -678,9 +753,9 @@ mod tests {
     }
 
     #[test]
-    fn scale_root_and_mode_are_mutable_anywhere() {
+    fn scale_root_and_mode_are_mutable_between_patterns() {
         assert!(render(
-            "bpm=120 step=1b sr=8\n: sine amp=0.5\nscale=minor root=D4 mode=1\n: sine degree=0 amp=0.5\n"
+            "bpm=120 step=1b sr=8\n: sine amp=0.5\n\nscale=minor root=D4 mode=1\n: sine degree=0 amp=0.5\n"
         )
         .is_ok());
     }
@@ -799,5 +874,132 @@ mod tests {
         assert!(render("root=H4\n: sine\n").is_err());
         assert!(render("root=C\n: sine\n").is_err());
         assert!(render("root=C4+1\n: sine\n").is_err());
+    }
+
+    #[test]
+    fn commands_in_one_pattern_are_concurrent() {
+        // Two simultaneous lines sum into the same pattern buffer at local
+        // time zero, so they equal one line at double the amplitude.
+        let concurrent =
+            render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.25\n: sine pitch=C4 amp=0.25\n");
+        let doubled = render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n");
+        assert_eq!(concurrent.samples, doubled.samples);
+        assert_eq!(concurrent.samples.len(), 4);
+    }
+
+    #[test]
+    fn sequential_patterns_are_concatenated() {
+        let sequenced =
+            render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n\n: sine pitch=G4 amp=0.5\n");
+        // Two one-step patterns, not one four-sample mix.
+        assert_eq!(sequenced.samples.len(), 8);
+
+        let first = render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n");
+        let second = render_ok("bpm=120 step=1b sr=8\n: sine pitch=G4 amp=0.5\n");
+        assert_eq!(&sequenced.samples[..4], &first.samples[..]);
+        assert_eq!(&sequenced.samples[4..], &second.samples[..]);
+    }
+
+    #[test]
+    fn pattern_start_uses_cumulative_logical_time() {
+        // At 3 Hz one 0.5 s step is 1.5 samples. Starts are round(0) = 0,
+        // round(1.5) = 2, round(3.0) = 3, and each pattern renders two samples,
+        // so the mix is five samples, not round(1.5) * 3 = 6.
+        let render = render_ok(
+            "bpm=120 step=1b sr=3\n: sine amp=0.25\n\n: sine amp=0.25\n\n: sine amp=0.25\n",
+        );
+        assert_eq!(render.samples.len(), 5);
+    }
+
+    #[test]
+    fn pattern_duration_is_the_maximum_command_duration() {
+        // The first pattern has a four-step command and a two-step command; its
+        // duration is four steps (16 samples at 8 Hz), not the sum of six. The
+        // following one-step pattern therefore starts at sample 16.
+        let render = render_ok(
+            "bpm=120 step=1b sr=8\n0: 0123\n1: 01\n: sine pitch=C4+$0 amp=0.2\n: sine pitch=C4+$1 amp=0.2\n\n: sine pitch=C4 amp=0.1\n",
+        );
+        assert_eq!(render.samples.len(), 20);
+    }
+
+    #[test]
+    fn slot_definitions_persist_across_patterns() {
+        let render = render_ok(
+            "bpm=120 step=1b sr=8\n0: 1\n: sine pitch=C4+$0 amp=0.5\n\n0: 2\n: sine pitch=C4+$0 amp=0.5\n",
+        );
+        assert_eq!(render.samples.len(), 8);
+        // A redefinition affects only the later pattern.
+        let first = render_ok("bpm=120 step=1b sr=8\n0: 1\n: sine pitch=C4+$0 amp=0.5\n");
+        let second = render_ok("bpm=120 step=1b sr=8\n0: 2\n: sine pitch=C4+$0 amp=0.5\n");
+        assert_eq!(&render.samples[..4], &first.samples[..]);
+        assert_eq!(&render.samples[4..], &second.samples[..]);
+    }
+
+    #[test]
+    fn settings_between_patterns_affect_later_audio() {
+        let with_setting = render_ok(
+            "bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n\nroot=D4\n: sine degree=0 amp=0.5\n",
+        );
+        let explicit =
+            render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n\n: sine pitch=D4 amp=0.5\n");
+        assert_eq!(with_setting.samples, explicit.samples);
+    }
+
+    #[test]
+    fn global_declarations_inside_a_pattern_are_rejected() {
+        let err = render("bpm=120 step=1b sr=8\n: sine amp=0.5\nbpm=60\n").unwrap_err();
+        assert_eq!(err.line, Some(3));
+        assert!(err.message.contains("blank line"));
+
+        let err = render(": sine amp=0.5\n0: 1\n").unwrap_err();
+        assert_eq!(err.line, Some(2));
+        assert!(err.message.contains("blank line"));
+
+        // A separator commits the pattern and makes the declaration legal.
+        assert!(render(": sine amp=0.5\n\nbpm=60\n: sine amp=0.5\n").is_ok());
+    }
+
+    #[test]
+    fn leading_trailing_and_consecutive_blanks_add_no_time() {
+        let padded = render_ok("\n\nbpm=120 step=1b sr=8\n\n: sine amp=0.5\n\n\n");
+        let plain = render_ok("bpm=120 step=1b sr=8\n: sine amp=0.5\n");
+        assert_eq!(padded.samples, plain.samples);
+        assert_eq!(padded.samples.len(), 4);
+
+        let one = render_ok("bpm=120 step=1b sr=8\n: sine amp=0.5\n\n: sine amp=0.5\n");
+        let many = render_ok("bpm=120 step=1b sr=8\n: sine amp=0.5\n\n\n\n: sine amp=0.5\n");
+        assert_eq!(one.samples, many.samples);
+    }
+
+    #[test]
+    fn range_validation_runs_after_pattern_placement() {
+        // Two concurrent 0.7 lines exceed the legal range within one pattern.
+        let err = render(
+            "bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.7\n: sine pitch=C4 amp=0.7\n\n: sine amp=0.1\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("out of range"));
+    }
+
+    #[test]
+    fn empty_and_global_only_scores_are_empty() {
+        let empty = render_ok("");
+        assert!(empty.samples.is_empty());
+        assert_eq!(empty.sample_rate, 48_000);
+        assert_eq!(empty.channels, 2);
+
+        let globals = render_ok("sr=8000 ch=1 scale=minor root=G3 mode=2\n");
+        assert!(globals.samples.is_empty());
+        assert_eq!(globals.sample_rate, 8000);
+        assert_eq!(globals.channels, 1);
+    }
+
+    #[test]
+    fn top_level_output_settings_stay_top_level() {
+        // Even after a separator, a single-declaration output setting cannot
+        // follow the first slot or command.
+        assert!(render(": sine\n\nsr=8000\n").is_err());
+        assert!(render("0: 1\nsr=8000\n: sine\n").is_err());
+        assert!(render("sr=8000\n: sine\n").is_ok());
     }
 }

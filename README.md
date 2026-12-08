@@ -37,13 +37,24 @@ cargo build --release
 
 ## The language
 
-A score is processed from top to bottom. Blank lines are ignored, and a line
-whose first non-space character is `#` is a comment. Leading and trailing
+A score is processed from top to bottom and is divided into sequential
+*patterns* by blank lines. A line whose first non-space character is `#` is a
+comment and is ignored without separating patterns. Leading and trailing
 whitespace is accepted. Assignments do not allow spaces around `=`.
+
+A pattern is one or more consecutive command lines. All commands in a pattern
+start together at the pattern's beginning and are mixed, so they play
+concurrently. Patterns are anonymous, render exactly once, and follow one
+another in source order: the next pattern begins where the previous pattern's
+logical duration ends. A blank or whitespace-only line commits the open
+pattern; consecutive blank lines act as a single separator and never create an
+empty pattern or advance time. A blank line before the first command or at the
+end of the file is harmless.
 
 ### Global settings
 
-Settings are whitespace-separated assignments on their own line:
+Settings and slot definitions are score-global and persist across patterns.
+They are whitespace-separated assignments on their own line:
 
 ```text
 bpm=120 step=1b sr=48000 ch=2 bits=16
@@ -53,23 +64,29 @@ Defaults: `bpm=120`, `step=1b`, `sr=48000`, `ch=2`, `bits=16`,
 `scale=major`, `root=C4`, `mode=0`.
 
 - `bpm` is the tempo used to interpret beat durations. It may be changed
-  anywhere and affects only later commands.
+  between patterns and affects only later patterns.
 - `step` is the duration of one step, written with a `b` (beats, using the
-  current BPM) or `s` (seconds) suffix. It may be changed anywhere and affects
-  only later commands.
+  current BPM) or `s` (seconds) suffix. It may be changed between patterns and
+  affects only later patterns.
 - `scale` selects the scale used by `degree` pitches (see below). It may be
-  changed anywhere and affects only later commands.
+  changed between patterns and affects only later patterns.
 - `root` is the absolute MIDI pitch of scale degree `0`. It accepts the same
   complete note-base spelling as a pitch base (`C4`, `C#4`, `Db3`, `C-4`, or an
-  unsigned MIDI number such as `60`) and may be changed anywhere. It is not
-  range-clamped; only the final computed pitch is.
+  unsigned MIDI number such as `60`) and may be changed between patterns. It is
+  not range-clamped; only the final computed pitch is.
 - `mode` is a finite integer that rotates the scale's step pattern (see
   below). Expressions such as `mode=1+1` are accepted; fractional, non-finite,
-  or out-of-exact-range results are errors. It may be changed anywhere and
-  affects only later commands.
+  or out-of-exact-range results are errors. It may be changed between patterns
+  and affects only later patterns.
 - `sr`, `ch`, and `bits` are output settings. Each may be declared at most once
   and only before the first slot definition or command. `ch` is `1` (mono) or
   `2` (stereo, the mono mix duplicated). Only `bits=16` is supported.
+
+A setting or slot definition may appear before the first pattern or after a
+blank line that has committed a pattern. Encountering one inside an open
+pattern (after a command with no intervening blank line) is an error; insert a
+blank line before it. `sr`, `ch`, and `bits` additionally may not follow the
+first slot definition or command.
 
 Durations and numeric values accept decimal integers, decimal floats, and
 rationals such as `1/4`, with parentheses, unary signs, and `+ - * /`.
@@ -120,8 +137,9 @@ a colon:
 123c: abc
 ```
 
-Slot values are strings and may be redefined at any point; later definitions
-affect only later commands. A slot is referenced with `$N`; on a command line the
+Slot values are strings and are score-global; a definition may be redefined
+between patterns and later definitions affect only later patterns. A slot is
+referenced with `$N`; on a command line the
 effective name is the command prefix followed by the reference, so `$c` on a
 command prefixed `123` reads slot `123c`.
 
@@ -181,7 +199,14 @@ contributes silence while preserving the oscillator phase-continuity behavior.
 A command's duration is the longest slot-backed sequence length among its
 parameters times the active `step`. A parameter without slots is a one-step
 constant, so a command with no slot references is one step long. Every command
-starts at time zero and sums into the same mix buffer.
+in a pattern starts at that pattern's beginning and sums into the pattern's
+mix, so a command's duration is its logical duration even when its rendered
+samples are rounded. The pattern's logical duration is the maximum duration of
+its commands. The rendered score mixes each pattern into the output at the
+cumulative logical time of all preceding patterns, measured as
+`round(score_time_seconds * sr)`, so fractional pattern durations do not
+accumulate rounding drift and a future effect tail can overlap the next
+pattern.
 
 The sine phase starts at zero, is continuous across pitch changes and rests, and
 advances with the most recent non-rest frequency during a rest.
@@ -226,3 +251,8 @@ playing a C major scale over `C4`..`G4`. Run
 `examples/scales.ln` demonstrates the scale-degree features: named and custom
 scales, degree sequences, a `root` change, a mode, and a fractional
 `transpose`.
+
+`examples/patterns.ln` demonstrates two sequential patterns separated by a
+blank line. The first is a two-step C-major third; the second is a four-step
+C-major seventh an octave up, beginning where the first pattern's logical
+duration ends.

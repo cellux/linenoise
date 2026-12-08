@@ -1,4 +1,9 @@
-//! Line-oriented parsing of a `.ln` score into statements.
+//! Line-oriented parsing of a `.ln` score into items.
+//!
+//! A score is a sequence of statements separated by blank lines. Blank and
+//! whitespace-only lines are retained as explicit [`Item::Separator`] values so
+//! the evaluator can group commands into sequential patterns; comment-only
+//! lines are ignored and never separate patterns.
 
 use crate::error::{Error, Result};
 use crate::util::is_slot_name;
@@ -30,17 +35,39 @@ pub enum Statement {
     Command(Command),
 }
 
-/// Parse a complete source file. Blank lines and `#` comments are ignored.
-pub fn parse(source: &str) -> Result<Vec<Statement>> {
-    let mut statements = Vec::new();
+/// One item in the parsed source stream.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Item {
+    /// A blank or whitespace-only line. It commits the currently open pattern;
+    /// comment-only lines are not separators.
+    Separator,
+    /// A settings line, slot definition, or command.
+    Statement(Statement),
+}
+
+/// Parse a complete source file.
+///
+/// Comment-only lines are ignored. A blank or whitespace-only line becomes a
+/// separator, and a run of blank lines collapses to a single separator so that
+/// repeated separators cannot create empty patterns or advance time.
+pub fn parse(source: &str) -> Result<Vec<Item>> {
+    let mut items = Vec::new();
     for (index, raw) in source.lines().enumerate() {
         let line = index + 1;
         let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        if trimmed.is_empty() {
+            if !matches!(items.last(), Some(Item::Separator)) {
+                items.push(Item::Separator);
+            }
+            continue;
+        }
+        if trimmed.starts_with('#') {
             continue;
         }
         if let Some(body) = trimmed.strip_prefix(':') {
-            statements.push(Statement::Command(parse_command(body, line)?));
+            items.push(Item::Statement(Statement::Command(parse_command(
+                body, line,
+            )?)));
             continue;
         }
         if let Some(colon) = trimmed.find(':') {
@@ -51,17 +78,17 @@ pub fn parse(source: &str) -> Result<Vec<Statement>> {
                     return Err(Error::at(line, format!("invalid slot name '{}'", name)));
                 }
                 let value = trimmed[colon + 1..].trim().to_string();
-                statements.push(Statement::Slot {
+                items.push(Item::Statement(Statement::Slot {
                     line,
                     name: name.to_string(),
                     value,
-                });
+                }));
                 continue;
             }
         }
-        statements.push(parse_settings(trimmed, line)?);
+        items.push(Item::Statement(parse_settings(trimmed, line)?));
     }
-    Ok(statements)
+    Ok(items)
 }
 
 fn parse_settings(text: &str, line: usize) -> Result<Statement> {
@@ -140,28 +167,30 @@ mod tests {
     #[test]
     fn parses_statements() {
         let source = "# comment\n\nbpm=120 step=1b\n0: 01234567\n: sine pitch=C4+$0\n";
-        let statements = parse(source).unwrap();
-        assert_eq!(statements.len(), 3);
+        let items = parse(source).unwrap();
+        assert_eq!(items.len(), 4);
+        // The blank line on line 2 is retained as a separator.
+        assert_eq!(items[0], Item::Separator);
         assert_eq!(
-            statements[0],
-            Statement::Settings {
+            items[1],
+            Item::Statement(Statement::Settings {
                 line: 3,
                 assignments: vec![
                     ("bpm".to_string(), "120".to_string()),
                     ("step".to_string(), "1b".to_string()),
                 ],
-            }
+            })
         );
         assert_eq!(
-            statements[1],
-            Statement::Slot {
+            items[2],
+            Item::Statement(Statement::Slot {
                 line: 4,
                 name: "0".to_string(),
                 value: "01234567".to_string(),
-            }
+            })
         );
-        match &statements[2] {
-            Statement::Command(c) => {
+        match &items[3] {
+            Item::Statement(Statement::Command(c)) => {
                 assert_eq!(c.line, 5);
                 assert_eq!(c.prefix, "");
                 assert_eq!(c.name, "sine");
@@ -169,6 +198,74 @@ mod tests {
             }
             _ => panic!("expected command"),
         }
+    }
+
+    #[test]
+    fn blank_and_whitespace_lines_are_separators() {
+        let items = parse("bpm=120\n   \n: sine\n\t\n: sine\n").unwrap();
+        assert_eq!(
+            items,
+            vec![
+                Item::Statement(Statement::Settings {
+                    line: 1,
+                    assignments: vec![("bpm".to_string(), "120".to_string())],
+                }),
+                Item::Separator,
+                Item::Statement(Statement::Command(Command {
+                    line: 3,
+                    prefix: String::new(),
+                    name: "sine".to_string(),
+                    params: Vec::new(),
+                })),
+                Item::Separator,
+                Item::Statement(Statement::Command(Command {
+                    line: 5,
+                    prefix: String::new(),
+                    name: "sine".to_string(),
+                    params: Vec::new(),
+                })),
+            ]
+        );
+    }
+
+    #[test]
+    fn comment_only_lines_are_not_separators() {
+        let items = parse(": sine\n# just a comment\n   # indented comment\n: sine\n").unwrap();
+        assert!(!items.contains(&Item::Separator));
+        assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn consecutive_blank_lines_collapse_to_one_separator() {
+        let items = parse("\n\n: sine\n\n\n\n: sine\n\n\n").unwrap();
+        assert_eq!(
+            items,
+            vec![
+                Item::Separator,
+                Item::Statement(Statement::Command(Command {
+                    line: 3,
+                    prefix: String::new(),
+                    name: "sine".to_string(),
+                    params: Vec::new(),
+                })),
+                Item::Separator,
+                Item::Statement(Statement::Command(Command {
+                    line: 7,
+                    prefix: String::new(),
+                    name: "sine".to_string(),
+                    params: Vec::new(),
+                })),
+                Item::Separator,
+            ]
+        );
+    }
+
+    #[test]
+    fn comment_between_blank_lines_does_not_split_the_separator() {
+        // The comment is ignored, so the two blank lines still collapse.
+        let items = parse(": sine\n\n# comment\n\n: sine\n").unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[1], Item::Separator);
     }
 
     #[test]

@@ -1,0 +1,15 @@
+# Sequential patterns separated by blank lines.
+#
+# A pattern is a group of command lines that start together and mix. The next
+# pattern begins where the previous pattern's logical duration ends. Global
+# settings and slot definitions may change between patterns.
+
+bpm=120 step=1b
+
+# Pattern 1: a two-step C-major third.
+0: 04
+: sine pitch=C4+$0 amp=0.25
+
+# Pattern 2: a four-step C-major seventh an octave up, after pattern 1.
+1: 0479
+: sine pitch=C5+$1 amp=0.25

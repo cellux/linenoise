@@ -236,6 +236,46 @@ fn scale_degree_syntax_renders_to_wav() {
 }
 
 #[test]
+fn sequential_patterns_concatenate_in_wav_output() {
+    let dir = tempfile::tempdir().unwrap();
+    // Two one-step patterns separated by a blank line: the WAV is two steps
+    // long, not one, because patterns render in source order.
+    let source = write_score(
+        dir.path(),
+        "patterns.ln",
+        "bpm=120 step=1b sr=8000\n: sine pitch=C4 amp=0.4\n\n: sine pitch=G4 amp=0.4\n",
+    );
+    let destination = dir.path().join("patterns.wav");
+
+    let output = run(&[
+        source.to_str().unwrap(),
+        "-o",
+        destination.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let reader = hound::WavReader::open(&destination).unwrap();
+    assert_eq!(reader.spec().sample_rate, 8000);
+    assert_eq!(reader.duration(), 2 * 4000);
+}
+
+#[test]
+fn patterns_example_renders_sequentially() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("patterns.ln");
+    std::fs::copy("examples/patterns.ln", &source).unwrap();
+    let wav = dir.path().join("patterns.wav");
+
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let reader = hound::WavReader::open(&wav).unwrap();
+    assert_eq!(reader.spec().sample_rate, 48000);
+    // Pattern 1 is two steps (1 s); pattern 2 is four steps (2 s).
+    assert_eq!(reader.duration(), 144_000);
+}
+
+#[test]
 fn mono_output_is_written() {
     let dir = tempfile::tempdir().unwrap();
     let source = write_score(dir.path(), "mono.ln", "ch=1 sr=8000\n: sine amp=0.5\n");

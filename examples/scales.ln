@@ -1,7 +1,9 @@
 # Scale degrees, named and custom scales, roots, modes, and transpose.
 #
-# Every command starts at time zero and mixes into the same buffer, so these
-# overlap. Amplitudes are kept low enough that the mix stays in range.
+# Blank lines separate sequential patterns. The settings between patterns
+# (scale, root, mode) are score-global and apply to the patterns that follow.
+# Commands within one pattern start together and mix, so amplitudes are kept
+# low enough that each pattern's mix stays in range.
 
 bpm=150 step=0.25b
 
