@@ -3,6 +3,8 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+use linenoise::cli::USAGE;
+
 fn ln() -> Command {
     Command::new(env!("CARGO_BIN_EXE_ln"))
 }
@@ -15,18 +17,24 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-/// The golden smoke test: compile `examples/first.ln` and check the resulting
-/// WAV's metadata and a few platform-independent sample properties.
+/// Write a small valid score and return its path.
+fn write_score(dir: &Path, name: &str, source: &str) -> std::path::PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, source).unwrap();
+    path
+}
+
+/// The golden smoke test: compile `examples/first.ln` to an explicit WAV and
+/// check its metadata and a few platform-independent sample properties.
 #[test]
 fn golden_smoke_test() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("first.ln");
     std::fs::copy("examples/first.ln", &source).unwrap();
-
-    let output = run(&[source.to_str().unwrap()]);
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-
     let wav = dir.path().join("first.wav");
+
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
     assert!(wav.exists());
 
     let reader = hound::WavReader::open(&wav).unwrap();
@@ -52,6 +60,43 @@ fn golden_smoke_test() {
 }
 
 #[test]
+fn output_option_is_accepted_before_or_after_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_score(dir.path(), "song.ln", "ch=1 sr=8000\n: sine amp=0.5\n");
+
+    let after = dir.path().join("after.wav");
+    let output = run(&[source.to_str().unwrap(), "-o", after.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(after.exists());
+
+    let before = dir.path().join("before.wav");
+    let output = run(&["-o", before.to_str().unwrap(), source.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(before.exists());
+}
+
+#[test]
+fn output_path_is_used_exactly() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_score(dir.path(), "song.ln", "ch=1 sr=8000\n: sine amp=0.5\n");
+    // No extension is derived or appended.
+    let destination = dir.path().join("mix");
+
+    let output = run(&[
+        "-o",
+        destination.to_str().unwrap(),
+        source.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(destination.exists());
+    assert!(!dir.path().join("mix.wav").exists());
+    assert!(!dir.path().join("song.wav").exists());
+
+    let reader = hound::WavReader::open(&destination).unwrap();
+    assert_eq!(reader.spec().sample_rate, 8000);
+}
+
+#[test]
 fn extensionless_input_falls_back_to_ln() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -61,9 +106,11 @@ fn extensionless_input_falls_back_to_ln() {
     .unwrap();
 
     let input = dir.path().join("track");
-    let output = run(&[input.to_str().unwrap()]);
+    let destination = dir.path().join("out.wav");
+    let output = run(&["-o", destination.to_str().unwrap(), input.to_str().unwrap()]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
-    assert!(dir.path().join("track.wav").exists());
+    assert!(destination.exists());
+    assert!(!dir.path().join("track.wav").exists());
     assert!(!dir.path().join("track.ln.wav").exists());
 }
 
@@ -77,33 +124,67 @@ fn missing_input_reports_an_error() {
 }
 
 #[test]
-fn wrong_argument_count_is_an_error() {
-    let output = run(&[]);
-    assert!(!output.status.success());
-    assert!(stderr(&output).contains("usage"));
+fn argument_errors_report_usage() {
+    let cases: Vec<Vec<&str>> = vec![
+        vec![],
+        vec!["-o"],
+        vec!["-o", "a.wav", "-o", "b.wav", "song.ln"],
+        vec!["--help", "song.ln"],
+        vec!["-x", "song.ln"],
+        vec!["a.ln", "b.ln"],
+    ];
+
+    for case in cases {
+        let output = run(&case);
+        assert!(!output.status.success(), "case {:?} should fail", case);
+        assert!(
+            stderr(&output).contains(USAGE),
+            "case {:?} stderr: {}",
+            case,
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn default_invocation_never_derives_a_wav() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_score(dir.path(), "song.ln", "ch=1 sr=8000\n: sine amp=0.5\n");
+
+    // No audio device is required: playback may fail, but the input-derived
+    // `song.wav` must never appear.
+    let _ = run(&[source.to_str().unwrap()]);
+    assert!(!dir.path().join("song.wav").exists());
 }
 
 #[test]
 fn invalid_source_leaves_no_output() {
     let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("bad.ln");
-    std::fs::write(&source, ": sine pitch=C4+$missing\n").unwrap();
+    let source = write_score(dir.path(), "bad.ln", ": sine pitch=C4+$missing\n");
+    let destination = dir.path().join("bad.wav");
 
-    let output = run(&[source.to_str().unwrap()]);
+    let output = run(&[
+        source.to_str().unwrap(),
+        "-o",
+        destination.to_str().unwrap(),
+    ]);
     assert!(!output.status.success());
     assert!(stderr(&output).contains("bad.ln"));
-    assert!(!dir.path().join("bad.wav").exists());
+    assert!(!destination.exists());
 }
 
 #[test]
 fn failure_does_not_replace_an_existing_output() {
     let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("song.ln");
-    std::fs::write(&source, "bpm=120 step=1b\n: sine amp=2\n").unwrap();
+    let source = write_score(dir.path(), "song.ln", "bpm=120 step=1b\n: sine amp=2\n");
     let destination = dir.path().join("song.wav");
     std::fs::write(&destination, b"original").unwrap();
 
-    let output = run(&[source.to_str().unwrap()]);
+    let output = run(&[
+        source.to_str().unwrap(),
+        "-o",
+        destination.to_str().unwrap(),
+    ]);
     assert!(!output.status.success());
     assert!(stderr(&output).contains("out of range"));
     assert_eq!(std::fs::read(&destination).unwrap(), b"original");
@@ -112,12 +193,19 @@ fn failure_does_not_replace_an_existing_output() {
 #[test]
 fn success_replaces_an_existing_output() {
     let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("song.ln");
-    std::fs::write(&source, "bpm=120 step=1b sr=8000\n: sine amp=0.5\n").unwrap();
+    let source = write_score(
+        dir.path(),
+        "song.ln",
+        "bpm=120 step=1b sr=8000\n: sine amp=0.5\n",
+    );
     let destination = dir.path().join("song.wav");
     std::fs::write(&destination, b"original").unwrap();
 
-    let output = run(&[source.to_str().unwrap()]);
+    let output = run(&[
+        source.to_str().unwrap(),
+        "-o",
+        destination.to_str().unwrap(),
+    ]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
 
     let reader = hound::WavReader::open(&destination).unwrap();
@@ -128,12 +216,17 @@ fn success_replaces_an_existing_output() {
 #[test]
 fn mono_output_is_written() {
     let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("mono.ln");
-    std::fs::write(&source, "ch=1 sr=8000\n: sine amp=0.5\n").unwrap();
-    let output = run(&[source.to_str().unwrap()]);
+    let source = write_score(dir.path(), "mono.ln", "ch=1 sr=8000\n: sine amp=0.5\n");
+    let destination = dir.path().join("mono.wav");
+
+    let output = run(&[
+        source.to_str().unwrap(),
+        "-o",
+        destination.to_str().unwrap(),
+    ]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
 
-    let reader = hound::WavReader::open(dir.path().join("mono.wav")).unwrap();
+    let reader = hound::WavReader::open(&destination).unwrap();
     assert_eq!(reader.spec().channels, 1);
     assert_eq!(reader.duration(), 4000);
 }
@@ -143,10 +236,18 @@ fn output_path_keeps_directory() {
     let dir = tempfile::tempdir().unwrap();
     let nested = dir.path().join("nested");
     std::fs::create_dir(&nested).unwrap();
-    let source = nested.join("song.ln");
-    std::fs::write(&source, "bpm=120 step=1b sr=8000\n: sine amp=0.5\n").unwrap();
+    let source = write_score(
+        &nested,
+        "song.ln",
+        "bpm=120 step=1b sr=8000\n: sine amp=0.5\n",
+    );
+    let destination = nested.join("out.wav");
 
-    let output = run(&[source.to_str().unwrap()]);
+    let output = run(&[
+        source.to_str().unwrap(),
+        "-o",
+        destination.to_str().unwrap(),
+    ]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
-    assert!(Path::new(&nested.join("song.wav")).exists());
+    assert!(Path::new(&destination).exists());
 }

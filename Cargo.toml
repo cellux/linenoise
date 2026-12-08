@@ -2,7 +2,7 @@
 name = "linenoise"
 version = "0.1.0"
 edition = "2021"
-description = "ln: a small command-line score compiler that renders .ln files to WAV"
+description = "ln: a small command-line score compiler that plays .ln files or renders them to WAV"
 
 [[bin]]
 name = "ln"
@@ -13,6 +13,7 @@ name = "linenoise"
 path = "src/lib.rs"
 
 [dependencies]
+cpal = "0.18.2"
 hound = "3.5"
 
 [dev-dependencies]

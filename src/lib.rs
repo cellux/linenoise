@@ -1,11 +1,13 @@
 //! `linenoise`: a small command-line score compiler that renders `.ln` files
 //! to 16-bit PCM WAV.
 
+pub mod app;
 pub mod cli;
 pub mod error;
 pub mod eval;
 pub mod expr;
 pub mod params;
+pub mod playback;
 pub mod score;
 pub mod util;
 pub mod wav;

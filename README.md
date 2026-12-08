@@ -1,13 +1,18 @@
 # linenoise
 
 `ln` is a small command-line score compiler. It reads a textual music score
-(`.ln`) and writes a WAV file next to it:
+(`.ln`) and either plays it through the system's default audio output device or
+writes it to a WAV file:
 
 ```sh
-ln input.ln    # writes input.wav
+ln input.ln                     # play through the default output device
+ln input.ln -o output.wav       # write a WAV file
+ln -o output.wav input.ln       # the option may come first
 ```
 
-The output is written atomically: the score is compiled and the complete mix is
+WAV output is opt-in. When `-o OUTPUTFILE` is given, `OUTPUTFILE` is used
+exactly as supplied (no extension is derived or appended) and nothing is played.
+The file is written atomically: the score is compiled and the complete mix is
 validated before the destination is touched, so a failed compile never leaves a
 partial or replaced WAV.
 
@@ -15,16 +20,19 @@ partial or replaced WAV.
 
 ```sh
 cargo build --release
-./target/release/ln examples/first.ln   # writes examples/first.wav
+./target/release/ln examples/first.ln -o examples/first.wav
 ```
 
 ## CLI
 
-- `ln <input>` accepts exactly one input path.
+- `ln [-o OUTPUTFILE] <input>` accepts one input path and an optional `-o`.
+- The option may appear before or after the input path.
 - If the exact path does not exist and has no extension, `ln` tries the same
   path with `.ln` appended.
-- The output path replaces the input extension with `.wav` (or appends `.wav`
-  for an extensionless resolved path).
+- With `-o`, the given path is written exactly; without it, the render is
+  played through the default audio device.
+- Missing, repeated, or valueless options, unknown options, and extra positional
+  arguments are usage errors.
 - Errors are reported on stderr with a nonzero exit status.
 
 ## The language
@@ -116,9 +124,24 @@ advances with the most recent non-rest frequency during a rest.
 ### Output
 
 The float mix must stay within `[-1.0, 1.0]` at every sample. If it does not,
-compilation fails and no WAV is produced; amplitudes are never normalized or
-clipped automatically. Valid samples are converted to signed 16-bit PCM
-(`-1.0` -> `-32768`, `+1.0` -> `32767`, `0` -> `0`).
+compilation fails and neither a WAV nor playback is produced; amplitudes are
+never normalized or clipped automatically.
+
+### WAV (`-o`)
+
+Valid samples are converted to signed 16-bit PCM (`-1.0` -> `-32768`,
+`+1.0` -> `32767`, `0` -> `0`) and written to the exact path supplied, mono or
+with the mono mix duplicated into two channels.
+
+### Playback (default)
+
+Without `-o`, the validated mix is played through the system's default output
+device. Playback requires a device configuration whose channel count and sample
+rate exactly match the score's `ch` and `sr`; there is no resampling, channel
+conversion, or WAV fallback. The device's native sample format is used (`f32`
+preferred, then signed `i16`, then unsigned `u16`), so the `bits` setting only
+affects WAV output. The command blocks until the rendered samples have been
+submitted and one further silent buffer has been produced, then exits.
 
 ## Example
 
@@ -132,4 +155,5 @@ bpm=120 step=1b
 ```
 
 Eight steps of half a second each (four seconds) at 48 kHz, 16-bit stereo,
-playing a C major scale over `C4`..`G4`.
+playing a C major scale over `C4`..`G4`. Run
+`ln examples/first.ln -o examples/first.wav` to write it out.
