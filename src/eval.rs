@@ -24,6 +24,28 @@ enum Unit {
     Seconds,
 }
 
+/// A fully evaluated command, ready to synthesize.
+///
+/// Preparing a command validates it and captures everything needed to render it
+/// (the scale, root, mode, slot values, tempo, and audio settings are all
+/// resolved here), but produces no samples. This is what lets the evaluator
+/// discard pre-selection commands without paying for their synthesis.
+struct PreparedCommand {
+    pitch_steps: Vec<Option<f64>>,
+    amp_steps: Vec<f64>,
+    /// Sample index where each step starts; length `steps + 1`.
+    boundaries: Vec<usize>,
+    /// The command's exact logical duration in seconds.
+    logical_duration: f64,
+}
+
+/// One committed pattern: commands that all start at the same pattern time.
+struct Pattern {
+    commands: Vec<PreparedCommand>,
+    /// The pattern's exact logical duration (the maximum command duration).
+    logical_duration: f64,
+}
+
 struct Evaluator {
     slots: HashMap<String, String>,
     bpm: f64,
@@ -39,17 +61,17 @@ struct Evaluator {
     declared_sample_rate: bool,
     declared_channels: bool,
     declared_bits: bool,
-    /// The open pattern's local mix, rendered from the pattern's time zero.
-    pattern: Vec<f64>,
+    /// The open pattern's prepared commands, rendered from the pattern's time
+    /// zero.
+    pending: Vec<PreparedCommand>,
     /// The open pattern's logical duration in seconds (the maximum command
     /// duration), which is independent of the rendered buffer length.
-    pattern_duration: f64,
+    pending_duration: f64,
     /// True once at least one command has joined the open pattern.
     pattern_open: bool,
-    /// Cumulative score-level logical time in seconds at the next pattern start.
-    score_time: f64,
-    /// The completed score mix.
-    mix: Vec<f64>,
+    /// Selected patterns, in source order. A later `/` clears this to move the
+    /// selection goalpost while leaving the mutable score state intact.
+    patterns: Vec<Pattern>,
 }
 
 impl Evaluator {
@@ -69,17 +91,27 @@ impl Evaluator {
             declared_sample_rate: false,
             declared_channels: false,
             declared_bits: false,
-            pattern: Vec::new(),
-            pattern_duration: 0.0,
+            pending: Vec::new(),
+            pending_duration: 0.0,
             pattern_open: false,
-            score_time: 0.0,
-            mix: Vec::new(),
+            patterns: Vec::new(),
         }
     }
 
     fn exec_item(&mut self, item: &Item) -> Result<()> {
         match item {
             Item::Separator => {
+                self.commit_pattern();
+                Ok(())
+            }
+            Item::SelectionStart => {
+                // Commit the open pattern, then discard every pattern collected
+                // so far: the goalpost moves forward. Score state is untouched.
+                self.commit_pattern();
+                self.patterns.clear();
+                Ok(())
+            }
+            Item::SelectionEnd => {
                 self.commit_pattern();
                 Ok(())
             }
@@ -115,37 +147,29 @@ impl Evaluator {
             Statement::Command(command) => {
                 self.seen_music = true;
                 self.pattern_open = true;
-                self.render_command(command)
+                let prepared = self.prepare_command(command)?;
+                self.pending_duration = self.pending_duration.max(prepared.logical_duration);
+                self.pending.push(prepared);
+                Ok(())
             }
         }
     }
 
-    /// Mix the open pattern into the score buffer at the current score cursor
-    /// and advance the score-level logical clock by its exact duration.
+    /// Commit the open pattern into the selected-pattern list and clear it.
     ///
-    /// A no-op when no pattern is open, so repeated separators add no time.
-    /// The rendered buffer and the logical duration are handled separately so a
-    /// future effect can produce a tail beyond the logical duration.
+    /// A no-op when no pattern is open, so repeated separators add no time and
+    /// create no empty patterns. Whether the committed pattern is ultimately
+    /// rendered depends only on later selection markers; a `/` clears the list.
     fn commit_pattern(&mut self) {
         if !self.pattern_open {
             return;
         }
-        if !self.pattern.is_empty() {
-            let start = (self.score_time * self.sample_rate as f64).round();
-            if start.is_finite() && start >= 0.0 {
-                let start = start as usize;
-                let end = start.saturating_add(self.pattern.len());
-                if self.mix.len() < end {
-                    self.mix.resize(end, 0.0);
-                }
-                for (offset, sample) in self.pattern.iter().enumerate() {
-                    self.mix[start + offset] += *sample;
-                }
-            }
-        }
-        self.score_time += self.pattern_duration;
-        self.pattern.clear();
-        self.pattern_duration = 0.0;
+        let commands = std::mem::take(&mut self.pending);
+        self.patterns.push(Pattern {
+            commands,
+            logical_duration: self.pending_duration,
+        });
+        self.pending_duration = 0.0;
         self.pattern_open = false;
     }
 
@@ -237,7 +261,12 @@ impl Evaluator {
         Ok(())
     }
 
-    fn render_command(&mut self, command: &Command) -> Result<()> {
+    /// Evaluate a command into a render plan without producing samples.
+    ///
+    /// Everything the command needs is resolved here (parameters, slots, scale,
+    /// root, mode, tempo, and audio settings), so later state changes cannot
+    /// affect it and a discarded command is still fully validated.
+    fn prepare_command(&self, command: &Command) -> Result<PreparedCommand> {
         let line = command.line;
 
         let mut pitch: Option<PitchSpec> = None;
@@ -388,55 +417,29 @@ impl Evaluator {
         if !duration_samples.is_finite() || duration_samples < 0.0 {
             return Err(Error::at(line, "invalid command duration"));
         }
-        let duration_samples = duration_samples as usize;
 
         // The command's logical duration is exact; its rendered length is the
         // independently rounded sample count. The pattern's logical duration is
         // the maximum over its commands.
-        self.pattern_duration = self.pattern_duration.max(command_len as f64 * step_seconds);
-
-        if self.pattern.len() < duration_samples {
-            self.pattern.resize(duration_samples, 0.0);
-        }
-
         let boundaries: Vec<usize> = (0..=command_len)
             .map(|step| (step as f64 * samples_per_step).round() as usize)
             .collect();
 
-        let sample_rate = self.sample_rate as f64;
-        let mut phase = 0.0f64;
-        let mut last_freq: Option<f64> = None;
-
-        for step in 0..command_len {
-            let start = boundaries[step];
-            let end = boundaries[step + 1];
-            match pitch_steps[step] {
-                None => {
-                    for _ in start..end {
-                        if let Some(freq) = last_freq {
-                            phase += freq / sample_rate;
-                        }
-                    }
-                }
-                Some(midi) => {
-                    if !midi.is_finite() {
-                        return Err(Error::at(line, "pitch produced an invalid MIDI value"));
-                    }
-                    let freq = params::midi_to_freq(midi.clamp(0.0, 127.0));
-                    if !freq.is_finite() || freq < 0.0 {
-                        return Err(Error::at(line, "pitch produced an invalid frequency"));
-                    }
-                    last_freq = Some(freq);
-                    let gain = amp_steps[step];
-                    for i in start..end {
-                        self.pattern[i] += (std::f64::consts::TAU * phase).sin() * gain;
-                        phase += freq / sample_rate;
-                    }
-                }
+        // Validate derived pitches up front so a malformed command in a
+        // discarded pre-selection section still fails, and so synthesis itself
+        // cannot fail.
+        for midi in pitch_steps.iter().flatten() {
+            if !midi.is_finite() {
+                return Err(Error::at(line, "pitch produced an invalid MIDI value"));
             }
         }
 
-        Ok(())
+        Ok(PreparedCommand {
+            pitch_steps,
+            amp_steps,
+            boundaries,
+            logical_duration: command_len as f64 * step_seconds,
+        })
     }
 
     fn resolve_slots(
@@ -465,10 +468,49 @@ impl Evaluator {
         Ok(map)
     }
 
+    /// Synthesize one prepared pattern into its own buffer at pattern time zero.
+    fn synthesize_pattern(&self, pattern: &Pattern) -> Vec<f64> {
+        let duration = pattern
+            .commands
+            .iter()
+            .map(|command| command.boundaries.last().copied().unwrap_or(0))
+            .max()
+            .unwrap_or(0);
+        let mut buffer = vec![0.0; duration];
+        for command in &pattern.commands {
+            synthesize_command(command, &mut buffer, self.sample_rate as f64);
+        }
+        buffer
+    }
+
     fn finish(mut self) -> Result<Render> {
         // A file may end without a trailing separator; commit the last pattern.
         self.commit_pattern();
-        for (index, sample) in self.mix.iter().enumerate() {
+
+        // Place the selected patterns on a fresh logical timeline. Only the
+        // retained patterns are synthesized, so discarded audio costs nothing
+        // and the selected audio always starts at time zero.
+        let mut mix: Vec<f64> = Vec::new();
+        let mut score_time = 0.0f64;
+        for pattern in &self.patterns {
+            let buffer = self.synthesize_pattern(pattern);
+            if !buffer.is_empty() {
+                let start = (score_time * self.sample_rate as f64).round();
+                if start.is_finite() && start >= 0.0 {
+                    let start = start as usize;
+                    let end = start.saturating_add(buffer.len());
+                    if mix.len() < end {
+                        mix.resize(end, 0.0);
+                    }
+                    for (offset, sample) in buffer.iter().enumerate() {
+                        mix[start + offset] += *sample;
+                    }
+                }
+            }
+            score_time += pattern.logical_duration;
+        }
+
+        for (index, sample) in mix.iter().enumerate() {
             if !sample.is_finite() || *sample < -1.0 || *sample > 1.0 {
                 return Err(Error::new(format!(
                     "mix sample {} is out of range ({})",
@@ -477,10 +519,39 @@ impl Evaluator {
             }
         }
         Ok(Render {
-            samples: self.mix,
+            samples: mix,
             sample_rate: self.sample_rate,
             channels: self.channels,
         })
+    }
+}
+
+/// Add one prepared command's samples into `buffer` starting at offset zero.
+fn synthesize_command(command: &PreparedCommand, buffer: &mut [f64], sample_rate: f64) {
+    let mut phase = 0.0f64;
+    let mut last_freq: Option<f64> = None;
+
+    for step in 0..command.pitch_steps.len() {
+        let start = command.boundaries[step];
+        let end = command.boundaries[step + 1];
+        match command.pitch_steps[step] {
+            None => {
+                for _ in start..end {
+                    if let Some(freq) = last_freq {
+                        phase += freq / sample_rate;
+                    }
+                }
+            }
+            Some(midi) => {
+                let freq = params::midi_to_freq(midi.clamp(0.0, 127.0));
+                last_freq = Some(freq);
+                let gain = command.amp_steps[step];
+                for sample in buffer.iter_mut().take(end).skip(start) {
+                    *sample += (std::f64::consts::TAU * phase).sin() * gain;
+                    phase += freq / sample_rate;
+                }
+            }
+        }
     }
 }
 
@@ -1001,5 +1072,167 @@ mod tests {
         assert!(render(": sine\n\nsr=8000\n").is_err());
         assert!(render("0: 1\nsr=8000\n: sine\n").is_err());
         assert!(render("sr=8000\n: sine\n").is_ok());
+    }
+
+    /// Render a selection score and compare it to the marker-free score that
+    /// describes only the selected interval.
+    fn assert_selection(source: &str, expected: &str) {
+        let selected = render(source).unwrap();
+        let plain = render(expected).unwrap();
+        assert_eq!(selected.samples, plain.samples);
+        assert_eq!(selected.sample_rate, plain.sample_rate);
+        assert_eq!(selected.channels, plain.channels);
+    }
+
+    #[test]
+    fn pre_selection_audio_is_discarded() {
+        assert_selection(
+            "bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n\n: sine pitch=D4 amp=0.5\n/\n: sine pitch=E4 amp=0.5\n",
+            "bpm=120 step=1b sr=8\n: sine pitch=E4 amp=0.5\n",
+        );
+    }
+
+    #[test]
+    fn marker_commits_an_open_pattern() {
+        // No blank line before `/`: the marker still commits the C4 pattern, so
+        // C4 and E4 are not mixed into one pattern.
+        assert_selection(
+            "bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n/\n: sine pitch=E4 amp=0.5\n",
+            "bpm=120 step=1b sr=8\n: sine pitch=E4 amp=0.5\n",
+        );
+    }
+
+    #[test]
+    fn comment_lines_do_not_commit_before_a_marker() {
+        // The comment is ignored, so the C4 pattern is still open when `/`
+        // commits it and the selection is only E4.
+        assert_selection(
+            "bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n# comment\n/\n: sine pitch=E4 amp=0.5\n",
+            "bpm=120 step=1b sr=8\n: sine pitch=E4 amp=0.5\n",
+        );
+    }
+
+    #[test]
+    fn blank_lines_around_markers_add_no_time() {
+        assert_selection(
+            "bpm=120 step=1b sr=8\n\n/\n\n: sine pitch=E4 amp=0.5\n\n",
+            "bpm=120 step=1b sr=8\n: sine pitch=E4 amp=0.5\n",
+        );
+    }
+
+    #[test]
+    fn repeated_start_markers_move_the_goalpost() {
+        // Two patterns are collected after the first `/` and then discarded by
+        // the second, which must also reset the rendered timeline.
+        assert_selection(
+            "bpm=120 step=1b sr=8\n/\n: sine pitch=C4 amp=0.5\n\n: sine pitch=D4 amp=0.5\n/\n: sine pitch=E4 amp=0.5\n",
+            "bpm=120 step=1b sr=8\n: sine pitch=E4 amp=0.5\n",
+        );
+    }
+
+    #[test]
+    fn lone_end_marker_selects_the_prefix() {
+        assert_selection(
+            "bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n.\n: sine pitch=E4 amp=0.5\n",
+            "bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n",
+        );
+    }
+
+    #[test]
+    fn lone_start_marker_selects_the_suffix() {
+        assert_selection(
+            "bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n/\n: sine pitch=E4 amp=0.5\n",
+            "bpm=120 step=1b sr=8\n: sine pitch=E4 amp=0.5\n",
+        );
+    }
+
+    #[test]
+    fn selected_audio_starts_at_time_zero() {
+        // Discarded pattern duration must not leave leading silence after `/`.
+        assert_selection(
+            "bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n\n: sine pitch=D4 amp=0.5\n\n: sine pitch=E4 amp=0.5\n/\n: sine pitch=G4 amp=0.5\n",
+            "bpm=120 step=1b sr=8\n: sine pitch=G4 amp=0.5\n",
+        );
+    }
+
+    #[test]
+    fn selected_commands_in_one_pattern_are_concurrent() {
+        assert_selection(
+            "bpm=120 step=1b sr=8\n/\n: sine pitch=C4 amp=0.25\n: sine pitch=C4 amp=0.25\n",
+            "bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.25\n: sine pitch=C4 amp=0.25\n",
+        );
+    }
+
+    #[test]
+    fn selected_patterns_keep_sequential_placement() {
+        assert_selection(
+            "bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n/\n: sine pitch=C4 amp=0.5\n\n: sine pitch=G4 amp=0.5\n",
+            "bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n\n: sine pitch=G4 amp=0.5\n",
+        );
+    }
+
+    #[test]
+    fn end_marker_commits_and_retains_the_open_pattern() {
+        assert_selection(
+            "bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n/\n: sine pitch=E4 amp=0.5\n.\n: sine pitch=G4 amp=0.5\n",
+            "bpm=120 step=1b sr=8\n: sine pitch=E4 amp=0.5\n",
+        );
+    }
+
+    #[test]
+    fn empty_selection_renders_empty() {
+        let render = render("bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n/\n.\n").unwrap();
+        assert!(render.samples.is_empty());
+        assert_eq!(render.sample_rate, 8);
+        assert_eq!(render.channels, 2);
+    }
+
+    #[test]
+    fn declaration_only_selection_renders_empty() {
+        let render = render("bpm=120 step=1b sr=8\n/\nscale=minor\n").unwrap();
+        assert!(render.samples.is_empty());
+        assert_eq!(render.sample_rate, 8);
+    }
+
+    #[test]
+    fn pre_selection_state_is_kept_for_the_selection() {
+        // A root and a slot defined before `/` still shape selected commands.
+        assert_selection(
+            "bpm=120 step=1b sr=8\nroot=D4\n0: 1\n/\n: sine degree=$0 amp=0.5\n",
+            "bpm=120 step=1b sr=8\nroot=D4\n0: 1\n: sine degree=$0 amp=0.5\n",
+        );
+    }
+
+    #[test]
+    fn selected_declarations_apply_to_later_selected_patterns() {
+        assert_selection(
+            "bpm=120 step=1b sr=8\n/\n: sine pitch=C4 amp=0.5\n\nroot=D4\n: sine degree=0 amp=0.5\n",
+            "bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n\nroot=D4\n: sine degree=0 amp=0.5\n",
+        );
+    }
+
+    #[test]
+    fn source_after_the_end_marker_is_not_validated() {
+        let render = render("bpm=120 step=1b sr=8\n: sine amp=0.5\n.\nthis is not valid !!!\n");
+        assert!(render.is_ok());
+    }
+
+    #[test]
+    fn errors_before_the_selection_still_fail() {
+        let err = render("bpm=120 step=1b sr=8\n: sine pitch=C4+$missing\n/\n: sine amp=0.5\n")
+            .unwrap_err();
+        assert_eq!(err.line, Some(2));
+    }
+
+    #[test]
+    fn errors_inside_the_selection_still_fail() {
+        let err = render("bpm=120 step=1b sr=8\n/\n: sine bogus=1\n").unwrap_err();
+        assert_eq!(err.line, Some(3));
+    }
+
+    #[test]
+    fn mix_range_is_validated_for_the_selection() {
+        let err = render("bpm=120 step=1b\n/\n: sine amp=2\n").unwrap_err();
+        assert!(err.message.contains("out of range"));
     }
 }

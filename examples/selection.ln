@@ -1,0 +1,27 @@
+# Selection markers: audition one phrase of a longer score.
+#
+# A standalone `/` line moves the selection start and a standalone `.` line
+# ends the selection. Only the interval after the last `/` is rendered, and it
+# starts at time zero, so discarded lead-ins leave no silence. Source after the
+# terminating `.` is never parsed, so it may hold sketches that are not yet
+# valid.
+
+bpm=150 step=0.25b
+
+# Lead-in: a scale fragment, discarded because a `/` follows.
+0: 0123
+: sine degree=$0 amp=0.2
+
+# First attempt: discarded when the next `/` moves the goalpost.
+1: 4567
+: sine degree=$1 amp=0.2
+
+/
+# Second attempt: this is the selected phrase.
+2: 4321
+: sine degree=$2 amp=0.2
+
+# Terminating marker: the rest of the file is ignored.
+.
+3: 7654
+: sine degree=$3 amp=0.2

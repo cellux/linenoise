@@ -78,6 +78,27 @@ mod tests {
     }
 
     #[test]
+    fn selection_is_dispatched_to_playback() {
+        let dir = tempfile::tempdir().unwrap();
+        // Only the pattern after `/` is played: a single 1-step pattern, not
+        // the two-pattern score.
+        let source = write_score(
+            dir.path(),
+            "song.ln",
+            "ch=1 sr=8000\n: sine amp=0.5\n/\n: sine amp=0.25\n",
+        );
+        let player = FakePlayer::default();
+
+        run(&[source.to_string_lossy().into_owned()], &player).unwrap();
+
+        let played = player.played.lock().unwrap();
+        let render = played.as_ref().expect("playback should receive the render");
+        assert_eq!(render.channels, 1);
+        assert_eq!(render.sample_rate, 8000);
+        assert_eq!(render.samples.len(), 4000);
+    }
+
+    #[test]
     fn with_output_writes_and_does_not_play() {
         let dir = tempfile::tempdir().unwrap();
         let source = write_score(dir.path(), "song.ln", "ch=1 sr=8000\n: sine amp=0.5\n");

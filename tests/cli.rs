@@ -294,6 +294,92 @@ fn mono_output_is_written() {
 }
 
 #[test]
+fn selection_markers_limit_wav_output() {
+    let dir = tempfile::tempdir().unwrap();
+    // The first two patterns are discarded; only the selected G4 pattern is
+    // rendered, and it starts at time zero.
+    let source = write_score(
+        dir.path(),
+        "selection.ln",
+        "bpm=120 step=1b sr=8000\n: sine pitch=C4 amp=0.4\n\n: sine pitch=D4 amp=0.4\n/\n: sine pitch=G4 amp=0.4\n",
+    );
+    let destination = dir.path().join("selection.wav");
+    let output = run(&[
+        source.to_str().unwrap(),
+        "-o",
+        destination.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    // The selected render is byte-identical to rendering only the selected
+    // command on its own.
+    let plain_source = write_score(
+        dir.path(),
+        "plain.ln",
+        "bpm=120 step=1b sr=8000\n: sine pitch=G4 amp=0.4\n",
+    );
+    let plain = dir.path().join("plain.wav");
+    let output = run(&[
+        plain_source.to_str().unwrap(),
+        "-o",
+        plain.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let reader = hound::WavReader::open(&destination).unwrap();
+    assert_eq!(reader.spec().sample_rate, 8000);
+    // One step of 0.5 s at 8 kHz.
+    assert_eq!(reader.duration(), 4000);
+    assert_eq!(
+        std::fs::read(&destination).unwrap(),
+        std::fs::read(&plain).unwrap()
+    );
+}
+
+#[test]
+fn end_marker_selects_the_prefix_and_stops_parsing() {
+    let dir = tempfile::tempdir().unwrap();
+    // The trailing malformed source is never parsed or validated.
+    let source = write_score(
+        dir.path(),
+        "prefix.ln",
+        "bpm=120 step=1b sr=8000\n: sine pitch=C4 amp=0.4\n.\n: sine pitch=G4 amp=0.4\n",
+    );
+    let destination = dir.path().join("prefix.wav");
+    let output = run(&[
+        source.to_str().unwrap(),
+        "-o",
+        destination.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let reader = hound::WavReader::open(&destination).unwrap();
+    assert_eq!(reader.duration(), 4000);
+}
+
+#[test]
+fn failed_selection_leaves_existing_output_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    // The selected command references an undefined slot, so compilation fails.
+    let source = write_score(
+        dir.path(),
+        "bad.ln",
+        "bpm=120 step=1b sr=8000\n: sine amp=0.4\n/\n: sine pitch=C4+$z\n",
+    );
+    let destination = dir.path().join("out.wav");
+    std::fs::write(&destination, b"original").unwrap();
+
+    let output = run(&[
+        source.to_str().unwrap(),
+        "-o",
+        destination.to_str().unwrap(),
+    ]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("undefined slot"));
+    assert_eq!(std::fs::read(&destination).unwrap(), b"original");
+}
+
+#[test]
 fn output_path_keeps_directory() {
     let dir = tempfile::tempdir().unwrap();
     let nested = dir.path().join("nested");

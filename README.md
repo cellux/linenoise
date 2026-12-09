@@ -51,6 +51,55 @@ pattern; consecutive blank lines act as a single separator and never create an
 empty pattern or advance time. A blank line before the first command or at the
 end of the file is harmless.
 
+### Selections
+
+A line whose only content is `/` or `.` (ignoring surrounding whitespace) is a
+**selection marker**. Markers let one source file hold several phrases while
+auditioning or rendering only part of it:
+
+- `/` starts the selection. Audio before it is discarded; each later `/` moves
+  the start forward and discards the audio collected since the previous one.
+- `.` ends the selection. The first `.` terminates the score: source after it
+  is neither parsed nor validated.
+- With no `/` the selected interval is the prefix before the first `.`; with no
+  `.` it runs from the last `/` to the end of the file; with neither marker the
+  whole score is selected. The effective interval is therefore from the last
+  `/` before the terminating `.` (or end of file) to that `.` (or end of file).
+
+A marker is structural: it commits the open pattern exactly like a blank line,
+so it may sit directly before or after command lines without a blank separator,
+and it is never parsed as a command, setting, slot definition, or comment. A
+line that contains a marker plus other text is not a marker and is parsed
+normally.
+
+Markers do not reset the score. Declarations and slot definitions before the
+selection still establish the `bpm`, `step`, `scale`, `root`, `mode`, and slot
+values that the selected commands see, and declarations inside the selected
+interval apply to later selected patterns. Only the selected patterns are
+rendered, and they begin at time zero on a fresh logical timeline, so discarded
+pre-selection duration leaves no leading silence and is never synthesized. An
+empty interval such as `/` followed by `.`, or a selection with no commands,
+produces a valid empty render. `-o` writes only the selected render and the
+default playback path plays only the selected render.
+
+```text
+bpm=120 step=1b
+
+# Discarded lead-in.
+0: 0123
+: sine degree=$0 amp=0.2
+
+/
+# Selected: auditioned from a fresh timeline.
+1: 4567
+: sine degree=$1 amp=0.2
+
+# Everything after this point is ignored.
+.
+2: 7654
+: sine degree=$2 amp=0.2
+```
+
 ### Global settings
 
 Settings and slot definitions are score-global and persist across patterns.
@@ -256,3 +305,7 @@ scales, degree sequences, a `root` change, a mode, and a fractional
 blank line. The first is a two-step C-major third; the second is a four-step
 C-major seventh an octave up, beginning where the first pattern's logical
 duration ends.
+
+`examples/selection.ln` demonstrates selection markers: a discarded lead-in, a
+selected phrase begun by `/`, and a terminating `.` that allows the rest of the
+file to hold unrelated material.

@@ -4,6 +4,11 @@
 //! whitespace-only lines are retained as explicit [`Item::Separator`] values so
 //! the evaluator can group commands into sequential patterns; comment-only
 //! lines are ignored and never separate patterns.
+//!
+//! A line whose only content is `/` or `.` is a selection marker. Selection
+//! markers commit the open pattern like a blank line but are structural: they
+//! are never parsed as commands, settings, or comments. The parser stops at the
+//! first end marker (`.`), so source after it is neither parsed nor validated.
 
 use crate::error::{Error, Result};
 use crate::util::is_slot_name;
@@ -41,15 +46,23 @@ pub enum Item {
     /// A blank or whitespace-only line. It commits the currently open pattern;
     /// comment-only lines are not separators.
     Separator,
+    /// A standalone `/` line. It commits the open pattern, moves the selection
+    /// start to this source position, and discards previously selected audio.
+    SelectionStart,
+    /// A standalone `.` line. It commits the open pattern, ends the selected
+    /// interval, and stops parsing; source after it is ignored.
+    SelectionEnd,
     /// A settings line, slot definition, or command.
     Statement(Statement),
 }
 
-/// Parse a complete source file.
+/// Parse a source file up to and including the first end marker.
 ///
 /// Comment-only lines are ignored. A blank or whitespace-only line becomes a
 /// separator, and a run of blank lines collapses to a single separator so that
-/// repeated separators cannot create empty patterns or advance time.
+/// repeated separators cannot create empty patterns or advance time. A line that
+/// trims to exactly `/` or `.` becomes a selection marker; parsing stops at the
+/// first end marker, so trailing source is never validated.
 pub fn parse(source: &str) -> Result<Vec<Item>> {
     let mut items = Vec::new();
     for (index, raw) in source.lines().enumerate() {
@@ -63,6 +76,14 @@ pub fn parse(source: &str) -> Result<Vec<Item>> {
         }
         if trimmed.starts_with('#') {
             continue;
+        }
+        if trimmed == "/" {
+            items.push(Item::SelectionStart);
+            continue;
+        }
+        if trimmed == "." {
+            items.push(Item::SelectionEnd);
+            break;
         }
         if let Some(body) = trimmed.strip_prefix(':') {
             items.push(Item::Statement(Statement::Command(parse_command(
@@ -163,6 +184,55 @@ fn is_prefix(token: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognizes_standalone_selection_markers() {
+        let items = parse("  /  \n: sine\n\t.\t\n: sine\n").unwrap();
+        assert_eq!(
+            items,
+            vec![
+                Item::SelectionStart,
+                Item::Statement(Statement::Command(Command {
+                    line: 2,
+                    prefix: String::new(),
+                    name: "sine".to_string(),
+                    params: Vec::new(),
+                })),
+                Item::SelectionEnd,
+            ]
+        );
+    }
+
+    #[test]
+    fn stops_at_the_first_end_marker() {
+        // The trailing garbage would be a syntax error if it were parsed.
+        let items = parse(": sine\n.\nnot valid (\n/\n").unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1], Item::SelectionEnd);
+    }
+
+    #[test]
+    fn end_marker_without_start_selects_the_prefix() {
+        let items = parse(": sine\n.\n").unwrap();
+        assert!(matches!(items.last(), Some(Item::SelectionEnd)));
+        assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn comments_are_not_markers() {
+        let items = parse("# /\n# .\n: sine\n").unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(matches!(items[0], Item::Statement(_)));
+    }
+
+    #[test]
+    fn markers_with_extra_tokens_are_not_markers() {
+        // A marker glued to or mixed with other tokens stays in the ordinary
+        // grammar and is rejected as a malformed statement.
+        assert!(parse(". 1\n").is_err());
+        assert!(parse("/ bpm=120\n").is_err());
+        assert!(parse("..\n").is_err());
+    }
 
     #[test]
     fn parses_statements() {
