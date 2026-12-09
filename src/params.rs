@@ -1,9 +1,11 @@
-//! Parameter-specific parsers for `pitch` and `amp`.
+//! Parameter-specific parsers for `pitch`, `amp`, and `dur`.
 //!
 //! A slot string is interpreted differently depending on the parameter that
 //! references it: for `pitch` each character is a base-36 semitone offset
 //! (with `.` meaning a rest), while for `amp` each character is a base-36
-//! amplitude (`0` -> 0.0, `z` -> 1.0, `.` -> 0.0).
+//! amplitude (`0` -> 0.0, `z` -> 1.0, `.` -> 0.0). A `dur` sequence uses the
+//! numeric base-36 mapping (`0` -> 0.0 through `z` -> 35.0) and rejects `.`,
+//! because a rest is never a valid duration multiplier.
 
 use crate::error::{Error, Result};
 use crate::expr::{self, Expr};
@@ -17,6 +19,9 @@ pub enum SeqKind {
     /// A semitone-transpose sequence: like `Pitch`, digits with `.` as a rest.
     Transpose,
     Amp,
+    /// A per-note duration multiplier: numeric base-36 digits (`0`..`z` map to
+    /// `0`..`35`). A `.` is rejected rather than treated as a rest.
+    Duration,
 }
 
 /// A slot value parsed as a per-step sequence.
@@ -71,10 +76,15 @@ pub fn parse_slot_seq(value: &str, kind: SeqKind, line: usize) -> Result<SlotSeq
             values.push(match kind {
                 SeqKind::Pitch | SeqKind::Degree | SeqKind::Transpose => None,
                 SeqKind::Amp => Some(0.0),
+                SeqKind::Duration => {
+                    return Err(Error::at(line, "'.' is not a valid duration value"))
+                }
             });
         } else if let Some(digit) = base36_value(c) {
             values.push(match kind {
-                SeqKind::Pitch | SeqKind::Degree | SeqKind::Transpose => Some(digit as f64),
+                SeqKind::Pitch | SeqKind::Degree | SeqKind::Transpose | SeqKind::Duration => {
+                    Some(digit as f64)
+                }
                 SeqKind::Amp => Some(digit as f64 / 35.0),
             });
         } else {
@@ -248,6 +258,58 @@ pub fn parse_step_expr(value: &str, line: usize) -> Result<StepExpr> {
     }
 }
 
+/// A reusable numeric per-note duration multiplier.
+///
+/// This is the representation shared by duration-bearing parameters. It holds a
+/// constant or a slot-referencing expression, resolved once per note with the
+/// command prefix. Unlike pitch-like parameters a rest is never a valid
+/// duration, so `.` is rejected at parse time and a slot that resolves to a rest
+/// is rejected during evaluation. The trailing `|` holding modifier on a
+/// duration sequence is handled by [`parse_slot_seq`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct DurationSpec {
+    expr: Expr,
+}
+
+impl DurationSpec {
+    /// The default multiplier of exactly one `step`.
+    pub fn one() -> Self {
+        DurationSpec {
+            expr: Expr::Num(1.0),
+        }
+    }
+
+    /// The distinct slot references contained in this parameter, in order.
+    pub fn slots(&self) -> Vec<String> {
+        self.expr.slots()
+    }
+
+    /// Evaluate the multiplier for one note.
+    ///
+    /// `resolve` maps a slot reference to its value for the current note. A rest
+    /// (a `.` slot) is reported as an error rather than silently skipped, as is a
+    /// non-finite or non-positive result.
+    pub fn eval<F>(&self, line: usize, resolve: &F) -> Result<f64>
+    where
+        F: Fn(&str) -> Option<f64>,
+    {
+        match expr::eval(&self.expr, line, resolve)? {
+            None => Err(Error::at(line, "duration must not be a rest")),
+            Some(value) => Ok(value),
+        }
+    }
+}
+
+/// Parse a `dur` value: a numeric expression, never a literal rest.
+pub fn parse_duration_spec(value: &str, line: usize) -> Result<DurationSpec> {
+    if value == "." {
+        return Err(Error::at(line, "duration must not be a rest"));
+    }
+    Ok(DurationSpec {
+        expr: expr::parse_expr(value, line)?,
+    })
+}
+
 /// Convert a MIDI note number to frequency in Hz (A4 = 69 = 440 Hz).
 pub fn midi_to_freq(midi: f64) -> f64 {
     440.0 * 2f64.powf((midi - 69.0) / 12.0)
@@ -288,6 +350,52 @@ mod tests {
         assert!(parse_slot_seq("|", SeqKind::Pitch, 1).is_err());
         assert!(parse_slot_seq("0|1", SeqKind::Pitch, 1).is_err());
         assert!(parse_slot_seq("0 1", SeqKind::Pitch, 1).is_err());
+    }
+
+    #[test]
+    fn duration_slot_sequences_use_numeric_base36() {
+        let s = parse_slot_seq("123", SeqKind::Duration, 1).unwrap();
+        assert_eq!(s.len(), 3);
+        assert_eq!(s.at(0), Some(1.0));
+        assert_eq!(s.at(1), Some(2.0));
+        assert_eq!(s.at(2), Some(3.0));
+        assert_eq!(s.at(3), Some(1.0)); // cycles
+
+        let s = parse_slot_seq("a", SeqKind::Duration, 1).unwrap();
+        assert_eq!(s.at(0), Some(10.0));
+
+        let s = parse_slot_seq("0z|", SeqKind::Duration, 1).unwrap();
+        assert_eq!(s.at(0), Some(0.0));
+        assert_eq!(s.at(1), Some(35.0));
+        assert_eq!(s.at(5), Some(35.0)); // holds
+    }
+
+    #[test]
+    fn duration_slots_reject_rests() {
+        let err = parse_slot_seq("1.2", SeqKind::Duration, 7).unwrap_err();
+        assert_eq!(err.line, Some(7));
+        assert!(err.message.contains("duration"));
+        assert!(parse_slot_seq("|", SeqKind::Duration, 1).is_err());
+    }
+
+    #[test]
+    fn duration_specs() {
+        assert_eq!(DurationSpec::one().slots(), Vec::<String>::new());
+        assert_eq!(DurationSpec::one().eval(1, &|_| None).unwrap(), 1.0);
+
+        let spec = parse_duration_spec("1/16", 1).unwrap();
+        assert_eq!(spec.eval(1, &|_| None).unwrap(), 0.0625);
+
+        let spec = parse_duration_spec("$d/16", 1).unwrap();
+        assert_eq!(spec.slots(), vec!["d"]);
+        assert_eq!(spec.eval(1, &|_| Some(32.0)).unwrap(), 2.0);
+
+        // A literal rest is not a duration.
+        let err = parse_duration_spec(".", 3).unwrap_err();
+        assert_eq!(err.line, Some(3));
+
+        // A slot that resolves to a rest is reported during evaluation.
+        assert!(spec.eval(1, &|_| None).is_err());
     }
 
     #[test]

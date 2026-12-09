@@ -380,6 +380,93 @@ fn failed_selection_leaves_existing_output_untouched() {
 }
 
 #[test]
+fn variable_durations_render_to_wav() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_score(
+        dir.path(),
+        "durations.ln",
+        "bpm=120 step=1b sr=8000\n0: 0470\n1: 4312\n: sine pitch=C4+$0 dur=$1/4 amp=0.2\n\n2: 0479\n3: 1234|\n: sine pitch=C4+$2 dur=$3/16 amp=0.15\n",
+    );
+    let destination = dir.path().join("durations.wav");
+    let output = run(&[
+        source.to_str().unwrap(),
+        "-o",
+        destination.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let reader = hound::WavReader::open(&destination).unwrap();
+    assert_eq!(reader.spec().sample_rate, 8000);
+    // Pattern 1 is 2.5 steps (1.25 s = 10000 samples); pattern 2 is 0.625
+    // steps (0.3125 s = 2500 samples) and starts at sample 10000, so 12500.
+    assert_eq!(reader.duration(), 12_500);
+}
+
+#[test]
+fn durations_example_renders() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("durations.ln");
+    std::fs::copy("examples/durations.ln", &source).unwrap();
+    let wav = dir.path().join("durations.wav");
+
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let reader = hound::WavReader::open(&wav).unwrap();
+    assert_eq!(reader.spec().sample_rate, 48000);
+    // 2.5 steps (60000 samples) then 0.625 steps (15000 samples).
+    assert_eq!(reader.duration(), 75_000);
+}
+
+#[test]
+fn dur_one_matches_default_in_wav_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = write_score(
+        dir.path(),
+        "plain.ln",
+        "bpm=120 step=1b sr=8000\n0: 0470\n: sine pitch=C4+$0 amp=0.3\n",
+    );
+    let explicit = write_score(
+        dir.path(),
+        "explicit.ln",
+        "bpm=120 step=1b sr=8000\n0: 0470\n: sine pitch=C4+$0 dur=1 amp=0.3\n",
+    );
+    let plain_wav = dir.path().join("plain.wav");
+    let explicit_wav = dir.path().join("explicit.wav");
+
+    for (source, destination) in [(&plain, &plain_wav), (&explicit, &explicit_wav)] {
+        let output = run(&[
+            source.to_str().unwrap(),
+            "-o",
+            destination.to_str().unwrap(),
+        ]);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+    }
+
+    assert_eq!(
+        std::fs::read(&plain_wav).unwrap(),
+        std::fs::read(&explicit_wav).unwrap()
+    );
+}
+
+#[test]
+fn invalid_duration_leaves_existing_output_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_score(dir.path(), "bad.ln", "bpm=120 step=1b\n: sine dur=0\n");
+    let destination = dir.path().join("out.wav");
+    std::fs::write(&destination, b"original").unwrap();
+
+    let output = run(&[
+        source.to_str().unwrap(),
+        "-o",
+        destination.to_str().unwrap(),
+    ]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("duration"));
+    assert_eq!(std::fs::read(&destination).unwrap(), b"original");
+}
+
+#[test]
 fn output_path_keeps_directory() {
     let dir = tempfile::tempdir().unwrap();
     let nested = dir.path().join("nested");

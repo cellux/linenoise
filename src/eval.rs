@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::error::{Error, Result};
 use crate::expr::{self, Expr};
-use crate::params::{self, PitchSpec, SeqKind, SlotSeq, StepExpr};
+use crate::params::{self, DurationSpec, PitchSpec, SeqKind, SlotSeq, StepExpr};
 use crate::scale::{self, degree_to_midi, Scale};
 use crate::score::{self, Command, Item, Statement};
 use crate::util::exact_int;
@@ -30,12 +30,16 @@ enum Unit {
 /// (the scale, root, mode, slot values, tempo, and audio settings are all
 /// resolved here), but produces no samples. This is what lets the evaluator
 /// discard pre-selection commands without paying for their synthesis.
+#[derive(Debug)]
 struct PreparedCommand {
     pitch_steps: Vec<Option<f64>>,
     amp_steps: Vec<f64>,
-    /// Sample index where each step starts; length `steps + 1`.
+    /// Sample index where each note starts; length `notes + 1`. Boundaries are
+    /// cumulative, so a note may span zero samples when a strictly positive
+    /// duration rounds away at the current sample rate.
     boundaries: Vec<usize>,
-    /// The command's exact logical duration in seconds.
+    /// The command's exact logical duration in seconds (the sum of its note
+    /// durations multiplied by the captured step duration).
     logical_duration: f64,
 }
 
@@ -273,6 +277,7 @@ impl Evaluator {
         let mut degree: Option<StepExpr> = None;
         let mut transpose: Option<StepExpr> = None;
         let mut amp: Option<Expr> = None;
+        let mut duration: Option<DurationSpec> = None;
 
         for (name, value) in &command.params {
             match name.as_str() {
@@ -300,6 +305,12 @@ impl Evaluator {
                     }
                     amp = Some(expr::parse_expr(value, line)?);
                 }
+                "dur" => {
+                    if duration.is_some() {
+                        return Err(Error::at(line, "duplicate 'dur' parameter"));
+                    }
+                    duration = Some(params::parse_duration_spec(value, line)?);
+                }
                 other => {
                     return Err(Error::at(
                         line,
@@ -319,6 +330,24 @@ impl Evaluator {
             ));
         }
 
+        // `dur` uses the reusable duration representation but is initially
+        // accepted only by `sine`; other commands report it as unsupported.
+        if duration.is_some() && command.name != "sine" {
+            return Err(Error::at(
+                line,
+                format!(
+                    "parameter 'dur' is not supported for command '{}'",
+                    command.name
+                ),
+            ));
+        }
+
+        let duration_refs = duration
+            .as_ref()
+            .map(DurationSpec::slots)
+            .unwrap_or_default();
+        let duration_spec = duration.unwrap_or_else(DurationSpec::one);
+
         let transpose = transpose.unwrap_or(StepExpr::Expr(Expr::Num(0.0)));
         let amp = amp.unwrap_or(Expr::Num(1.0));
 
@@ -336,15 +365,19 @@ impl Evaluator {
         let transpose_map =
             self.resolve_slots(&command.prefix, &transpose_refs, SeqKind::Transpose, line)?;
         let amp_map = self.resolve_slots(&command.prefix, &amp_refs, SeqKind::Amp, line)?;
+        let duration_map =
+            self.resolve_slots(&command.prefix, &duration_refs, SeqKind::Duration, line)?;
 
         let pitch_len = pitch_map.values().map(SlotSeq::len).max().unwrap_or(1);
         let degree_len = degree_map.values().map(SlotSeq::len).max().unwrap_or(1);
         let transpose_len = transpose_map.values().map(SlotSeq::len).max().unwrap_or(1);
         let amp_len = amp_map.values().map(SlotSeq::len).max().unwrap_or(1);
+        let duration_len = duration_map.values().map(SlotSeq::len).max().unwrap_or(1);
         let command_len = pitch_len
             .max(degree_len)
             .max(transpose_len)
             .max(amp_len)
+            .max(duration_len)
             .max(1);
 
         // Snapshot the scale, root, and mode for this command; later changes
@@ -404,6 +437,23 @@ impl Evaluator {
             amp_steps.push(expr::eval(&amp, line, &resolve)?.unwrap_or(0.0));
         }
 
+        // Each note carries a strictly positive duration multiplier of the
+        // command's captured `step`. A rest, or a non-finite or non-positive
+        // value, is a compilation error; durations are never clipped or
+        // normalized.
+        let mut duration_steps = Vec::with_capacity(command_len);
+        for step in 0..command_len {
+            let resolve = |name: &str| duration_map.get(name).and_then(|s| s.at(step));
+            let value = duration_spec.eval(line, &resolve)?;
+            if !(value.is_finite() && value > 0.0) {
+                return Err(Error::at(
+                    line,
+                    "duration must be a finite positive multiplier",
+                ));
+            }
+            duration_steps.push(value);
+        }
+
         let step_seconds = match self.step_unit {
             Unit::Beats => self.step_value * 60.0 / self.bpm,
             Unit::Seconds => self.step_value,
@@ -412,18 +462,23 @@ impl Evaluator {
             return Err(Error::at(line, "invalid step duration"));
         }
 
+        // Boundaries are cumulative logical durations rounded once per note, so
+        // fractional durations never accumulate per-note rounding drift. The
+        // command's logical duration is the exact sum and its rendered length is
+        // the final boundary; a strictly positive duration may still span zero
+        // samples at the current rate.
         let samples_per_step = step_seconds * self.sample_rate as f64;
-        let duration_samples = (command_len as f64 * samples_per_step).round();
-        if !duration_samples.is_finite() || duration_samples < 0.0 {
+        let mut cumulative = 0.0f64;
+        let mut boundaries = Vec::with_capacity(command_len + 1);
+        boundaries.push(to_sample_index(0.0, line)?);
+        for duration in &duration_steps {
+            cumulative += duration;
+            boundaries.push(to_sample_index(cumulative * samples_per_step, line)?);
+        }
+        let logical_duration = cumulative * step_seconds;
+        if !logical_duration.is_finite() {
             return Err(Error::at(line, "invalid command duration"));
         }
-
-        // The command's logical duration is exact; its rendered length is the
-        // independently rounded sample count. The pattern's logical duration is
-        // the maximum over its commands.
-        let boundaries: Vec<usize> = (0..=command_len)
-            .map(|step| (step as f64 * samples_per_step).round() as usize)
-            .collect();
 
         // Validate derived pitches up front so a malformed command in a
         // discarded pre-selection section still fails, and so synthesis itself
@@ -438,7 +493,7 @@ impl Evaluator {
             pitch_steps,
             amp_steps,
             boundaries,
-            logical_duration: command_len as f64 * step_seconds,
+            logical_duration,
         })
     }
 
@@ -553,6 +608,25 @@ fn synthesize_command(command: &PreparedCommand, buffer: &mut [f64], sample_rate
             }
         }
     }
+}
+
+/// Convert a logical sample position to a `usize` sample index.
+///
+/// The position must be finite, non-negative, and small enough to represent.
+/// Values that are not are reported rather than silently saturating, so an
+/// overflowing score fails compilation instead of producing a wrong render.
+fn to_sample_index(value: f64, line: usize) -> Result<usize> {
+    if !value.is_finite() || value < 0.0 {
+        return Err(Error::at(
+            line,
+            "command duration is not a finite non-negative time",
+        ));
+    }
+    let rounded = value.round();
+    if rounded >= usize::MAX as f64 {
+        return Err(Error::at(line, "command duration is too long to render"));
+    }
+    Ok(rounded as usize)
 }
 
 fn parse_number(value: &str, line: usize) -> Result<f64> {
@@ -1234,5 +1308,217 @@ mod tests {
     fn mix_range_is_validated_for_the_selection() {
         let err = render("bpm=120 step=1b\n/\n: sine amp=2\n").unwrap_err();
         assert!(err.message.contains("out of range"));
+    }
+
+    // --- Variable note durations (`dur`) ---
+
+    #[test]
+    fn dur_defaults_to_one_step_per_note() {
+        let plain = render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n");
+        let explicit = render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 dur=1 amp=0.5\n");
+        assert_eq!(plain.samples, explicit.samples);
+        assert_eq!(plain.samples.len(), 4);
+
+        let plain = render_ok("bpm=120 step=1b sr=8\n0: 0123\n: sine pitch=C4+$0 amp=0.5\n");
+        let explicit =
+            render_ok("bpm=120 step=1b sr=8\n0: 0123\n: sine pitch=C4+$0 dur=1 amp=0.5\n");
+        assert_eq!(plain.samples, explicit.samples);
+        assert_eq!(plain.samples.len(), 16);
+    }
+
+    #[test]
+    fn constant_and_rational_durations() {
+        // One note of two steps at 8 Hz is 8 samples.
+        let render = render_ok("bpm=120 step=1b sr=8\n: sine dur=2 amp=0.5\n");
+        assert_eq!(render.samples.len(), 8);
+
+        // 0.5 s * 512 Hz = 256 samples per step; 1/16 of a step is 16 samples.
+        let render = render_ok("bpm=120 step=1b sr=512\n: sine dur=1/16 amp=0.5\n");
+        assert_eq!(render.samples.len(), 16);
+    }
+
+    #[test]
+    fn base36_duration_slots_and_arithmetic() {
+        // 1/16 + 2/16 + 3/16 = 6/16 of a step = 96 samples at 256/step.
+        let render = render_ok("bpm=120 step=1b sr=512\n0: 123\n: sine dur=$0/16 amp=0.5\n");
+        assert_eq!(render.samples.len(), 96);
+
+        // `a` is the base-36 value 10: 10/16 of a step = 160 samples.
+        let render = render_ok("bpm=120 step=1b sr=512\n0: a\n: sine dur=$0/16 amp=0.5\n");
+        assert_eq!(render.samples.len(), 160);
+    }
+
+    #[test]
+    fn duration_slots_resolve_through_the_command_prefix() {
+        // `$c` on a `123`-prefixed command reads slot `123c`.
+        let render = render_ok("bpm=120 step=1b sr=512\n123c: 11\n:123 sine dur=$c/16 amp=0.5\n");
+        assert_eq!(render.samples.len(), 32);
+    }
+
+    #[test]
+    fn duration_sequence_sets_the_note_count() {
+        // Three durations 1, 2, 3 sum to six steps = 24 samples at 8 Hz.
+        let render = render_ok("bpm=120 step=1b sr=8\n0: 123\n: sine dur=$0 amp=0.5\n");
+        assert_eq!(render.samples.len(), 24);
+    }
+
+    #[test]
+    fn shorter_duration_sequence_cycles_or_holds() {
+        // Pitch is four notes; durations 1, 2 cycle, summing to six steps.
+        let cycles =
+            render_ok("bpm=120 step=1b sr=8\n0: 0123\n1: 12\n: sine pitch=C4+$0 dur=$1 amp=0.5\n");
+        assert_eq!(cycles.samples.len(), 24);
+
+        // A trailing `|` holds the final duration: 1, 2, 2, 2 = seven steps.
+        let holds =
+            render_ok("bpm=120 step=1b sr=8\n0: 0123\n1: 12|\n: sine pitch=C4+$0 dur=$1 amp=0.5\n");
+        assert_eq!(holds.samples.len(), 28);
+    }
+
+    #[test]
+    fn duration_interacts_with_every_parameter_sequence() {
+        // Degree 3, transpose 2, amp 4, and dur 3 values: the command is four
+        // notes, each one step long here, so 16 samples at 8 Hz.
+        let render = render_ok(
+            "bpm=120 step=1b sr=8\n0: 000\n1: 00\n2: zz00\n3: 111\n: sine degree=$0 transpose=$1 amp=$2 dur=$3\n",
+        );
+        assert_eq!(render.samples.len(), 16);
+    }
+
+    #[test]
+    fn constant_duration_with_a_pitch_sequence_still_counts_notes() {
+        // Four pitch values with a constant 1/2-step duration: two steps total.
+        let render =
+            render_ok("bpm=120 step=1b sr=8\n0: 0123\n: sine pitch=C4+$0 dur=1/2 amp=0.5\n");
+        assert_eq!(render.samples.len(), 8);
+    }
+
+    #[test]
+    fn variable_note_equals_expanded_fixed_steps() {
+        // C4 for one step then C#4 for two steps equals C4, C#4, C#4 with a
+        // fixed one-step grid: phase is continuous across the longer note.
+        let variable =
+            render_ok("bpm=120 step=1b sr=8\n0: 12\n1: 01\n: sine pitch=C4+$1 dur=$0 amp=0.5\n");
+        let fixed = render_ok("bpm=120 step=1b sr=8\n0: 011\n: sine pitch=C4+$0 amp=0.5\n");
+        assert_eq!(variable.samples, fixed.samples);
+        assert_eq!(variable.samples.len(), 12);
+    }
+
+    #[test]
+    fn amp_changes_at_variable_note_boundaries() {
+        let variable = render_ok(
+            "bpm=120 step=1b sr=8\n0: 12\n1: 01\n2: z8\n: sine pitch=C4+$1 dur=$0 amp=$2\n",
+        );
+        let fixed = render_ok("bpm=120 step=1b sr=8\n0: 011\n1: z88\n: sine pitch=C4+$0 amp=$1\n");
+        assert_eq!(variable.samples, fixed.samples);
+    }
+
+    #[test]
+    fn rests_consume_their_variable_duration() {
+        // A two-step rest then a one-step C4 equals a fixed rest, rest, C4.
+        let variable =
+            render_ok("bpm=120 step=1b sr=8\n0: 21\n1: .0\n: sine pitch=C4+$1 dur=$0 amp=0.5\n");
+        let fixed = render_ok("bpm=120 step=1b sr=8\n0: ..0\n: sine pitch=C4+$0 amp=0.5\n");
+        assert_eq!(variable.samples, fixed.samples);
+        assert_eq!(variable.samples.len(), 12);
+    }
+
+    #[test]
+    fn boundaries_use_cumulative_rounding_not_per_note_rounding() {
+        // Three 0.3-step notes at one sample per step: per-note rounding would
+        // produce no samples, but cumulative rounding keeps round(0.9) = 1.
+        let render = render_ok("bpm=60 step=1s sr=1\n0: 333\n: sine dur=$0/10 amp=0.5\n");
+        assert_eq!(render.samples.len(), 1);
+    }
+
+    #[test]
+    fn zero_sample_note_consumes_logical_command_and_pattern_time() {
+        // The first pattern's 0.6 s logical duration renders one sample; the
+        // next pattern still starts at round(0.6 s * 1 Hz) = 1.
+        let render =
+            render_ok("bpm=60 step=1s sr=1\n0: 33\n: sine dur=$0/10 amp=0.5\n\n: sine amp=0.5\n");
+        assert_eq!(render.samples.len(), 2);
+    }
+
+    #[test]
+    fn concurrent_commands_keep_their_own_variable_durations() {
+        let render = render_ok(
+            "bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.25 dur=1\n: sine pitch=C4 amp=0.25 dur=2\n",
+        );
+        // The pattern lasts the maximum command duration, two steps.
+        assert_eq!(render.samples.len(), 8);
+        // The first step is both commands summed; the second step only the
+        // longer command, whose oscillator phase has continued from step zero.
+        let doubled = render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n");
+        let longer = render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.25 dur=2\n");
+        assert_eq!(&render.samples[..4], &doubled.samples[..]);
+        assert_eq!(&render.samples[4..], &longer.samples[4..]);
+    }
+
+    #[test]
+    fn pattern_duration_is_the_maximum_variable_command_duration() {
+        // Command durations 2 and 3 steps: the pattern is three steps (12
+        // samples), so the next one-step pattern starts at sample 12.
+        let render = render_ok(
+            "bpm=120 step=1b sr=8\n0: 2\n1: 3\n: sine pitch=C4 amp=0.2 dur=$0\n: sine pitch=C4 amp=0.2 dur=$1\n\n: sine pitch=C4 amp=0.1 dur=1\n",
+        );
+        assert_eq!(render.samples.len(), 16);
+    }
+
+    #[test]
+    fn selected_variable_durations_start_at_zero() {
+        assert_selection(
+            "bpm=120 step=1b sr=8\n: sine pitch=C4 dur=3 amp=0.5\n/\n: sine pitch=E4 dur=2 amp=0.5\n",
+            "bpm=120 step=1b sr=8\n: sine pitch=E4 dur=2 amp=0.5\n",
+        );
+    }
+
+    #[test]
+    fn invalid_durations_are_rejected_with_a_line() {
+        for source in [
+            ": sine dur=0\n",
+            ": sine dur=-1\n",
+            ": sine dur=.\n",
+            ": sine dur=1/0\n",
+            "0: .\n: sine dur=$0\n",
+            "0: 1.2\n: sine dur=$0\n",
+            ": sine dur=$missing\n",
+            ": sine dur=1+\n",
+            ": sine dur=1 dur=2\n",
+        ] {
+            let err = render(source).unwrap_err();
+            assert!(err.line.is_some(), "expected a line for {source:?}");
+        }
+
+        // A rest-valued duration reports the command's line.
+        let err = render("bpm=120\n: sine dur=0\n").unwrap_err();
+        assert_eq!(err.line, Some(2));
+    }
+
+    #[test]
+    fn non_finite_durations_are_rejected() {
+        let huge = "9".repeat(400);
+        let err = render(&format!(": sine dur={huge}\n")).unwrap_err();
+        assert!(err.line.is_some());
+    }
+
+    #[test]
+    fn boundary_overflow_is_reported() {
+        let err = render("step=1s sr=4294967295\n: sine dur=10000000000\n").unwrap_err();
+        assert!(err.message.contains("too long"), "{}", err.message);
+    }
+
+    #[test]
+    fn dur_is_only_supported_for_sine() {
+        let evaluator = Evaluator::new();
+        let command = Command {
+            line: 4,
+            prefix: String::new(),
+            name: "osc".to_string(),
+            params: vec![("dur".to_string(), "2".to_string())],
+        };
+        let err = evaluator.prepare_command(&command).unwrap_err();
+        assert_eq!(err.line, Some(4));
+        assert!(err.message.contains("dur"), "{}", err.message);
     }
 }

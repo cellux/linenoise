@@ -240,17 +240,34 @@ initial version provides one command:
 - `amp` (optional, default `1.0`) is a numeric expression or a base-36 sequence
   where `0` is `0.0` and `z` is `1.0`. Expressions with slot references are
   evaluated per step, so `amp=$0/2` halves each step's value.
+- `dur` (optional, default `1`) is the duration of each note as a numeric
+  expression or a base-36 sequence, expressed in multiples of the current
+  `step`. Unlike `pitch`, `degree`, and `transpose`, a duration sequence maps
+  each base-36 digit to its numeric value (`0` through `z` map to `0` through
+  `35`) and `.` is not a valid value; a duration sequence may still end in `|`
+  to hold its final value. `dur=$d/16` divides every resolved value by `16`.
+  Every resolved duration must be finite and strictly greater than zero; zero,
+  negative, rest, and non-finite results are errors, and durations are never
+  clipped or normalized. `dur` is currently accepted only by `sine`.
 
 The computed MIDI value, after transpose, is clamped to `0..127` before
 frequency conversion. `root` itself is not independently clamped. A degree rest
 contributes silence while preserving the oscillator phase-continuity behavior.
 
-A command's duration is the longest slot-backed sequence length among its
-parameters times the active `step`. A parameter without slots is a one-step
-constant, so a command with no slot references is one step long. Every command
-in a pattern starts at that pattern's beginning and sums into the pattern's
-mix, so a command's duration is its logical duration even when its rendered
-samples are rounded. The pattern's logical duration is the maximum duration of
+A command has one note per step of its longest slot-backed sequence among
+`pitch`, `degree`, `transpose`, `amp`, and `dur`. A parameter without slots is a
+one-step constant, so a command with no slot references has a single note. Each
+note lasts `dur` times the active `step`, defaulting to exactly one step. Note
+boundaries are cumulative: note `i` starts at
+`round((dur_0 + ... + dur_(i-1)) * step_seconds * sr)` samples, so fractional
+durations do not accumulate per-note rounding drift. A duration is strictly
+positive in logical time but may still span zero samples after rounding; such a
+note consumes its sequence position and logical time without emitting samples.
+The command's logical duration is the exact sum of its note durations times
+`step_seconds`.
+
+Every command in a pattern starts at that pattern's beginning and sums into the
+pattern's mix. The pattern's logical duration is the maximum logical duration of
 its commands. The rendered score mixes each pattern into the output at the
 cumulative logical time of all preceding patterns, measured as
 `round(score_time_seconds * sr)`, so fractional pattern durations do not
@@ -309,3 +326,7 @@ duration ends.
 `examples/selection.ln` demonstrates selection markers: a discarded lead-in, a
 selected phrase begun by `/`, and a terminating `.` that allows the rest of the
 file to hold unrelated material.
+
+`examples/durations.ln` demonstrates variable note durations: a duration
+sequence that shapes the length of each note, a fast arpeggio shorter than a
+step, and a trailing `|` that holds the final duration.
