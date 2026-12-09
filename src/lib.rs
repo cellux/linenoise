@@ -11,6 +11,7 @@ pub mod playback;
 pub mod scale;
 pub mod score;
 pub mod util;
+pub mod watch;
 pub mod wav;
 
 pub use error::{Error, Result};

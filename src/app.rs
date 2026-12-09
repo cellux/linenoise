@@ -23,13 +23,20 @@ pub fn compile(input: &Path) -> Result<Render> {
     })
 }
 
-/// Parse `arguments`, render the input, and dispatch to WAV output or playback.
+/// Parse `arguments`, render the input, and dispatch to WAV output, one-shot
+/// playback, or watch mode.
 ///
 /// `-o OUTPUTFILE` writes the exact path and never plays; omitting it plays the
-/// render through `player`.
+/// render once through `player`; `-w`/`--watch` compiles and plays immediately
+/// and then recompiles and replays as the resolved file changes.
 pub fn run(arguments: &[String], player: &dyn Player) -> Result<()> {
     let invocation = cli::parse(arguments)?;
     let input = cli::resolve_input(&invocation.input)?;
+
+    if invocation.watch {
+        return crate::watch::run_system(&input, player);
+    }
+
     let render = compile(&input)?;
 
     match invocation.output {
@@ -41,17 +48,30 @@ pub fn run(arguments: &[String], player: &dyn Player) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::playback::PlaybackSession;
     use std::sync::Mutex;
+    use std::time::Duration;
 
     #[derive(Default)]
     struct FakePlayer {
         played: Mutex<Option<Render>>,
     }
 
+    /// A session that reports completion immediately.
+    struct DoneSession;
+
+    impl PlaybackSession for DoneSession {
+        fn wait(&mut self, _timeout: Duration) -> Result<bool> {
+            Ok(true)
+        }
+
+        fn cancel(&mut self) {}
+    }
+
     impl Player for FakePlayer {
-        fn play(&self, render: Render) -> Result<()> {
+        fn start(&self, render: Render) -> Result<Box<dyn PlaybackSession>> {
             *self.played.lock().unwrap() = Some(render);
-            Ok(())
+            Ok(Box::new(DoneSession))
         }
     }
 

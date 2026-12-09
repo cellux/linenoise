@@ -1,0 +1,902 @@
+//! Watch mode: compile and play a score immediately, then recompile and replay
+//! the resolved file whenever it changes.
+//!
+//! The control loop is deliberately split from the filesystem backend and the
+//! playback backend so the whole orchestration can be exercised without audio
+//! hardware or nondeterministic filesystem timing. [`run`] is the injectable
+//! control loop; [`run_system`] wires it to the real `notify` watcher, a Ctrl-C
+//! shutdown flag, and stderr.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use notify::Watcher;
+
+use crate::app;
+use crate::error::{Error, Result};
+use crate::playback::{PlaybackSession, Player};
+
+/// Fixed quiet period after the last relevant filesystem event.
+pub const DEBOUNCE: Duration = Duration::from_millis(250);
+
+/// How long the control loop blocks before it rechecks shutdown and completion.
+const POLL: Duration = Duration::from_millis(50);
+
+/// Timing knobs for the control loop. The production values are [`Default`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WatchOptions {
+    /// Quiet period after the last relevant event before recompiling.
+    pub debounce: Duration,
+    /// Maximum time the loop blocks while waiting for events or completion.
+    pub poll: Duration,
+}
+
+impl Default for WatchOptions {
+    fn default() -> Self {
+        Self {
+            debounce: DEBOUNCE,
+            poll: POLL,
+        }
+    }
+}
+
+/// A message from the filesystem watcher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchMessage {
+    /// A relevant create, modify, remove, or rename of the watched file.
+    Change,
+    /// A recoverable backend error; watching continues.
+    Error(String),
+    /// The backend event stream closed unexpectedly.
+    Closed,
+}
+
+/// An injectable source of relevant file-change notifications.
+pub trait EventSource {
+    /// Wait up to `timeout` for the next message; `None` means the wait elapsed.
+    fn next(&self, timeout: Duration) -> Option<WatchMessage>;
+}
+
+/// An injectable shutdown boundary (Ctrl-C in production).
+pub trait Shutdown {
+    /// Whether termination has been requested.
+    fn is_shutdown(&self) -> bool;
+}
+
+/// An injectable sink for non-fatal watch-mode diagnostics.
+pub trait Reporter {
+    /// Report one failed attempt without terminating the watch loop.
+    fn report(&self, error: &Error);
+}
+
+/// Print non-fatal watch diagnostics to stderr with the `lnc:` prefix.
+pub struct StderrReporter;
+
+impl Reporter for StderrReporter {
+    fn report(&self, error: &Error) {
+        eprintln!("lnc: {}", error);
+    }
+}
+
+/// A fixed-quiet-period debounce timer driven by explicit timestamps.
+///
+/// Recording an event (re)starts the quiet period; the timer is "due" once that
+/// period has elapsed. It is pure so the coalescing rules can be tested without
+/// sleeping.
+#[derive(Debug, Clone)]
+pub struct Debounce {
+    quiet: Duration,
+    deadline: Option<Instant>,
+}
+
+impl Debounce {
+    /// Create a disarmed debounce timer with the given quiet period.
+    pub fn new(quiet: Duration) -> Self {
+        Self {
+            quiet,
+            deadline: None,
+        }
+    }
+
+    /// Record a relevant event at `now`, (re)starting the quiet period.
+    pub fn event(&mut self, now: Instant) {
+        self.deadline = Some(now + self.quiet);
+    }
+
+    /// Whether a pending event is waiting for the quiet period to elapse.
+    pub fn is_armed(&self) -> bool {
+        self.deadline.is_some()
+    }
+
+    /// Time left before the quiet period elapses, saturating at zero.
+    pub fn remaining(&self, now: Instant) -> Duration {
+        self.deadline
+            .map(|deadline| deadline.saturating_duration_since(now))
+            .unwrap_or(Duration::ZERO)
+    }
+
+    /// Whether the quiet period has elapsed for a pending event.
+    pub fn is_due(&self, now: Instant) -> bool {
+        self.deadline
+            .map(|deadline| now >= deadline)
+            .unwrap_or(false)
+    }
+
+    /// Forget the pending event once it has been handled.
+    pub fn clear(&mut self) {
+        self.deadline = None;
+    }
+}
+
+/// Compile and play the file immediately, then watch it for changes.
+///
+/// The initial compile is attempted exactly once; later failures are reported
+/// but non-fatal. The first relevant change stops playback immediately, before
+/// the debounce; playable replacement renders are started after the quiet
+/// period, while invalid or unstartable replacements leave playback stopped.
+pub fn run(
+    input: &Path,
+    player: &dyn Player,
+    events: &dyn EventSource,
+    shutdown: &dyn Shutdown,
+    reporter: &dyn Reporter,
+    options: &WatchOptions,
+) -> Result<()> {
+    let mut debounce = Debounce::new(options.debounce);
+    let mut session: Option<Box<dyn PlaybackSession>> = None;
+
+    attempt(input, player, reporter, &mut session);
+
+    loop {
+        if shutdown.is_shutdown() {
+            stop(&mut session);
+            return Ok(());
+        }
+
+        reap(&mut session, reporter);
+
+        let timeout = if debounce.is_armed() {
+            debounce.remaining(Instant::now()).min(options.poll)
+        } else {
+            options.poll
+        };
+
+        match events.next(timeout) {
+            None => {
+                if debounce.is_due(Instant::now()) {
+                    attempt(input, player, reporter, &mut session);
+                    debounce.clear();
+                }
+            }
+            Some(WatchMessage::Change) => {
+                // The immediate silence is the auditory cue that a change was
+                // detected; the recompilation waits for the quiet period.
+                stop(&mut session);
+                debounce.event(Instant::now());
+            }
+            Some(WatchMessage::Error(message)) => {
+                reporter.report(&Error::new(message));
+            }
+            Some(WatchMessage::Closed) => {
+                stop(&mut session);
+                return Err(Error::new("file watcher stopped unexpectedly"));
+            }
+        }
+    }
+}
+
+/// Wire watch mode to the real watcher, Ctrl-C handler, and stderr.
+pub fn run_system(input: &Path, player: &dyn Player) -> Result<()> {
+    let watcher = NotifyWatcher::new(input)?;
+    let shutdown = SignalShutdown::install()?;
+    run(
+        input,
+        player,
+        &watcher,
+        &shutdown,
+        &StderrReporter,
+        &WatchOptions::default(),
+    )
+}
+
+/// Report a finished or failed session and drop it.
+fn reap(session: &mut Option<Box<dyn PlaybackSession>>, reporter: &dyn Reporter) {
+    if let Some(active) = session.as_mut() {
+        match active.wait(Duration::ZERO) {
+            Ok(true) => *session = None,
+            Ok(false) => {}
+            Err(error) => {
+                reporter.report(&error);
+                *session = None;
+            }
+        }
+    }
+}
+
+/// Cancel and join any active session, leaving playback stopped.
+fn stop(session: &mut Option<Box<dyn PlaybackSession>>) {
+    if let Some(mut active) = session.take() {
+        active.cancel();
+    }
+}
+
+/// Compile the current file and start playback, replacing `session`.
+///
+/// Every failure is reported and leaves playback stopped; none of them
+/// terminates the watch loop.
+fn attempt(
+    input: &Path,
+    player: &dyn Player,
+    reporter: &dyn Reporter,
+    session: &mut Option<Box<dyn PlaybackSession>>,
+) {
+    match app::compile(input) {
+        Ok(render) => match player.start(render) {
+            Ok(active) => *session = Some(active),
+            Err(error) => {
+                reporter.report(&error);
+                *session = None;
+            }
+        },
+        Err(error) => {
+            reporter.report(&error);
+            *session = None;
+        }
+    }
+}
+
+/// The resolved file the watcher cares about.
+#[derive(Debug, Clone)]
+struct WatchTarget {
+    /// Directory watched non-recursively (absolute when the file exists).
+    directory: PathBuf,
+    /// The file's name as supplied, used for removal events.
+    name: std::ffi::OsString,
+    /// Canonical resolved path, when available.
+    canonical: Option<PathBuf>,
+}
+
+impl WatchTarget {
+    fn new(input: &Path) -> Result<Self> {
+        let canonical = std::fs::canonicalize(input).ok();
+        let directory = match &canonical {
+            Some(path) => path.parent().map(Path::to_path_buf),
+            None => input
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map(Path::to_path_buf),
+        }
+        .ok_or_else(|| {
+            Error::new(format!(
+                "cannot watch '{}': no parent directory",
+                input.display()
+            ))
+        })?;
+        let name = input
+            .file_name()
+            .ok_or_else(|| Error::new(format!("cannot watch '{}': no file name", input.display())))?
+            .to_os_string();
+        Ok(Self {
+            directory,
+            name,
+            canonical,
+        })
+    }
+
+    /// Whether `path` refers to the watched file.
+    fn matches(&self, path: &Path) -> bool {
+        if let (Some(canonical), Ok(event)) = (&self.canonical, std::fs::canonicalize(path)) {
+            if *canonical == event {
+                return true;
+            }
+        }
+        path.parent() == Some(self.directory.as_path())
+            && path.file_name() == Some(self.name.as_os_str())
+    }
+
+    /// Whether a backend event is a relevant change to the watched file.
+    fn relevant(&self, kind: &notify::EventKind, paths: &[PathBuf]) -> bool {
+        let kind_relevant = matches!(
+            kind,
+            notify::EventKind::Create(_)
+                | notify::EventKind::Modify(_)
+                | notify::EventKind::Remove(_)
+        );
+        kind_relevant && paths.iter().any(|path| self.matches(path))
+    }
+}
+
+/// A `notify`-backed watcher of the resolved score file's parent directory.
+pub struct NotifyWatcher {
+    target: WatchTarget,
+    // Held so the backend keeps delivering events for the lifetime of the struct.
+    _watcher: notify::RecommendedWatcher,
+    receiver: Receiver<notify::Result<notify::Event>>,
+}
+
+impl NotifyWatcher {
+    /// Start watching the parent directory of `input`.
+    ///
+    /// Setup failures are fatal: they are returned so watch mode never starts
+    /// without a functioning watcher.
+    pub fn new(input: &Path) -> Result<Self> {
+        let target = WatchTarget::new(input)?;
+        let (sender, receiver) = mpsc::channel();
+        let mut watcher = notify::recommended_watcher(move |event| {
+            let _ = sender.send(event);
+        })
+        .map_err(|error| Error::new(format!("cannot create file watcher: {}", error)))?;
+        watcher
+            .watch(&target.directory, notify::RecursiveMode::NonRecursive)
+            .map_err(|error| {
+                Error::new(format!(
+                    "cannot watch '{}': {}",
+                    target.directory.display(),
+                    error
+                ))
+            })?;
+        Ok(Self {
+            target,
+            _watcher: watcher,
+            receiver,
+        })
+    }
+}
+
+impl EventSource for NotifyWatcher {
+    fn next(&self, timeout: Duration) -> Option<WatchMessage> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match self.receiver.recv_timeout(remaining) {
+                Err(RecvTimeoutError::Timeout) => return None,
+                Err(RecvTimeoutError::Disconnected) => return Some(WatchMessage::Closed),
+                Ok(Err(error)) => return Some(WatchMessage::Error(error.to_string())),
+                Ok(Ok(event)) => {
+                    if self.target.relevant(&event.kind, &event.paths) {
+                        return Some(WatchMessage::Change);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A Ctrl-C driven shutdown flag, installed once for the process.
+pub struct SignalShutdown {
+    flag: Arc<AtomicBool>,
+}
+
+impl SignalShutdown {
+    /// Install the SIGINT handler and return a handle to its flag.
+    pub fn install() -> Result<Self> {
+        let flag = Arc::new(AtomicBool::new(false));
+        let handler_flag = Arc::clone(&flag);
+        ctrlc::set_handler(move || {
+            handler_flag.store(true, Ordering::SeqCst);
+        })
+        .map_err(|error| Error::new(format!("cannot install Ctrl-C handler: {}", error)))?;
+        Ok(Self { flag })
+    }
+}
+
+impl Shutdown for SignalShutdown {
+    fn is_shutdown(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    // --- Pure debounce and event-filter tests -----------------------------
+
+    #[test]
+    fn debounce_is_due_only_after_the_quiet_period() {
+        let start = Instant::now();
+        let mut debounce = Debounce::new(Duration::from_millis(250));
+        assert!(!debounce.is_armed());
+        assert!(!debounce.is_due(start));
+
+        debounce.event(start);
+        assert!(debounce.is_armed());
+        assert_eq!(
+            debounce.remaining(start + Duration::from_millis(100)),
+            Duration::from_millis(150)
+        );
+        assert!(!debounce.is_due(start + Duration::from_millis(249)));
+        assert!(debounce.is_due(start + Duration::from_millis(250)));
+
+        debounce.clear();
+        assert!(!debounce.is_armed());
+        assert!(!debounce.is_due(start + Duration::from_millis(500)));
+    }
+
+    #[test]
+    fn debounce_bursts_reset_the_quiet_period() {
+        let start = Instant::now();
+        let mut debounce = Debounce::new(Duration::from_millis(250));
+        debounce.event(start);
+        debounce.event(start + Duration::from_millis(200));
+        // The later event moved the deadline; the original 250 ms is not enough.
+        assert!(!debounce.is_due(start + Duration::from_millis(300)));
+        assert!(debounce.is_due(start + Duration::from_millis(450)));
+    }
+
+    fn target(dir: &Path, name: &str) -> WatchTarget {
+        let path = dir.join(name);
+        WatchTarget::new(&path).unwrap()
+    }
+
+    #[test]
+    fn filters_unrelated_paths_and_irrelevant_kinds() {
+        use notify::event::{AccessKind, CreateKind, DataChange, ModifyKind, RemoveKind};
+        use notify::EventKind;
+
+        let dir = tempfile::tempdir().unwrap();
+        let watched = target(dir.path(), "song.ln");
+        let other = dir.path().join("other.ln");
+        let watched_path = dir.path().join("song.ln");
+
+        assert!(watched.relevant(
+            &EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+            &[watched_path.clone()]
+        ));
+        assert!(watched.relevant(
+            &EventKind::Create(CreateKind::File),
+            &[watched_path.clone()]
+        ));
+        assert!(watched.relevant(
+            &EventKind::Remove(RemoveKind::File),
+            &[watched_path.clone()]
+        ));
+        assert!(watched.relevant(
+            &EventKind::Modify(ModifyKind::Name(notify::event::RenameMode::Any)),
+            &[watched_path.clone()]
+        ));
+
+        // Another file in the same directory is ignored.
+        assert!(!watched.relevant(
+            &EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+            &[other]
+        ));
+        // A non-mutating access event is ignored even for the watched file.
+        assert!(!watched.relevant(&EventKind::Access(AccessKind::Read), &[watched_path]));
+        // Events with no paths are ignored.
+        assert!(!watched.relevant(&EventKind::Modify(ModifyKind::Data(DataChange::Any)), &[]));
+    }
+
+    // --- Injectable watch-loop boundaries --------------------------------
+
+    #[derive(Default)]
+    struct FakePlayer {
+        started: Mutex<Vec<Render>>,
+        sessions: Mutex<Vec<Arc<Mutex<SessionState>>>>,
+        fail_start: Mutex<bool>,
+    }
+
+    #[derive(Default)]
+    struct SessionState {
+        stopped: bool,
+        cancelled: bool,
+        error: Option<String>,
+    }
+
+    struct FakeSession {
+        shared: Arc<Mutex<SessionState>>,
+    }
+
+    impl PlaybackSession for FakeSession {
+        fn wait(&mut self, _timeout: Duration) -> Result<bool> {
+            let state = self.shared.lock().unwrap();
+            match &state.error {
+                Some(error) => Err(Error::new(error.clone())),
+                None => Ok(state.stopped),
+            }
+        }
+
+        fn cancel(&mut self) {
+            let mut state = self.shared.lock().unwrap();
+            state.cancelled = true;
+            state.stopped = true;
+        }
+    }
+
+    impl FakePlayer {
+        fn new() -> Self {
+            Self::default()
+        }
+
+        fn start_count(&self) -> usize {
+            self.started.lock().unwrap().len()
+        }
+
+        fn session(&self, index: usize) -> Arc<Mutex<SessionState>> {
+            self.sessions.lock().unwrap()[index].clone()
+        }
+
+        fn last_session(&self) -> Arc<Mutex<SessionState>> {
+            let sessions = self.sessions.lock().unwrap();
+            sessions.last().expect("no session started").clone()
+        }
+
+        fn fail_start(&self, fail: bool) {
+            *self.fail_start.lock().unwrap() = fail;
+        }
+    }
+
+    impl Player for FakePlayer {
+        fn start(&self, render: Render) -> Result<Box<dyn PlaybackSession>> {
+            if *self.fail_start.lock().unwrap() {
+                return Err(Error::new("cannot start playback"));
+            }
+            self.started.lock().unwrap().push(render);
+            let shared = Arc::new(Mutex::new(SessionState::default()));
+            self.sessions.lock().unwrap().push(Arc::clone(&shared));
+            Ok(Box::new(FakeSession { shared }))
+        }
+    }
+
+    struct FakeEvents {
+        receiver: Mutex<Receiver<WatchMessage>>,
+    }
+
+    impl FakeEvents {
+        fn new() -> (Self, mpsc::Sender<WatchMessage>) {
+            let (sender, receiver) = mpsc::channel();
+            (
+                Self {
+                    receiver: Mutex::new(receiver),
+                },
+                sender,
+            )
+        }
+    }
+
+    impl EventSource for FakeEvents {
+        fn next(&self, timeout: Duration) -> Option<WatchMessage> {
+            self.receiver.lock().unwrap().recv_timeout(timeout).ok()
+        }
+    }
+
+    #[derive(Default)]
+    struct ManualShutdown(Arc<AtomicBool>);
+
+    impl ManualShutdown {
+        fn trigger(&self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl Shutdown for ManualShutdown {
+        fn is_shutdown(&self) -> bool {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    #[derive(Default)]
+    struct CollectReporter {
+        errors: Mutex<Vec<String>>,
+    }
+
+    impl CollectReporter {
+        fn errors(&self) -> Vec<String> {
+            self.errors.lock().unwrap().clone()
+        }
+    }
+
+    impl Reporter for CollectReporter {
+        fn report(&self, error: &Error) {
+            self.errors.lock().unwrap().push(error.to_string());
+        }
+    }
+
+    use crate::eval::Render;
+
+    fn write_score(path: &Path, source: &str) {
+        std::fs::write(path, source).unwrap();
+    }
+
+    fn valid_score() -> &'static str {
+        "ch=1 sr=8000\n: sine amp=0.5\n"
+    }
+
+    fn options(debounce_ms: u64) -> WatchOptions {
+        WatchOptions {
+            debounce: Duration::from_millis(debounce_ms),
+            poll: Duration::from_millis(2),
+        }
+    }
+
+    /// Spin until `condition` holds, failing the test if it never does.
+    fn wait_until(mut condition: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !condition() {
+            assert!(Instant::now() < deadline, "condition was never met");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn initial_render_plays_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("song.ln");
+        write_score(&path, valid_score());
+        let player = FakePlayer::new();
+        let (events, _sender) = FakeEvents::new();
+        let shutdown = ManualShutdown::default();
+        let reporter = CollectReporter::default();
+        let options = options(20);
+
+        std::thread::scope(|scope| {
+            let handle =
+                scope.spawn(|| run(&path, &player, &events, &shutdown, &reporter, &options));
+            wait_until(|| player.start_count() == 1);
+            shutdown.trigger();
+            let result = handle.join().unwrap();
+            assert!(result.is_ok());
+        });
+        assert!(reporter.errors().is_empty());
+    }
+
+    #[test]
+    fn first_change_stops_playback_before_debounce_then_replays() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("song.ln");
+        write_score(&path, valid_score());
+        let player = FakePlayer::new();
+        let (events, sender) = FakeEvents::new();
+        let shutdown = ManualShutdown::default();
+        let reporter = CollectReporter::default();
+        let options = options(200);
+
+        std::thread::scope(|scope| {
+            let handle =
+                scope.spawn(|| run(&path, &player, &events, &shutdown, &reporter, &options));
+            wait_until(|| player.start_count() == 1);
+            let first = player.session(0);
+
+            sender.send(WatchMessage::Change).unwrap();
+            wait_until(|| first.lock().unwrap().cancelled);
+            // Playback stopped immediately; no replacement before the quiet period.
+            assert_eq!(player.start_count(), 1);
+
+            wait_until(|| player.start_count() == 2);
+            shutdown.trigger();
+            assert!(handle.join().unwrap().is_ok());
+        });
+    }
+
+    #[test]
+    fn burst_of_changes_coalesces_into_one_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("song.ln");
+        write_score(&path, valid_score());
+        let player = FakePlayer::new();
+        let (events, sender) = FakeEvents::new();
+        let shutdown = ManualShutdown::default();
+        let reporter = CollectReporter::default();
+        let options = options(60);
+
+        std::thread::scope(|scope| {
+            let handle =
+                scope.spawn(|| run(&path, &player, &events, &shutdown, &reporter, &options));
+            wait_until(|| player.start_count() == 1);
+
+            for _ in 0..5 {
+                sender.send(WatchMessage::Change).unwrap();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            wait_until(|| player.start_count() == 2);
+            // No further replacement after the single debounced recompile.
+            std::thread::sleep(Duration::from_millis(150));
+            assert_eq!(player.start_count(), 2);
+
+            shutdown.trigger();
+            assert!(handle.join().unwrap().is_ok());
+        });
+    }
+
+    #[test]
+    fn invalid_edit_leaves_playback_stopped_then_valid_correction_replays() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("song.ln");
+        write_score(&path, valid_score());
+        let player = FakePlayer::new();
+        let (events, sender) = FakeEvents::new();
+        let shutdown = ManualShutdown::default();
+        let reporter = CollectReporter::default();
+        let options = options(20);
+
+        std::thread::scope(|scope| {
+            let handle =
+                scope.spawn(|| run(&path, &player, &events, &shutdown, &reporter, &options));
+            wait_until(|| player.start_count() == 1);
+            let first = player.session(0);
+
+            write_score(&path, ": sine pitch=C4+$missing\n");
+            sender.send(WatchMessage::Change).unwrap();
+            wait_until(|| !reporter.errors().is_empty());
+            assert!(first.lock().unwrap().cancelled);
+            assert_eq!(player.start_count(), 1);
+
+            write_score(&path, valid_score());
+            sender.send(WatchMessage::Change).unwrap();
+            wait_until(|| player.start_count() == 2);
+
+            shutdown.trigger();
+            assert!(handle.join().unwrap().is_ok());
+        });
+    }
+
+    #[test]
+    fn removal_is_non_fatal_and_reappearance_replays() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("song.ln");
+        write_score(&path, valid_score());
+        let player = FakePlayer::new();
+        let (events, sender) = FakeEvents::new();
+        let shutdown = ManualShutdown::default();
+        let reporter = CollectReporter::default();
+        let options = options(20);
+
+        std::thread::scope(|scope| {
+            let handle =
+                scope.spawn(|| run(&path, &player, &events, &shutdown, &reporter, &options));
+            wait_until(|| player.start_count() == 1);
+
+            std::fs::remove_file(&path).unwrap();
+            sender.send(WatchMessage::Change).unwrap();
+            wait_until(|| !reporter.errors().is_empty());
+            assert_eq!(player.start_count(), 1);
+
+            write_score(&path, valid_score());
+            sender.send(WatchMessage::Change).unwrap();
+            wait_until(|| player.start_count() == 2);
+
+            shutdown.trigger();
+            assert!(handle.join().unwrap().is_ok());
+        });
+    }
+
+    #[test]
+    fn replacement_start_failure_leaves_playback_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("song.ln");
+        write_score(&path, valid_score());
+        let player = FakePlayer::new();
+        let (events, sender) = FakeEvents::new();
+        let shutdown = ManualShutdown::default();
+        let reporter = CollectReporter::default();
+        let options = options(20);
+
+        std::thread::scope(|scope| {
+            let handle =
+                scope.spawn(|| run(&path, &player, &events, &shutdown, &reporter, &options));
+            wait_until(|| player.start_count() == 1);
+            let first = player.session(0);
+
+            player.fail_start(true);
+            sender.send(WatchMessage::Change).unwrap();
+            wait_until(|| !reporter.errors().is_empty());
+            assert!(first.lock().unwrap().cancelled);
+            assert_eq!(player.start_count(), 1);
+
+            // Recovery: a later valid change plays again.
+            player.fail_start(false);
+            sender.send(WatchMessage::Change).unwrap();
+            wait_until(|| player.start_count() == 2);
+
+            shutdown.trigger();
+            assert!(handle.join().unwrap().is_ok());
+        });
+    }
+
+    #[test]
+    fn playback_error_is_reported_and_watch_continues() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("song.ln");
+        write_score(&path, valid_score());
+        let player = FakePlayer::new();
+        let (events, sender) = FakeEvents::new();
+        let shutdown = ManualShutdown::default();
+        let reporter = CollectReporter::default();
+        let options = options(20);
+
+        std::thread::scope(|scope| {
+            let handle =
+                scope.spawn(|| run(&path, &player, &events, &shutdown, &reporter, &options));
+            wait_until(|| player.start_count() == 1);
+            player.last_session().lock().unwrap().error = Some("boom".to_string());
+
+            wait_until(|| !reporter.errors().is_empty());
+            assert!(reporter.errors()[0].contains("boom"));
+
+            // Watch mode survives the failure and can play the next render.
+            sender.send(WatchMessage::Change).unwrap();
+            wait_until(|| player.start_count() == 2);
+
+            shutdown.trigger();
+            assert!(handle.join().unwrap().is_ok());
+        });
+    }
+
+    #[test]
+    fn shutdown_cancels_the_active_session_and_returns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("song.ln");
+        write_score(&path, valid_score());
+        let player = FakePlayer::new();
+        let (events, _sender) = FakeEvents::new();
+        let shutdown = ManualShutdown::default();
+        let reporter = CollectReporter::default();
+        let options = options(20);
+
+        std::thread::scope(|scope| {
+            let handle =
+                scope.spawn(|| run(&path, &player, &events, &shutdown, &reporter, &options));
+            wait_until(|| player.start_count() == 1);
+            let first = player.session(0);
+
+            shutdown.trigger();
+            assert!(handle.join().unwrap().is_ok());
+            assert!(first.lock().unwrap().cancelled);
+        });
+    }
+
+    #[test]
+    fn watcher_errors_are_reported_and_watching_continues() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("song.ln");
+        write_score(&path, valid_score());
+        let player = FakePlayer::new();
+        let (events, sender) = FakeEvents::new();
+        let shutdown = ManualShutdown::default();
+        let reporter = CollectReporter::default();
+        let options = options(20);
+
+        std::thread::scope(|scope| {
+            let handle =
+                scope.spawn(|| run(&path, &player, &events, &shutdown, &reporter, &options));
+            wait_until(|| player.start_count() == 1);
+
+            sender
+                .send(WatchMessage::Error("inotify hiccup".to_string()))
+                .unwrap();
+            wait_until(|| !reporter.errors().is_empty());
+
+            // A later change still replaces playback.
+            sender.send(WatchMessage::Change).unwrap();
+            wait_until(|| player.start_count() == 2);
+
+            shutdown.trigger();
+            assert!(handle.join().unwrap().is_ok());
+        });
+    }
+
+    #[test]
+    fn closed_event_stream_is_fatal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("song.ln");
+        write_score(&path, valid_score());
+        let player = FakePlayer::new();
+        let (events, sender) = FakeEvents::new();
+        let shutdown = ManualShutdown::default();
+        let reporter = CollectReporter::default();
+        let options = options(20);
+
+        let result = std::thread::scope(|scope| {
+            let handle =
+                scope.spawn(|| run(&path, &player, &events, &shutdown, &reporter, &options));
+            wait_until(|| player.start_count() == 1);
+            sender.send(WatchMessage::Closed).unwrap();
+            handle.join().unwrap()
+        });
+        assert!(result.is_err());
+    }
+}

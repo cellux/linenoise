@@ -45,11 +45,40 @@ pub struct DeviceConfig {
     pub format: NativeFormat,
 }
 
+/// A live playback session started by a [`Player`].
+///
+/// A session owns the audio stream until it has stopped. `wait` polls for
+/// completion so a caller (watch mode) can stay responsive to other events,
+/// and `cancel` stops the stream and blocks until it has stopped.
+pub trait PlaybackSession {
+    /// Wait up to `timeout` for playback to stop.
+    ///
+    /// Returns `Ok(true)` once playback has stopped (whether it completed
+    /// normally or was cancelled), `Ok(false)` if it is still playing, and
+    /// `Err` if the audio stream failed. A zero timeout polls without blocking.
+    fn wait(&mut self, timeout: Duration) -> Result<bool>;
+
+    /// Request cancellation and block until the stream has stopped.
+    ///
+    /// Cancelling an already-stopped session is a no-op.
+    fn cancel(&mut self);
+}
+
 /// Playback backend boundary, injectable so dispatch can be tested without
 /// audio hardware.
 pub trait Player {
-    /// Play the complete render through the default output device.
-    fn play(&self, render: Render) -> Result<()>;
+    /// Start `render` through the default output device and return a session.
+    fn start(&self, render: Render) -> Result<Box<dyn PlaybackSession>>;
+
+    /// Start `render` and block until playback completes.
+    ///
+    /// This is the one-shot adapter used outside watch mode; watch mode keeps
+    /// the session returned by [`Player::start`] so it can cancel playback.
+    fn play(&self, render: Render) -> Result<()> {
+        let mut session = self.start(render)?;
+        while !session.wait(Duration::from_millis(100))? {}
+        Ok(())
+    }
 }
 
 /// The real CPAL-backed player.
@@ -57,8 +86,8 @@ pub trait Player {
 pub struct CpalPlayer;
 
 impl Player for CpalPlayer {
-    fn play(&self, render: Render) -> Result<()> {
-        play(render)
+    fn start(&self, render: Render) -> Result<Box<dyn PlaybackSession>> {
+        Ok(Box::new(start_session(render)?))
     }
 }
 
@@ -114,16 +143,18 @@ struct PlaybackState {
     channels: usize,
     /// Index of the next mono sample to submit.
     position: usize,
-    /// Set once a callback has begun entirely after the samples were drained.
-    finished: bool,
+    /// Set once playback has stopped, whether drained or cancelled.
+    stopped: bool,
+    /// Set once cancellation has been requested.
+    cancelled: bool,
     /// First runtime stream error, if any.
     error: Option<String>,
 }
 
 type Shared = Arc<(Mutex<PlaybackState>, Condvar)>;
 
-/// Play `render` through the default output device and block until it completes.
-pub fn play(render: Render) -> Result<()> {
+/// Start `render` on the default output device as a cancellable session.
+pub fn start_session(render: Render) -> Result<CpalSession> {
     let frame_count = render.samples.len();
     let sample_rate = render.sample_rate;
 
@@ -152,7 +183,8 @@ pub fn play(render: Render) -> Result<()> {
             samples: render.samples,
             channels: render.channels as usize,
             position: 0,
-            finished: false,
+            stopped: false,
+            cancelled: false,
             error: None,
         }),
         Condvar::new(),
@@ -174,9 +206,68 @@ pub fn play(render: Render) -> Result<()> {
         .play()
         .map_err(|e| Error::new(format!("cannot start audio stream: {}", e)))?;
 
-    wait_for_completion(&shared, frame_count, sample_rate)?;
-    drop(stream);
-    Ok(())
+    Ok(CpalSession {
+        stream: Some(stream),
+        shared,
+        deadline: completion_deadline(frame_count, sample_rate),
+    })
+}
+
+/// An active CPAL playback session that owns the stream until it has stopped.
+pub struct CpalSession {
+    stream: Option<cpal::Stream>,
+    shared: Shared,
+    deadline: Instant,
+}
+
+impl CpalSession {
+    /// Inspect the shared state and surface a runtime stream error, if any.
+    fn outcome(state: &PlaybackState) -> Result<bool> {
+        match &state.error {
+            Some(error) => Err(Error::new(format!("audio stream error: {}", error))),
+            None => Ok(state.stopped),
+        }
+    }
+}
+
+impl PlaybackSession for CpalSession {
+    fn wait(&mut self, timeout: Duration) -> Result<bool> {
+        let (lock, condvar) = &*self.shared;
+        let mut state = lock.lock().unwrap();
+        if state.error.is_some() || state.stopped {
+            return Self::outcome(&state);
+        }
+        let now = Instant::now();
+        if now >= self.deadline {
+            return Err(Error::new("timed out waiting for playback to complete"));
+        }
+        let wait = timeout.min(self.deadline - now);
+        let (next, _) = condvar.wait_timeout(state, wait).unwrap();
+        state = next;
+        Self::outcome(&state)
+    }
+
+    fn cancel(&mut self) {
+        {
+            let (lock, condvar) = &*self.shared;
+            let mut state = lock.lock().unwrap();
+            state.cancelled = true;
+            state.stopped = true;
+            condvar.notify_all();
+        }
+        // Dropping the stream stops the callbacks and releases the device.
+        self.stream.take();
+    }
+}
+
+/// The completion deadline: the expected playback time plus the drain margin.
+fn completion_deadline(frame_count: usize, sample_rate: u32) -> Instant {
+    let playback = if sample_rate > 0 {
+        Duration::from_secs_f64(frame_count as f64 / sample_rate as f64)
+    } else {
+        Duration::ZERO
+    };
+    Instant::now() + playback + Duration::from_secs(5)
 }
 
 /// Enumerate the device's supported configurations that exactly match the
@@ -226,7 +317,7 @@ where
                 let (lock, condvar) = &*data_shared;
                 let mut state = lock.lock().unwrap();
                 if fill_frames(data, &mut state, &convert) {
-                    state.finished = true;
+                    state.stopped = true;
                     condvar.notify_all();
                 }
             },
@@ -236,6 +327,7 @@ where
                 if state.error.is_none() {
                     state.error = Some(error.to_string());
                 }
+                state.stopped = true;
                 condvar.notify_all();
             },
             None,
@@ -246,13 +338,23 @@ where
 /// Drain one mono sample per output frame into `data`, duplicating into every
 /// channel of a frame. Once the samples run out, remaining frames are silence.
 ///
-/// Returns `true` when the callback began with the samples already exhausted,
-/// which is the subsequent silent buffer that completes playback.
+/// When cancellation has been requested, the buffer is filled with silence and
+/// no more samples are consumed. Returns `true` when playback should stop:
+/// either a callback began with the samples already exhausted (the subsequent
+/// silent buffer that completes playback) or cancellation was requested.
 fn fill_frames<T, F>(data: &mut [T], state: &mut PlaybackState, convert: &F) -> bool
 where
     T: Copy,
     F: Fn(f64) -> T,
 {
+    if state.cancelled {
+        let silence = convert(0.0);
+        for slot in data.iter_mut() {
+            *slot = silence;
+        }
+        return true;
+    }
+
     let started_exhausted = state.position >= state.samples.len();
     let channels = state.channels;
     for frame in data.chunks_mut(channels) {
@@ -269,33 +371,6 @@ where
         }
     }
     started_exhausted
-}
-
-/// Block until the callback has drained the samples and produced a subsequent
-/// silent buffer, surfacing any runtime stream error.
-fn wait_for_completion(shared: &Shared, frame_count: usize, sample_rate: u32) -> Result<()> {
-    let playback = if sample_rate > 0 {
-        Duration::from_secs_f64(frame_count as f64 / sample_rate as f64)
-    } else {
-        Duration::ZERO
-    };
-    let deadline = Instant::now() + playback + Duration::from_secs(5);
-
-    let (lock, condvar) = &**shared;
-    let mut state = lock.lock().unwrap();
-    while !state.finished && state.error.is_none() {
-        let now = Instant::now();
-        if now >= deadline {
-            return Err(Error::new("timed out waiting for playback to complete"));
-        }
-        let (next, _) = condvar.wait_timeout(state, deadline - now).unwrap();
-        state = next;
-    }
-
-    match state.error.clone() {
-        Some(error) => Err(Error::new(format!("audio stream error: {}", error))),
-        None => Ok(()),
-    }
 }
 
 #[cfg(test)]
@@ -404,7 +479,8 @@ mod tests {
             samples,
             channels,
             position: 0,
-            finished: false,
+            stopped: false,
+            cancelled: false,
             error: None,
         }
     }
@@ -443,5 +519,63 @@ mod tests {
         let mut next = [1i16; 2];
         assert!(fill_frames(&mut next, &mut state, &to_i16));
         assert_eq!(next, [0, 0]);
+    }
+
+    #[test]
+    fn cancellation_fills_silence_without_consuming_samples() {
+        let mut state = state(vec![0.25, -0.5], 1);
+        state.cancelled = true;
+        let mut data = [1i16; 2];
+
+        assert!(fill_frames(&mut data, &mut state, &to_i16));
+        assert_eq!(data, [0, 0]);
+        assert_eq!(state.position, 0);
+    }
+
+    /// A minimal session used to exercise the one-shot `Player::play` adapter.
+    struct CountingSession {
+        waits: Arc<Mutex<usize>>,
+    }
+
+    impl PlaybackSession for CountingSession {
+        fn wait(&mut self, _timeout: Duration) -> Result<bool> {
+            let mut waits = self.waits.lock().unwrap();
+            *waits += 1;
+            Ok(*waits >= 2)
+        }
+
+        fn cancel(&mut self) {}
+    }
+
+    struct CountingPlayer {
+        waits: Arc<Mutex<usize>>,
+        started: Mutex<usize>,
+    }
+
+    impl Player for CountingPlayer {
+        fn start(&self, _render: Render) -> Result<Box<dyn PlaybackSession>> {
+            *self.started.lock().unwrap() += 1;
+            Ok(Box::new(CountingSession {
+                waits: Arc::clone(&self.waits),
+            }))
+        }
+    }
+
+    #[test]
+    fn one_shot_play_starts_and_waits_for_completion() {
+        let player = CountingPlayer {
+            waits: Arc::new(Mutex::new(0)),
+            started: Mutex::new(0),
+        };
+        let render = Render {
+            samples: vec![0.0],
+            sample_rate: 8000,
+            channels: 1,
+        };
+
+        player.play(render).unwrap();
+
+        assert_eq!(*player.started.lock().unwrap(), 1);
+        assert_eq!(*player.waits.lock().unwrap(), 2);
     }
 }

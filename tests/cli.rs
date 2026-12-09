@@ -115,6 +115,40 @@ fn extensionless_input_falls_back_to_ln() {
 }
 
 #[test]
+fn watch_requires_the_input_to_exist_before_starting() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("nope");
+
+    // Missing input is resolved before watch mode is entered, so this never
+    // blocks on an audio device or a watcher.
+    for args in [
+        vec!["-w", missing.to_str().unwrap()],
+        vec![missing.to_str().unwrap(), "--watch"],
+    ] {
+        let output = run(&args);
+        assert!(!output.status.success(), "case {:?} should fail", args);
+        assert!(stderr(&output).contains("not found"));
+    }
+}
+
+#[test]
+fn watch_and_output_are_rejected_before_touching_the_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_score(dir.path(), "song.ln", "ch=1 sr=8000\n: sine amp=0.5\n");
+    let destination = dir.path().join("out.wav");
+
+    let output = run(&[
+        "-w",
+        source.to_str().unwrap(),
+        "-o",
+        destination.to_str().unwrap(),
+    ]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains(USAGE));
+    assert!(!destination.exists());
+}
+
+#[test]
 fn missing_input_reports_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("nope");
@@ -132,6 +166,10 @@ fn argument_errors_report_usage() {
         vec!["--help", "song.ln"],
         vec!["-x", "song.ln"],
         vec!["a.ln", "b.ln"],
+        vec!["-w", "-w", "song.ln"],
+        vec!["--watch", "song.ln", "--watch"],
+        vec!["-w", "-o", "out.wav", "song.ln"],
+        vec!["-o", "out.wav", "-w", "song.ln"],
     ];
 
     for case in cases {

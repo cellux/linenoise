@@ -6,6 +6,7 @@ writes it to a WAV file:
 
 ```sh
 lnc input.ln                     # play through the default output device
+lnc input.ln -w                  # play, then replay as the file changes
 lnc input.ln -o output.wav       # write a WAV file
 lnc -o output.wav input.ln       # the option may come first
 ```
@@ -15,6 +16,10 @@ exactly as supplied (no extension is derived or appended) and nothing is played.
 The file is written atomically: the score is compiled and the complete mix is
 validated before the destination is touched, so a failed compile never leaves a
 partial or replaced WAV.
+
+Watch mode is playback-only and mutually exclusive with `-o`. It compiles and
+plays the score immediately, then recompiles and replays it after the file
+changes; see [Watch mode](#watch-mode).
 
 ## Building
 
@@ -26,14 +31,21 @@ cargo build --release
 ## CLI
 
 - `lnc [-o OUTPUTFILE] <input>` accepts one input path and an optional `-o`.
-- The option may appear before or after the input path.
+- `lnc [-w|--watch] <input>` adds watch mode, which takes no value. `-w` and
+  `--watch` are equivalent and playback-only.
+- Options may appear before or after the input path.
+- `-w`/`--watch` and `-o` are mutually exclusive. Repeating a watch option is a
+  usage error.
 - If the exact path does not exist and has no extension, `lnc` tries the same
-  path with `.ln` appended.
+  path with `.ln` appended. The resolved path is used for the whole watch
+  session.
 - With `-o`, the given path is written exactly; without it, the render is
-  played through the default audio device.
+  played through the default audio device (once, or repeatedly under `-w`).
 - Missing, repeated, or valueless options, unknown options, and extra positional
   arguments are usage errors.
-- Errors are reported on stderr with a nonzero exit status.
+- Errors are reported on stderr with a nonzero exit status. In watch mode,
+  per-change failures are reported the same way but do not terminate the
+  process.
 
 ## The language
 
@@ -298,6 +310,33 @@ conversion, or WAV fallback. The device's native sample format is used (`f32`
 preferred, then signed `i16`, then unsigned `u16`), so the `bits` setting only
 affects WAV output. The command blocks until the rendered samples have been
 submitted and one further silent buffer has been produced, then exits.
+
+## Watch mode
+
+`lnc input.ln -w` (equivalently `--watch`, before or after the input) compiles
+and plays the resolved score immediately, then keeps watching that file. Watch
+mode is playback-only and cannot be combined with `-o`; the input must exist at
+startup, but it may be removed and recreated later.
+
+- **Immediate stop.** The first relevant file change stops the current playback
+  at once, before any recompilation. That silence is the auditory cue that the
+  change was seen.
+- **250 ms debounce.** Recompilation waits until the file has been quiet for a
+  fixed 250 ms. Editor bursts and changes that arrive during compilation or
+  playback replacement are coalesced into a single recompile of the latest
+  contents.
+- **Invalid edits are non-fatal.** A failed compile or a playback that cannot
+  start is reported on stderr with the same diagnostics as a one-shot run
+  (`lnc: path:line: message`) and leaves playback stopped, while watch mode
+  keeps running. A later valid save starts playback again.
+- **Removal is non-fatal.** If the file disappears, the process keeps waiting;
+  a read or compile failure while it is absent is reported once, and the next
+  save or recreation triggers another attempt.
+- **Only the resolved file matters.** Other files in the same directory are
+  ignored, while ordinary writes, atomic saves that replace the file by rename,
+  and removal/recreation of the resolved file are all observed.
+- **Termination.** Ctrl-C stops playback, closes the watcher, and exits
+  successfully (status 0).
 
 ## Example
 

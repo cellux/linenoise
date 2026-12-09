@@ -5,26 +5,35 @@ use std::path::PathBuf;
 use crate::error::{Error, Result};
 
 /// Usage diagnostic shared by every argument error.
-pub const USAGE: &str = "usage: lnc [-o OUTPUTFILE] <input>";
+pub const USAGE: &str = "usage: lnc [-o OUTPUTFILE] <input>\n       lnc [-w|--watch] <input>";
 
-/// A parsed command line: one input path and an optional explicit output path.
+const WATCH_OUTPUT_CONFLICT: &str = "option '-o' cannot be combined with -w/--watch";
+
+/// A parsed command line: one input path, an optional explicit output path, and
+/// whether watch mode was requested.
 ///
 /// When `output` is `None` the rendered score is played through the default
 /// audio device; when it is `Some` the score is written to that exact path.
+/// When `watch` is `true` the score is compiled and played immediately and then
+/// recompiled and replayed as the file changes; `watch` and `output` are
+/// mutually exclusive.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Invocation {
     pub input: String,
     pub output: Option<PathBuf>,
+    pub watch: bool,
 }
 
 /// Parse the arguments after the program name.
 ///
-/// `-o OUTPUTFILE` is accepted before or after the single positional input
-/// path. Missing, repeated, or valueless `-o`, unknown options, and extra
+/// `-o OUTPUTFILE` and `-w`/`--watch` are accepted before or after the single
+/// positional input path. Missing, repeated, or valueless `-o`, repeated watch
+/// options, watch combined with an output path, unknown options, and extra
 /// positional arguments are reported as usage errors.
 pub fn parse(arguments: &[String]) -> Result<Invocation> {
     let mut input: Option<String> = None;
     let mut output: Option<PathBuf> = None;
+    let mut watch = false;
     let mut index = 0;
 
     while index < arguments.len() {
@@ -33,11 +42,23 @@ pub fn parse(arguments: &[String]) -> Result<Invocation> {
             if output.is_some() {
                 return Err(usage("option '-o' may only be given once"));
             }
+            if watch {
+                return Err(usage(WATCH_OUTPUT_CONFLICT));
+            }
             let value = arguments
                 .get(index + 1)
                 .ok_or_else(|| usage("option '-o' requires an output path"))?;
             output = Some(PathBuf::from(value));
             index += 2;
+        } else if argument == "-w" || argument == "--watch" {
+            if watch {
+                return Err(usage("option '-w' may only be given once"));
+            }
+            if output.is_some() {
+                return Err(usage(WATCH_OUTPUT_CONFLICT));
+            }
+            watch = true;
+            index += 1;
         } else if argument.len() > 1 && argument.starts_with('-') {
             return Err(usage(format!("unknown option '{}'", argument)));
         } else if input.is_some() {
@@ -49,7 +70,11 @@ pub fn parse(arguments: &[String]) -> Result<Invocation> {
     }
 
     let input = input.ok_or_else(|| usage("missing input path"))?;
-    Ok(Invocation { input, output })
+    Ok(Invocation {
+        input,
+        output,
+        watch,
+    })
 }
 
 fn usage(message: impl std::fmt::Display) -> Error {
@@ -97,6 +122,7 @@ mod tests {
             Invocation {
                 input: "song.ln".to_string(),
                 output: None,
+                watch: false,
             }
         );
     }
@@ -106,9 +132,43 @@ mod tests {
         let expected = Invocation {
             input: "song.ln".to_string(),
             output: Some(PathBuf::from("out.wav")),
+            watch: false,
         };
         assert_eq!(parse_ok(&["-o", "out.wav", "song.ln"]), expected);
         assert_eq!(parse_ok(&["song.ln", "-o", "out.wav"]), expected);
+    }
+
+    #[test]
+    fn watch_before_or_after_input() {
+        let expected = Invocation {
+            input: "song.ln".to_string(),
+            output: None,
+            watch: true,
+        };
+        assert_eq!(parse_ok(&["-w", "song.ln"]), expected);
+        assert_eq!(parse_ok(&["song.ln", "-w"]), expected);
+        assert_eq!(parse_ok(&["--watch", "song.ln"]), expected);
+        assert_eq!(parse_ok(&["song.ln", "--watch"]), expected);
+    }
+
+    #[test]
+    fn watch_has_no_output_path() {
+        assert_eq!(parse_ok(&["-w", "song.ln"]).output, None);
+    }
+
+    #[test]
+    fn repeated_watch_is_rejected() {
+        assert!(parse_err(&["-w", "-w", "song.ln"]).contains("once"));
+        assert!(parse_err(&["--watch", "song.ln", "--watch"]).contains("once"));
+        assert!(parse_err(&["-w", "song.ln", "--watch"]).contains("once"));
+    }
+
+    #[test]
+    fn watch_and_output_are_mutually_exclusive_in_either_order() {
+        assert!(parse_err(&["-w", "-o", "out.wav", "song.ln"]).contains("cannot be combined"));
+        assert!(parse_err(&["--watch", "song.ln", "-o", "out.wav"]).contains("cannot be combined"));
+        assert!(parse_err(&["-o", "out.wav", "-w", "song.ln"]).contains("cannot be combined"));
+        assert!(parse_err(&["song.ln", "--watch", "-o", "out.wav"]).contains("cannot be combined"));
     }
 
     #[test]
