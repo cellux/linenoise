@@ -267,21 +267,26 @@ frequency conversion. `root` itself is not independently clamped. A degree rest
 contributes silence while preserving the oscillator phase-continuity behavior.
 
 A command has one note per step of its longest slot-backed sequence among
-`pitch`, `degree`, `transpose`, `amp`, and `dur`. A parameter without slots is a
-one-step constant, so a command with no slot references has a single note. Each
-note lasts `dur` times the active `step`, defaulting to exactly one step. Note
-boundaries are cumulative: note `i` starts at
-`round((dur_0 + ... + dur_(i-1)) * step_seconds * sr)` samples, so fractional
-durations do not accumulate per-note rounding drift. A duration is strictly
-positive in logical time but may still span zero samples after rounding; such a
-note consumes its sequence position and logical time without emitting samples.
-The command's logical duration is the exact sum of its note durations times
-`step_seconds`.
+`pitch`, `degree`, `transpose`, `amp`, and `dur`; this is its *natural* length. A
+parameter without slots is a one-step constant, so a command with no slot
+references naturally has a single note. Each note lasts `dur` times the active
+`step`, defaulting to exactly one step. Note boundaries are cumulative: note `i`
+starts at `round((dur_0 + ... + dur_(i-1)) * step_seconds * sr)` samples, so
+fractional durations do not accumulate per-note rounding drift. A duration is
+strictly positive in logical time but may still span zero samples after
+rounding; such a note consumes its sequence position and logical time without
+emitting samples.
 
 Every command in a pattern starts at that pattern's beginning and sums into the
-pattern's mix. The pattern's logical duration is the maximum logical duration of
-its commands. The rendered score mixes each pattern into the output at the
-cumulative logical time of all preceding patterns, measured as
+pattern's mix. The pattern's logical duration is the maximum natural logical
+duration of its commands. **Commands shorter than the pattern are extended to
+fill it:** their sequences (including slot values and `dur`) cycle from the
+start until they reach the pattern's end, so a short line repeats under a longer
+one instead of dropping out. A constant command therefore repeats one note per
+step, which at the default `dur` is a continuous tone. If the final cycle would
+extend past the pattern end, that note is clipped at the pattern boundary and
+does not lengthen the pattern. The rendered score mixes each pattern into the
+output at the cumulative logical time of all preceding patterns, measured as
 `round(score_time_seconds * sr)`, so fractional pattern durations do not
 accumulate rounding drift and a future effect tail can overlap the next
 pattern.
@@ -345,13 +350,18 @@ startup, but it may be removed and recreated later.
 ```text
 bpm=120 step=1b
 
-0: 01234567
-: sine pitch=C4+$0
+0: 450.452.451.450.
+1: 02
+: sine pitch=C4+$0 dur=1/2 amp=0.1
+: sine pitch=C3+$1 amp=0.4
 ```
 
-Eight steps of half a second each (four seconds) at 48 kHz, 16-bit stereo,
-playing a C major scale over `C4`..`G4`. Run
-`lnc examples/first.ln -o examples/first.wav` to write it out.
+Two concurrent lines over eight half-second steps (four seconds) at 48 kHz,
+16-bit stereo. The upper line reads a soft half-step figure (E4 F4 with a
+passing C4, D4, C#4, then C4) with rests between phrases. The amp-0.4 pedal is
+only two notes long, so it cycles `C3 D3` to fill the pattern, demonstrating the
+short-line repetition rule. Run `lnc examples/first.ln -o examples/first.wav` to
+write it out.
 
 `examples/scales.ln` demonstrates the scale-degree features: named and custom
 scales, degree sequences, a `root` change, a mode, and a fractional

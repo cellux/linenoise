@@ -298,6 +298,34 @@ fn sequential_patterns_concatenate_in_wav_output() {
 }
 
 #[test]
+fn shorter_concurrent_command_cycles_to_fill_the_pattern() {
+    let dir = tempfile::tempdir().unwrap();
+    // A 16-half-step upper line (4 s) and a two-note pedal in the same pattern.
+    let source = write_score(
+        dir.path(),
+        "loop.ln",
+        "bpm=120 step=1b sr=8000\n0: 450.452.451.450.\n1: 02\n: sine pitch=C4+$0 dur=1/2 amp=0.1\n: sine pitch=C3+$1 amp=0.4\n",
+    );
+    let wav = dir.path().join("loop.wav");
+
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let reader = hound::WavReader::open(&wav).unwrap();
+    assert_eq!(reader.spec().channels, 2);
+    assert_eq!(reader.spec().sample_rate, 8000);
+    // 16 half-steps of 0.5 s = 4 s.
+    assert_eq!(reader.duration(), 32_000);
+
+    let samples: Vec<i16> = reader.into_samples::<i16>().map(|s| s.unwrap()).collect();
+    // The pedal cycles past the first second instead of dropping out, so the
+    // peak stays at the summed 0.5 amplitude rather than falling to 0.1.
+    let after_one_second = &samples[8_000 * 2..];
+    let peak = after_one_second.iter().map(|s| s.abs()).max().unwrap();
+    assert!(peak > 13_000, "peak was {peak}");
+}
+
+#[test]
 fn patterns_example_renders_sequentially() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("patterns.ln");

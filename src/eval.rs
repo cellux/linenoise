@@ -24,14 +24,35 @@ enum Unit {
     Seconds,
 }
 
-/// A fully evaluated command, ready to synthesize.
+/// One command's parsed, slot-resolved recipe.
 ///
 /// Preparing a command validates it and captures everything needed to render it
 /// (the scale, root, mode, slot values, tempo, and audio settings are all
-/// resolved here), but produces no samples. This is what lets the evaluator
-/// discard pre-selection commands without paying for their synthesis.
+/// resolved here). Keeping the recipe lets the command be materialized for any
+/// note count, which is how a command shorter than its pattern cycles its
+/// sequences to fill the pattern's duration.
 #[derive(Debug)]
-struct PreparedCommand {
+struct CommandRecipe {
+    line: usize,
+    pitch: Option<PitchSpec>,
+    degree: Option<StepExpr>,
+    transpose: StepExpr,
+    amp: Expr,
+    duration: DurationSpec,
+    pitch_map: HashMap<String, SlotSeq>,
+    degree_map: HashMap<String, SlotSeq>,
+    transpose_map: HashMap<String, SlotSeq>,
+    amp_map: HashMap<String, SlotSeq>,
+    duration_map: HashMap<String, SlotSeq>,
+    root: f64,
+    scale_offsets: Vec<u32>,
+    step_seconds: f64,
+    samples_per_step: f64,
+}
+
+/// Per-note values materialized for one command.
+#[derive(Debug)]
+struct CommandValues {
     pitch_steps: Vec<Option<f64>>,
     amp_steps: Vec<f64>,
     /// Sample index where each note starts; length `notes + 1`. Boundaries are
@@ -43,11 +64,20 @@ struct PreparedCommand {
     logical_duration: f64,
 }
 
+#[derive(Debug)]
+struct PreparedCommand {
+    recipe: CommandRecipe,
+    values: CommandValues,
+}
+
 /// One committed pattern: commands that all start at the same pattern time.
 struct Pattern {
     commands: Vec<PreparedCommand>,
     /// The pattern's exact logical duration (the maximum command duration).
     logical_duration: f64,
+    /// The rendered buffer length (the longest command's final boundary);
+    /// shorter commands cycle to fill it and are clipped at this length.
+    rendered_len: usize,
 }
 
 struct Evaluator {
@@ -78,6 +108,143 @@ struct Evaluator {
     patterns: Vec<Pattern>,
 }
 
+impl CommandRecipe {
+    /// Evaluate the recipe for `note_count` notes.
+    ///
+    /// Sequences and expressions are read at each step index, so a count larger
+    /// than the natural one cycles slot-backed sequences and holds `|`-marked
+    /// ones. Boundaries are cumulative logical durations rounded once per note,
+    /// so fractional durations never accumulate per-note rounding drift.
+    fn materialize(&self, note_count: usize) -> Result<CommandValues> {
+        let line = self.line;
+
+        // Base MIDI pitch per step, before transpose. `None` is a rest.
+        let mut base_steps = Vec::with_capacity(note_count);
+        for step in 0..note_count {
+            let value = if let Some(degree) = &self.degree {
+                let resolve = |name: &str| self.degree_map.get(name).and_then(|s| s.at(step));
+                match degree.eval(line, &resolve)? {
+                    None => None,
+                    Some(value) => {
+                        let integer = exact_int(value).ok_or_else(|| {
+                            Error::at(
+                                line,
+                                "degree must be an integer within the exactly representable range",
+                            )
+                        })?;
+                        Some(degree_to_midi(&self.scale_offsets, self.root, integer, 0.0))
+                    }
+                }
+            } else {
+                match &self.pitch {
+                    None => Some(69.0),
+                    Some(PitchSpec::Rest) => None,
+                    Some(PitchSpec::Expr { base, offset }) => {
+                        let resolve =
+                            |name: &str| self.pitch_map.get(name).and_then(|s| s.at(step));
+                        expr::eval(offset, line, &resolve)?.map(|offset| base + offset)
+                    }
+                }
+            };
+            base_steps.push(value);
+        }
+
+        let mut transpose_steps = Vec::with_capacity(note_count);
+        for step in 0..note_count {
+            let resolve = |name: &str| self.transpose_map.get(name).and_then(|s| s.at(step));
+            transpose_steps.push(self.transpose.eval(line, &resolve)?);
+        }
+
+        // A rest in either the pitch source or the transpose is a rest.
+        let mut pitch_steps = Vec::with_capacity(note_count);
+        for step in 0..note_count {
+            let value = match (base_steps[step], transpose_steps[step]) {
+                (Some(base), Some(offset)) => Some(base + offset),
+                _ => None,
+            };
+            pitch_steps.push(value);
+        }
+
+        let mut amp_steps = Vec::with_capacity(note_count);
+        for step in 0..note_count {
+            let resolve = |name: &str| self.amp_map.get(name).and_then(|s| s.at(step));
+            amp_steps.push(expr::eval(&self.amp, line, &resolve)?.unwrap_or(0.0));
+        }
+
+        // Each note carries a strictly positive duration multiplier of the
+        // command's captured `step`. A rest, or a non-finite or non-positive
+        // value, is a compilation error; durations are never clipped or
+        // normalized.
+        let mut duration_steps = Vec::with_capacity(note_count);
+        for step in 0..note_count {
+            let resolve = |name: &str| self.duration_map.get(name).and_then(|s| s.at(step));
+            let value = self.duration.eval(line, &resolve)?;
+            if !(value.is_finite() && value > 0.0) {
+                return Err(Error::at(
+                    line,
+                    "duration must be a finite positive multiplier",
+                ));
+            }
+            duration_steps.push(value);
+        }
+
+        let mut cumulative = 0.0f64;
+        let mut boundaries = Vec::with_capacity(note_count + 1);
+        boundaries.push(to_sample_index(0.0, line)?);
+        for duration in &duration_steps {
+            cumulative += duration;
+            boundaries.push(to_sample_index(cumulative * self.samples_per_step, line)?);
+        }
+        let logical_duration = cumulative * self.step_seconds;
+        if !logical_duration.is_finite() {
+            return Err(Error::at(line, "invalid command duration"));
+        }
+
+        // Validate derived pitches up front so a malformed command in a
+        // discarded pre-selection section still fails, and so synthesis itself
+        // cannot fail.
+        for midi in pitch_steps.iter().flatten() {
+            if !midi.is_finite() {
+                return Err(Error::at(line, "pitch produced an invalid MIDI value"));
+            }
+        }
+
+        Ok(CommandValues {
+            pitch_steps,
+            amp_steps,
+            boundaries,
+            logical_duration,
+        })
+    }
+
+    /// Materialize enough notes to reach `pattern_samples`, cycling the
+    /// command's sequences and clipping (during synthesis) any overshoot.
+    fn fill(&self, pattern_samples: usize) -> Result<CommandValues> {
+        let note_count = self.fill_note_count(pattern_samples)?;
+        self.materialize(note_count)
+    }
+
+    /// The smallest note count whose final boundary is at least
+    /// `pattern_samples`.
+    fn fill_note_count(&self, pattern_samples: usize) -> Result<usize> {
+        let mut cumulative = 0.0f64;
+        let mut count = 0usize;
+        while to_sample_index(cumulative * self.samples_per_step, self.line)? < pattern_samples {
+            let resolve = |name: &str| self.duration_map.get(name).and_then(|s| s.at(count));
+            let value = self.duration.eval(self.line, &resolve)?;
+            if !(value.is_finite() && value > 0.0) {
+                return Err(Error::at(
+                    self.line,
+                    "duration must be a finite positive multiplier",
+                ));
+            }
+            cumulative += value;
+            count += 1;
+        }
+        Ok(count)
+    }
+}
+
 impl Evaluator {
     fn new() -> Self {
         Evaluator {
@@ -105,18 +272,18 @@ impl Evaluator {
     fn exec_item(&mut self, item: &Item) -> Result<()> {
         match item {
             Item::Separator => {
-                self.commit_pattern();
+                self.commit_pattern()?;
                 Ok(())
             }
             Item::SelectionStart => {
                 // Commit the open pattern, then discard every pattern collected
                 // so far: the goalpost moves forward. Score state is untouched.
-                self.commit_pattern();
+                self.commit_pattern()?;
                 self.patterns.clear();
                 Ok(())
             }
             Item::SelectionEnd => {
-                self.commit_pattern();
+                self.commit_pattern()?;
                 Ok(())
             }
             Item::Statement(statement) => self.exec(statement),
@@ -152,7 +319,7 @@ impl Evaluator {
                 self.seen_music = true;
                 self.pattern_open = true;
                 let prepared = self.prepare_command(command)?;
-                self.pending_duration = self.pending_duration.max(prepared.logical_duration);
+                self.pending_duration = self.pending_duration.max(prepared.values.logical_duration);
                 self.pending.push(prepared);
                 Ok(())
             }
@@ -164,17 +331,37 @@ impl Evaluator {
     /// A no-op when no pattern is open, so repeated separators add no time and
     /// create no empty patterns. Whether the committed pattern is ultimately
     /// rendered depends only on later selection markers; a `/` clears the list.
-    fn commit_pattern(&mut self) {
+    fn commit_pattern(&mut self) -> Result<()> {
         if !self.pattern_open {
-            return;
+            return Ok(());
         }
-        let commands = std::mem::take(&mut self.pending);
+        let mut commands = std::mem::take(&mut self.pending);
+        let rendered_len = commands
+            .iter()
+            .map(|command| command.values.boundaries.last().copied().unwrap_or(0))
+            .max()
+            .unwrap_or(0);
+
+        // The pattern's duration is the longest command's, so every command
+        // that ended earlier cycles its sequences until it reaches that
+        // duration. The final note may overshoot the pattern end; synthesis is
+        // clipped to `rendered_len`.
+        for command in &mut commands {
+            let natural_len = command.values.boundaries.last().copied().unwrap_or(0);
+            if natural_len < rendered_len {
+                let filled = command.recipe.fill(rendered_len)?;
+                command.values = filled;
+            }
+        }
+
         self.patterns.push(Pattern {
             commands,
             logical_duration: self.pending_duration,
+            rendered_len,
         });
         self.pending_duration = 0.0;
         self.pattern_open = false;
+        Ok(())
     }
 
     fn apply_setting(&mut self, name: &str, value: &str, line: usize) -> Result<()> {
@@ -383,76 +570,7 @@ impl Evaluator {
         // Snapshot the scale, root, and mode for this command; later changes
         // do not affect it.
         let root = self.root;
-        let effective = self.scale.mode_offsets(self.mode);
-
-        // Base MIDI pitch per step, before transpose. `None` is a rest.
-        let mut base_steps = Vec::with_capacity(command_len);
-        for step in 0..command_len {
-            let value = if let Some(degree) = &degree {
-                let resolve = |name: &str| degree_map.get(name).and_then(|s| s.at(step));
-                match degree.eval(line, &resolve)? {
-                    None => None,
-                    Some(value) => {
-                        let integer = exact_int(value).ok_or_else(|| {
-                            Error::at(
-                                line,
-                                "degree must be an integer within the exactly representable range",
-                            )
-                        })?;
-                        Some(degree_to_midi(&effective, root, integer, 0.0))
-                    }
-                }
-            } else {
-                match &pitch {
-                    None => Some(69.0),
-                    Some(PitchSpec::Rest) => None,
-                    Some(PitchSpec::Expr { base, offset }) => {
-                        let resolve = |name: &str| pitch_map.get(name).and_then(|s| s.at(step));
-                        expr::eval(offset, line, &resolve)?.map(|offset| base + offset)
-                    }
-                }
-            };
-            base_steps.push(value);
-        }
-
-        let mut transpose_steps = Vec::with_capacity(command_len);
-        for step in 0..command_len {
-            let resolve = |name: &str| transpose_map.get(name).and_then(|s| s.at(step));
-            transpose_steps.push(transpose.eval(line, &resolve)?);
-        }
-
-        // A rest in either the pitch source or the transpose is a rest.
-        let mut pitch_steps = Vec::with_capacity(command_len);
-        for step in 0..command_len {
-            let value = match (base_steps[step], transpose_steps[step]) {
-                (Some(base), Some(offset)) => Some(base + offset),
-                _ => None,
-            };
-            pitch_steps.push(value);
-        }
-
-        let mut amp_steps = Vec::with_capacity(command_len);
-        for step in 0..command_len {
-            let resolve = |name: &str| amp_map.get(name).and_then(|s| s.at(step));
-            amp_steps.push(expr::eval(&amp, line, &resolve)?.unwrap_or(0.0));
-        }
-
-        // Each note carries a strictly positive duration multiplier of the
-        // command's captured `step`. A rest, or a non-finite or non-positive
-        // value, is a compilation error; durations are never clipped or
-        // normalized.
-        let mut duration_steps = Vec::with_capacity(command_len);
-        for step in 0..command_len {
-            let resolve = |name: &str| duration_map.get(name).and_then(|s| s.at(step));
-            let value = duration_spec.eval(line, &resolve)?;
-            if !(value.is_finite() && value > 0.0) {
-                return Err(Error::at(
-                    line,
-                    "duration must be a finite positive multiplier",
-                ));
-            }
-            duration_steps.push(value);
-        }
+        let scale_offsets = self.scale.mode_offsets(self.mode);
 
         let step_seconds = match self.step_unit {
             Unit::Beats => self.step_value * 60.0 / self.bpm,
@@ -461,40 +579,27 @@ impl Evaluator {
         if !(step_seconds.is_finite() && step_seconds > 0.0) {
             return Err(Error::at(line, "invalid step duration"));
         }
-
-        // Boundaries are cumulative logical durations rounded once per note, so
-        // fractional durations never accumulate per-note rounding drift. The
-        // command's logical duration is the exact sum and its rendered length is
-        // the final boundary; a strictly positive duration may still span zero
-        // samples at the current rate.
         let samples_per_step = step_seconds * self.sample_rate as f64;
-        let mut cumulative = 0.0f64;
-        let mut boundaries = Vec::with_capacity(command_len + 1);
-        boundaries.push(to_sample_index(0.0, line)?);
-        for duration in &duration_steps {
-            cumulative += duration;
-            boundaries.push(to_sample_index(cumulative * samples_per_step, line)?);
-        }
-        let logical_duration = cumulative * step_seconds;
-        if !logical_duration.is_finite() {
-            return Err(Error::at(line, "invalid command duration"));
-        }
 
-        // Validate derived pitches up front so a malformed command in a
-        // discarded pre-selection section still fails, and so synthesis itself
-        // cannot fail.
-        for midi in pitch_steps.iter().flatten() {
-            if !midi.is_finite() {
-                return Err(Error::at(line, "pitch produced an invalid MIDI value"));
-            }
-        }
-
-        Ok(PreparedCommand {
-            pitch_steps,
-            amp_steps,
-            boundaries,
-            logical_duration,
-        })
+        let recipe = CommandRecipe {
+            line,
+            pitch,
+            degree,
+            transpose,
+            amp,
+            duration: duration_spec,
+            pitch_map,
+            degree_map,
+            transpose_map,
+            amp_map,
+            duration_map,
+            root,
+            scale_offsets,
+            step_seconds,
+            samples_per_step,
+        };
+        let values = recipe.materialize(command_len)?;
+        Ok(PreparedCommand { recipe, values })
     }
 
     fn resolve_slots(
@@ -524,23 +629,20 @@ impl Evaluator {
     }
 
     /// Synthesize one prepared pattern into its own buffer at pattern time zero.
+    ///
+    /// The buffer is exactly the pattern's longest command length; shorter
+    /// commands have been cycled to fill it and are clipped at its end.
     fn synthesize_pattern(&self, pattern: &Pattern) -> Vec<f64> {
-        let duration = pattern
-            .commands
-            .iter()
-            .map(|command| command.boundaries.last().copied().unwrap_or(0))
-            .max()
-            .unwrap_or(0);
-        let mut buffer = vec![0.0; duration];
+        let mut buffer = vec![0.0; pattern.rendered_len];
         for command in &pattern.commands {
-            synthesize_command(command, &mut buffer, self.sample_rate as f64);
+            synthesize_command(&command.values, &mut buffer, self.sample_rate as f64);
         }
         buffer
     }
 
     fn finish(mut self) -> Result<Render> {
         // A file may end without a trailing separator; commit the last pattern.
-        self.commit_pattern();
+        self.commit_pattern()?;
 
         // Place the selected patterns on a fresh logical timeline. Only the
         // retained patterns are synthesized, so discarded audio costs nothing
@@ -581,8 +683,11 @@ impl Evaluator {
     }
 }
 
-/// Add one prepared command's samples into `buffer` starting at offset zero.
-fn synthesize_command(command: &PreparedCommand, buffer: &mut [f64], sample_rate: f64) {
+/// Add one command's samples into `buffer` starting at offset zero.
+///
+/// Note ends beyond `buffer` are clipped by the iterator bound, so a command
+/// cycled past the pattern end simply stops at the pattern boundary.
+fn synthesize_command(command: &CommandValues, buffer: &mut [f64], sample_rate: f64) {
     let mut phase = 0.0f64;
     let mut last_freq: Option<f64> = None;
 
@@ -1441,18 +1546,60 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_commands_keep_their_own_variable_durations() {
-        let render = render_ok(
+    fn shorter_command_cycles_to_fill_the_pattern() {
+        // A one-step command and a two-step command: the pattern lasts two
+        // steps, and the shorter command cycles a second note so both lines
+        // fill it. The result is a single continuous two-step note at the
+        // summed amplitude.
+        let concurrent = render_ok(
             "bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.25 dur=1\n: sine pitch=C4 amp=0.25 dur=2\n",
         );
-        // The pattern lasts the maximum command duration, two steps.
+        let doubled = render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5 dur=2\n");
+        assert_eq!(concurrent.samples, doubled.samples);
+        assert_eq!(concurrent.samples.len(), 8);
+    }
+
+    #[test]
+    fn constant_command_cycles_to_fill_the_pattern() {
+        // A four-step command and a one-step constant command: the constant
+        // line cycles one note per step to fill the pattern, matching the same
+        // line written with an explicit four-step sequence.
+        let cycled = render_ok(
+            "bpm=120 step=1b sr=8\n0: 0123\n: sine pitch=C4+$0 amp=0.25\n: sine pitch=G3 amp=0.25\n",
+        );
+        let explicit = render_ok(
+            "bpm=120 step=1b sr=8\n0: 0123\n1: 0000\n: sine pitch=C4+$0 amp=0.25\n: sine pitch=G3+$1 amp=0.25\n",
+        );
+        assert_eq!(cycled.samples, explicit.samples);
+        assert_eq!(cycled.samples.len(), 16);
+    }
+
+    #[test]
+    fn overshooting_cycle_is_clipped_at_the_pattern_end() {
+        // A two-step command and a one-and-a-half-step command: the shorter
+        // line cycles past the pattern end, and its final note is clipped at
+        // the two-step boundary rather than lengthening the pattern.
+        let render = render_ok(
+            "bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.25 dur=2\n: sine pitch=C4 amp=0.25 dur=3/2\n",
+        );
+        let reference = render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5 dur=2\n");
         assert_eq!(render.samples.len(), 8);
-        // The first step is both commands summed; the second step only the
-        // longer command, whose oscillator phase has continued from step zero.
-        let doubled = render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n");
-        let longer = render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.25 dur=2\n");
-        assert_eq!(&render.samples[..4], &doubled.samples[..]);
-        assert_eq!(&render.samples[4..], &longer.samples[4..]);
+        assert_eq!(render.samples, reference.samples);
+    }
+
+    #[test]
+    fn shorter_half_step_line_cycles_across_the_pattern() {
+        // The composing case: a half-step upper line and a two-step pedal line
+        // in the same pattern. The pedal cycles 0, 2, 0, 2, ... so its amp 0.4
+        // stays audible after the first second.
+        let render = render_ok(
+            "bpm=120 step=1b sr=48000\n0: 450.452.451.450.\n1: 02\n: sine pitch=C4+$0 dur=1/2 amp=0.1\n: sine pitch=C3+$1 amp=0.4\n",
+        );
+        assert_eq!(render.samples.len(), 192_000);
+        let after_first_second = render.samples[48_000..]
+            .iter()
+            .fold(0.0f64, |peak, sample| peak.max(sample.abs()));
+        assert!(after_first_second > 0.4, "peak was {after_first_second}");
     }
 
     #[test]
