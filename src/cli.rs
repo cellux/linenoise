@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::error::{Error, Result};
 
 /// Usage diagnostic shared by every argument error.
-pub const USAGE: &str = "usage: ln [-o OUTPUTFILE] <input>";
+pub const USAGE: &str = "usage: lnc [-o OUTPUTFILE] <input>";
 
 /// A parsed command line: one input path and an optional explicit output path.
 ///

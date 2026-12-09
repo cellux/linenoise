@@ -1,16 +1,16 @@
-//! End-to-end tests that exercise the `ln` binary.
+//! End-to-end tests that exercise the `lnc` binary.
 
 use std::path::Path;
 use std::process::{Command, Output};
 
 use linenoise::cli::USAGE;
 
-fn ln() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_ln"))
+fn lnc() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_lnc"))
 }
 
 fn run(args: &[&str]) -> Output {
-    ln().args(args).output().expect("failed to run ln")
+    lnc().args(args).output().expect("failed to run lnc")
 }
 
 fn stderr(output: &Output) -> String {

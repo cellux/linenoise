@@ -2,10 +2,10 @@
 name = "linenoise"
 version = "0.1.0"
 edition = "2021"
-description = "ln: a small command-line score compiler that plays .ln files or renders them to WAV"
+description = "lnc: a small command-line score compiler that plays .ln files or renders them to WAV"
 
 [[bin]]
-name = "ln"
+name = "lnc"
 path = "src/main.rs"
 
 [lib]

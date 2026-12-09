@@ -1,13 +1,13 @@
 # linenoise
 
-`ln` is a small command-line score compiler. It reads a textual music score
+`lnc` is a small command-line score compiler. It reads a textual music score
 (`.ln`) and either plays it through the system's default audio output device or
 writes it to a WAV file:
 
 ```sh
-ln input.ln                     # play through the default output device
-ln input.ln -o output.wav       # write a WAV file
-ln -o output.wav input.ln       # the option may come first
+lnc input.ln                     # play through the default output device
+lnc input.ln -o output.wav       # write a WAV file
+lnc -o output.wav input.ln       # the option may come first
 ```
 
 WAV output is opt-in. When `-o OUTPUTFILE` is given, `OUTPUTFILE` is used
@@ -20,14 +20,14 @@ partial or replaced WAV.
 
 ```sh
 cargo build --release
-./target/release/ln examples/first.ln -o examples/first.wav
+./target/release/lnc examples/first.ln -o examples/first.wav
 ```
 
 ## CLI
 
-- `ln [-o OUTPUTFILE] <input>` accepts one input path and an optional `-o`.
+- `lnc [-o OUTPUTFILE] <input>` accepts one input path and an optional `-o`.
 - The option may appear before or after the input path.
-- If the exact path does not exist and has no extension, `ln` tries the same
+- If the exact path does not exist and has no extension, `lnc` tries the same
   path with `.ln` appended.
 - With `-o`, the given path is written exactly; without it, the render is
   played through the default audio device.
@@ -295,7 +295,7 @@ bpm=120 step=1b
 
 Eight steps of half a second each (four seconds) at 48 kHz, 16-bit stereo,
 playing a C major scale over `C4`..`G4`. Run
-`ln examples/first.ln -o examples/first.wav` to write it out.
+`lnc examples/first.ln -o examples/first.wav` to write it out.
 
 `examples/scales.ln` demonstrates the scale-degree features: named and custom
 scales, degree sequences, a `root` change, a mode, and a fractional
