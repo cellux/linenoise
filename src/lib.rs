@@ -2,6 +2,7 @@
 //! to 16-bit PCM WAV.
 
 pub mod app;
+pub mod builtin;
 pub mod cli;
 pub mod error;
 pub mod eval;

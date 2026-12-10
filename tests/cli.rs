@@ -198,7 +198,7 @@ fn default_invocation_never_derives_a_wav() {
 #[test]
 fn invalid_source_leaves_no_output() {
     let dir = tempfile::tempdir().unwrap();
-    let source = write_score(dir.path(), "bad.ln", ": sine pitch=C4+$missing\n");
+    let source = write_score(dir.path(), "bad.ln", ": sine pitch=C4+&missing\n");
     let destination = dir.path().join("bad.wav");
 
     let output = run(&[
@@ -257,7 +257,7 @@ fn scale_degree_syntax_renders_to_wav() {
     let source = write_score(
         dir.path(),
         "scales.ln",
-        "bpm=120 step=1b sr=8000\nscale=minor root=D4 mode=1\n0: 0123456\n: sine degree=$0 amp=0.2\n",
+        "bpm=120 step=1b sr=8000\nscale=minor root=D4 mode=1\n0: 0123456\n: sine degree=&0 amp=0.2\n",
     );
     let destination = dir.path().join("scales.wav");
 
@@ -304,7 +304,7 @@ fn shorter_concurrent_command_cycles_to_fill_the_pattern() {
     let source = write_score(
         dir.path(),
         "loop.ln",
-        "bpm=120 step=1b sr=8000\n0: 450.452.451.450.\n1: 02\n: sine pitch=C4+$0 dur=1/2 amp=0.1\n: sine pitch=C3+$1 amp=0.4\n",
+        "bpm=120 step=1b sr=8000\n0: 450.452.451.450.\n1: 02\n: sine pitch=C4+&0 dur=1/2 amp=0.1\n: sine pitch=C3+&1 amp=0.4\n",
     );
     let wav = dir.path().join("loop.wav");
 
@@ -430,7 +430,7 @@ fn failed_selection_leaves_existing_output_untouched() {
     let source = write_score(
         dir.path(),
         "bad.ln",
-        "bpm=120 step=1b sr=8000\n: sine amp=0.4\n/\n: sine pitch=C4+$z\n",
+        "bpm=120 step=1b sr=8000\n: sine amp=0.4\n/\n: sine pitch=C4+&z\n",
     );
     let destination = dir.path().join("out.wav");
     std::fs::write(&destination, b"original").unwrap();
@@ -451,7 +451,7 @@ fn variable_durations_render_to_wav() {
     let source = write_score(
         dir.path(),
         "durations.ln",
-        "bpm=120 step=1b sr=8000\n0: 0470\n1: 4312\n: sine pitch=C4+$0 dur=$1/4 amp=0.2\n\n2: 0479\n3: 1234|\n: sine pitch=C4+$2 dur=$3/16 amp=0.15\n",
+        "bpm=120 step=1b sr=8000\n0: 0470\n1: 4312\n: sine pitch=C4+&0 dur=&1/4 amp=0.2\n\n2: 0479\n3: 1234|\n: sine pitch=C4+&2 dur=&3/16 amp=0.15\n",
     );
     let destination = dir.path().join("durations.wav");
     let output = run(&[
@@ -490,12 +490,12 @@ fn dur_one_matches_default_in_wav_output() {
     let plain = write_score(
         dir.path(),
         "plain.ln",
-        "bpm=120 step=1b sr=8000\n0: 0470\n: sine pitch=C4+$0 amp=0.3\n",
+        "bpm=120 step=1b sr=8000\n0: 0470\n: sine pitch=C4+&0 amp=0.3\n",
     );
     let explicit = write_score(
         dir.path(),
         "explicit.ln",
-        "bpm=120 step=1b sr=8000\n0: 0470\n: sine pitch=C4+$0 dur=1 amp=0.3\n",
+        "bpm=120 step=1b sr=8000\n0: 0470\n: sine pitch=C4+&0 dur=1 amp=0.3\n",
     );
     let plain_wav = dir.path().join("plain.wav");
     let explicit_wav = dir.path().join("explicit.wav");
@@ -551,4 +551,49 @@ fn output_path_keeps_directory() {
     ]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     assert!(Path::new(&destination).exists());
+}
+
+#[test]
+fn every_example_renders_to_wav() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut count = 0;
+    for entry in std::fs::read_dir("examples").unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("ln") {
+            continue;
+        }
+        count += 1;
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let wav = dir.path().join(format!("{name}.wav"));
+        let output = run(&[path.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+        assert!(
+            output.status.success(),
+            "example {:?} failed: {}",
+            path,
+            stderr(&output)
+        );
+        assert!(wav.exists());
+    }
+    assert!(count >= 6, "expected the example set, found {count}");
+}
+
+#[test]
+fn variables_and_command_local_overrides_render_to_wav() {
+    let dir = tempfile::tempdir().unwrap();
+    // `tempo` is an ordinary helper variable; the command overrides only its
+    // own `bpm`, so the following pattern still uses the global tempo.
+    let source = write_score(
+        dir.path(),
+        "vars.ln",
+        "bpm=120 step=1b sr=8000\ntempo=60\n0: 01\n: sine pitch=C4+&0 bpm=$tempo amp=0.4\n\n: sine pitch=C4 amp=0.4\n",
+    );
+    let wav = dir.path().join("vars.wav");
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let reader = hound::WavReader::open(&wav).unwrap();
+    assert_eq!(reader.spec().sample_rate, 8000);
+    // First pattern: two one-second steps (local bpm=60) = 16000 samples.
+    // Second pattern: one half-second step = 4000 samples, starting at 16000.
+    assert_eq!(reader.duration(), 20_000);
 }

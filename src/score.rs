@@ -11,7 +11,7 @@
 //! first end marker (`.`), so source after it is neither parsed nor validated.
 
 use crate::error::{Error, Result};
-use crate::util::is_slot_name;
+use crate::util::is_identifier;
 
 const COMMANDS: &[&str] = &["sine"];
 
@@ -95,7 +95,7 @@ pub fn parse(source: &str) -> Result<Vec<Item>> {
             let equals = trimmed.find('=');
             if equals.is_none_or(|e| colon < e) {
                 let name = &trimmed[..colon];
-                if !is_slot_name(name) {
+                if !is_identifier(name) {
                     return Err(Error::at(line, format!("invalid slot name '{}'", name)));
                 }
                 let value = trimmed[colon + 1..].trim().to_string();
@@ -120,7 +120,7 @@ fn parse_settings(text: &str, line: usize) -> Result<Statement> {
             .ok_or_else(|| Error::at(line, format!("expected NAME=VALUE, found '{}'", token)))?;
         let name = &token[..equals];
         let value = &token[equals + 1..];
-        if name.is_empty() || value.is_empty() {
+        if !is_identifier(name) || value.is_empty() {
             return Err(Error::at(line, format!("invalid assignment '{}'", token)));
         }
         assignments.push((name.to_string(), value.to_string()));
@@ -132,27 +132,33 @@ fn parse_settings(text: &str, line: usize) -> Result<Statement> {
 }
 
 fn parse_command(body: &str, line: usize) -> Result<Command> {
-    let mut parts = body.split_whitespace();
-    let first = parts
+    // An unprefixed command is written with whitespace immediately after the
+    // colon; a prefix is adjacent to the colon and separated from the command
+    // name by whitespace. Thus `: sine` has no prefix while `:A_ sine` uses
+    // `A_`.
+    let (prefix, rest) = if body.starts_with([' ', '\t']) {
+        (String::new(), body.trim_start())
+    } else {
+        let end = body
+            .find([' ', '\t'])
+            .ok_or_else(|| Error::at(line, "expected whitespace after a command prefix"))?;
+        let prefix = &body[..end];
+        if !is_identifier(prefix) {
+            return Err(Error::at(
+                line,
+                format!("invalid command prefix '{}'", prefix),
+            ));
+        }
+        (prefix.to_string(), body[end..].trim_start())
+    };
+
+    let mut parts = rest.split_whitespace();
+    let name = parts
         .next()
         .ok_or_else(|| Error::at(line, "empty command after ':'"))?;
-
-    // A command is either the first token on its own, or a separate prefix
-    // token followed by the command name.
-    let (prefix, name) = if COMMANDS.contains(&first) {
-        (String::new(), first.to_string())
-    } else {
-        if !is_prefix(first) {
-            return Err(Error::at(line, format!("unknown command '{}'", first)));
-        }
-        let name = parts.next().ok_or_else(|| {
-            Error::at(line, format!("expected a command after prefix '{}'", first))
-        })?;
-        if !COMMANDS.contains(&name) {
-            return Err(Error::at(line, format!("unknown command '{}'", name)));
-        }
-        (first.to_string(), name.to_string())
-    };
+    if !COMMANDS.contains(&name) {
+        return Err(Error::at(line, format!("unknown command '{}'", name)));
+    }
 
     let mut params = Vec::new();
     for part in parts {
@@ -161,7 +167,7 @@ fn parse_command(body: &str, line: usize) -> Result<Command> {
             .ok_or_else(|| Error::at(line, format!("expected NAME=VALUE, found '{}'", part)))?;
         let pname = &part[..equals];
         let pvalue = &part[equals + 1..];
-        if pname.is_empty() || pvalue.is_empty() {
+        if !is_identifier(pname) || pvalue.is_empty() {
             return Err(Error::at(line, format!("invalid parameter '{}'", part)));
         }
         params.push((pname.to_string(), pvalue.to_string()));
@@ -170,15 +176,9 @@ fn parse_command(body: &str, line: usize) -> Result<Command> {
     Ok(Command {
         line,
         prefix,
-        name,
+        name: name.to_string(),
         params,
     })
-}
-
-/// A command prefix is one to three base-36 characters, always separated from
-/// the command name by whitespace.
-fn is_prefix(token: &str) -> bool {
-    !token.is_empty() && token.len() <= 3 && token.chars().all(crate::util::is_base36)
 }
 
 #[cfg(test)]
@@ -340,12 +340,15 @@ mod tests {
 
     #[test]
     fn prefix_splitting() {
-        // No prefix.
-        let bare = parse_command("sine", 1).unwrap();
+        // No prefix: whitespace immediately after the colon. The body passed
+        // here is everything after the colon, so a leading space means no
+        // prefix.
+        let bare = parse_command(" sine", 1).unwrap();
         assert_eq!(bare.prefix, "");
         assert_eq!(bare.name, "sine");
 
-        // Prefix and command are whitespace-separated tokens.
+        // Prefix and command are whitespace-separated tokens; prefixes are
+        // unrestricted identifiers.
         let command = parse_command("123 sine pitch=C4", 1).unwrap();
         assert_eq!(command.prefix, "123");
         assert_eq!(command.name, "sine");
@@ -354,22 +357,64 @@ mod tests {
             vec![("pitch".to_string(), "C4".to_string())]
         );
 
-        // The prefix may not be glued to the command name.
+        let long = parse_command("A_much_longer_prefix sine", 1).unwrap();
+        assert_eq!(long.prefix, "A_much_longer_prefix");
+        assert_eq!(long.name, "sine");
+
+        // A prefix must be followed by whitespace and a known command; a
+        // colon glued to the command name is not an unprefixed command.
         assert!(parse_command("123sine", 1).is_err());
-        assert!(parse_command("1234 sine", 1).is_err());
         assert!(parse_command("123", 1).is_err());
+        assert!(parse_command("sine", 1).is_err());
         assert!(parse_command("sinex", 1).is_err());
 
-        // Uppercase is reserved.
-        assert!(parse_command("ABC sine", 1).is_err());
-        assert!(parse_command("SINE", 1).is_err());
+        // Arbitrary helper parameters are accepted; malformed ones are not.
+        let helpers = parse_command(" sine helper=1", 1).unwrap();
+        assert_eq!(
+            helpers.params,
+            vec![("helper".to_string(), "1".to_string())]
+        );
+        assert!(parse_command(" sine -bad=1", 1).is_err());
+        assert!(parse_command(" sine =1", 1).is_err());
     }
 
     #[test]
     fn rejects_bad_assignments() {
         assert!(parse("bpm = 120\n").is_err());
         assert!(parse("bpm\n").is_err());
-        assert!(parse("abcde: 1\n").is_err());
-        assert!(parse("Abc: 1\n").is_err());
+        assert!(parse("a-b: 1\n").is_err());
+        assert!(parse("$x: 1\n").is_err());
+    }
+
+    #[test]
+    fn arbitrary_identifiers_are_accepted() {
+        // Names may exceed four characters, start with a digit, and use
+        // uppercase letters and underscores. Case is significant.
+        let items = parse("Abc_9=1\nlong_slot_name: 012\n0abc: 1\nA: 2\na: 3\n").unwrap();
+        assert_eq!(items.len(), 5);
+        match &items[3] {
+            Item::Statement(Statement::Slot { name, .. }) => assert_eq!(name, "A"),
+            other => panic!("expected slot, got {other:?}"),
+        }
+        match &items[4] {
+            Item::Statement(Statement::Slot { name, .. }) => assert_eq!(name, "a"),
+            other => panic!("expected slot, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn multiple_assignments_and_whitespace_free_values() {
+        let items = parse("a=1 b=2 c=3\n").unwrap();
+        match &items[0] {
+            Item::Statement(Statement::Settings { assignments, .. }) => {
+                assert_eq!(assignments.len(), 3);
+                assert_eq!(assignments[0], ("a".to_string(), "1".to_string()));
+                assert_eq!(assignments[2], ("c".to_string(), "3".to_string()));
+            }
+            other => panic!("expected settings, got {other:?}"),
+        }
+        // Values are whitespace-free; a spaced assignment is malformed.
+        assert!(parse("a = 1\n").is_err());
+        assert!(parse("a=1 2\n").is_err());
     }
 }

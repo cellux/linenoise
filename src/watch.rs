@@ -719,7 +719,7 @@ mod tests {
             wait_until(|| player.start_count() == 1);
             let first = player.session(0);
 
-            write_score(&path, ": sine pitch=C4+$missing\n");
+            write_score(&path, ": sine pitch=C4+&missing\n");
             sender.send(WatchMessage::Change).unwrap();
             wait_until(|| !reporter.errors().is_empty());
             assert!(first.lock().unwrap().cancelled);

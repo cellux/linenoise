@@ -85,8 +85,8 @@ line that contains a marker plus other text is not a marker and is parsed
 normally.
 
 Markers do not reset the score. Declarations and slot definitions before the
-selection still establish the `bpm`, `step`, `scale`, `root`, `mode`, and slot
-values that the selected commands see, and declarations inside the selected
+selection still establish the `bpm`, `step`, `scale`, `root`, `mode`, variable,
+and slot values that the selected commands see, and declarations inside the selected
 interval apply to later selected patterns. Only the selected patterns are
 rendered, and they begin at time zero on a fresh logical timeline, so discarded
 pre-selection duration leaves no leading silence and is never synthesized. An
@@ -99,30 +99,53 @@ bpm=120 step=1b
 
 # Discarded lead-in.
 0: 0123
-: sine degree=$0 amp=0.2
+: sine degree=&0 amp=0.2
 
 /
 # Selected: auditioned from a fresh timeline.
 1: 4567
-: sine degree=$1 amp=0.2
+: sine degree=&1 amp=0.2
 
 # Everything after this point is ignored.
 .
 2: 7654
-: sine degree=$2 amp=0.2
+: sine degree=&2 amp=0.2
 ```
 
-### Global settings
+### Global settings and variables
 
-Settings and slot definitions are score-global and persist across patterns.
-They are whitespace-separated assignments on their own line:
+Settings, user variables, and slot definitions are score-global and persist
+across patterns. They are whitespace-separated `NAME=VALUE` assignments on
+their own line, and several assignments may share one line:
 
 ```text
 bpm=120 step=1b sr=48000 ch=2 bits=16
+tempo=90 root=C4
 ```
 
-Defaults: `bpm=120`, `step=1b`, `sr=48000`, `ch=2`, `bits=16`,
-`scale=major`, `root=C4`, `mode=0`.
+Assignments are processed left to right; a later binding of the same name
+replaces an earlier one. Names are non-empty, case-sensitive identifiers over
+`[A-Za-z0-9_]+`; there is no length limit. Values are whitespace-free
+expressions. `bpm`, `step`, `sr`, `ch`, `bits`, `scale`, `root`, `mode`,
+`transpose`, `amp`, and `dur` are builtin names with the defaults below. Any
+other name is a user variable that stores its unevaluated source text and is
+recalled with `$NAME` (see [Variables and scopes](#variables-and-scopes)).
+
+| Name | Type | Scope | Default |
+|---|---|---|---|
+| `bpm` | number | global or local | `120` |
+| `step` | duration (`b`/`s`) | global or local | `1b` |
+| `sr` | integer | global only | `48000` |
+| `ch` | integer | global only | `2` |
+| `bits` | integer | global only | `16` |
+| `scale` | scale | global or local | `major` |
+| `root` | pitch | global or local | `C4` |
+| `mode` | integer | global or local | `0` |
+| `pitch` | pitch | command only | unbound (`A4`) |
+| `degree` | integer | command only | unbound |
+| `transpose` | number | global or local | `0` |
+| `amp` | number | global or local | `1` |
+| `dur` | number | global or local | `1` |
 
 - `bpm` is the tempo used to interpret beat durations. It may be changed
   between patterns and affects only later patterns.
@@ -142,15 +165,19 @@ Defaults: `bpm=120`, `step=1b`, `sr=48000`, `ch=2`, `bits=16`,
 - `sr`, `ch`, and `bits` are output settings. Each may be declared at most once
   and only before the first slot definition or command. `ch` is `1` (mono) or
   `2` (stereo, the mono mix duplicated). Only `bits=16` is supported.
+- `pitch` and `degree` may be set only on a command, never globally; `sr`,
+  `ch`, and `bits` may be set only globally, never on a command.
 
-A setting or slot definition may appear before the first pattern or after a
-blank line that has committed a pattern. Encountering one inside an open
-pattern (after a command with no intervening blank line) is an error; insert a
-blank line before it. `sr`, `ch`, and `bits` additionally may not follow the
-first slot definition or command.
+A setting, variable, or slot definition may appear before the first pattern or
+after a blank line that has committed a pattern. Encountering one inside an
+open pattern (after a command with no intervening blank line) is an error;
+insert a blank line before it. `sr`, `ch`, and `bits` additionally may not
+follow the first slot definition or command.
 
-Durations and numeric values accept decimal integers, decimal floats, and
-rationals such as `1/4`, with parentheses, unary signs, and `+ - * /`.
+Values are interpreted when they are needed, not when they are assigned, so a
+variable may refer to a name that is defined later. Values accept decimal
+integers, decimal floats, and rationals such as `1/4`, with parentheses,
+unary signs, and `+ - * /`.
 
 ### Scales and modes
 
@@ -190,52 +217,103 @@ scale is unaffected by its mode. To change the tonic, change `root`.
 
 ### Slots
 
-A slot definition is one to four base-36 characters (`0-9`, `a-z`) followed by
-a colon:
+A slot definition is an identifier over `[A-Za-z0-9_]+` followed by a colon:
 
 ```text
 0: 01234567
 123c: abc
+melody: 0123|
 ```
 
-Slot values are strings and are score-global; a definition may be redefined
-between patterns and later definitions affect only later patterns. A slot is
-referenced with `$N`; on a command line the
-effective name is the command prefix followed by the reference, so `$c` on a
-command prefixed `123` reads slot `123c`.
+Slot definitions are global only. A definition may be redefined between
+patterns and later definitions affect only later patterns. Slot values remain
+sequences of lowercase base-36 characters (`0-9`, `a-z`) plus `.` and a
+trailing `|`, exactly as before: a value is consumed one character per step, it
+cycles by default, and a trailing `|` means "stop here", after which the final
+value is held. The `|` marker is not itself a value. A `.` is a rest for
+`pitch`, `degree`, and `transpose`, a zero amplitude for `amp`, and an error for
+`dur`.
 
-A slot value is a sequence consumed one character per step. It cycles by
-default; a trailing `|` means "stop here", after which the final value is held.
-The `|` marker is not itself a value. A `.` is a rest for `pitch` and a zero
-amplitude for `amp`.
+A slot is recalled with `&NAME`:
 
-Uppercase letters are reserved for future features: slot names, slot values,
-command prefixes, and slot references may only use `0-9` and `a-z` for now.
-Note names in `pitch` are the exception (`C4`, `A4`, and so on).
+```text
+: sine pitch=C4+&0
+:123 sine pitch=C4+&c
+```
+
+On a command line the effective name is the command prefix followed by the
+reference, so `&c` on a command prefixed `123` reads slot `123c`. A prefixed
+reference uses only the concatenated name; it never falls back to the
+unprefixed one, and an undefined exact name is an error.
+
+Variables and slots are separate namespaces: a variable `x` and a slot `x` may
+coexist, `$x` refers to the variable and `&x` to the slot. Slot references may
+appear in ordinary expressions and arithmetic, so `amp=&levels/2`,
+`degree=&melody+$offset`, and `dur=&durations/16` are all valid. Arithmetic on
+sequences is element-wise using the usual cycling and holding rules, scalars
+broadcast across sequence elements, and a rest propagates through arithmetic.
+
+### Variables and scopes
+
+A `$NAME` reference expands the stored source text of the variable `NAME`
+through the current scope chain, recursively and without adding parentheses, so
+operator precedence follows the expanded text. Expansion happens only when the
+value is needed, so `x=$missing` is harmless until `$x` is consumed. Names are
+case-sensitive identifiers with no length limit.
+
+Every command invocation gets a fresh local scope chained to the current global
+scope. All `NAME=VALUE` bindings on a command are installed left to right as
+local variables, including helpers the generator does not read directly, and
+they disappear after the command. Each binding captures the scope visible
+immediately before it is installed, so a local override sees the value it
+shadows rather than itself, while later bindings can refer to earlier helpers:
+
+```text
+amp=0.8
+: sine amp=$amp/2 base=C4 offset=7 pitch=$base+$offset
+```
+
+Duplicate names in one command, unresolved references, and circular references
+are errors. They are reported when the containing value is consumed, with an
+evaluation backtrace naming the traversed assignment and reference lines.
+
+A local binding may override a global value for that command only, including
+`bpm`, `step`, `scale`, `root`, `mode`, `transpose`, `amp`, and `dur`. Builtin
+values are type-checked where they are used; meaningful conversions such as an
+integer to a number, an exact number to an integer, and string parsing into the
+expected type are allowed. Unknown variables are string-valued until consumed.
 
 ### Commands
 
-Commands have the form `:[PREFIX] COMMAND [PARAM=VALUE ...]`. A command is
-either written on its own, or preceded by a prefix token separated by at least
-one space:
+Commands have the form `:[PREFIX] COMMAND [NAME=VALUE ...]`. A command without a
+prefix is written with whitespace immediately after the colon; a prefix is
+adjacent to the colon and separated from the command name by whitespace:
 
 ```text
-:sine pitch=C4+$0
-:123 sine pitch=C4+$c
+: sine pitch=C4+&0
+:123 sine pitch=C4+&c
+:A_ sine pitch=&melody
 ```
 
-The prefix is one to three base-36 characters (`0-9`, `a-z`); it may not be
-glued to the command name, so `:123 sine` is valid but `:123sine` is not. The
-initial version provides one command:
+The prefix is an arbitrary identifier over `[A-Za-z0-9_]+`. It may not be glued
+to the command name, so `:A_ sine` is valid but `:A_sine` is not, and `:sine`
+is no longer an unprefixed command (write `: sine`). The prefix affects slot
+lookup only; `$NAME` variables are never prefixed. The initial version provides
+one command:
 
 ```text
-:sine pitch=C4+$0 amp=1
+: sine pitch=C4+&0 amp=1
 ```
+
+Every `NAME=VALUE` token on a command is a local binding. The generator reads
+the builtin parameters it supports and leaves any other helper bindings
+available through the command scope, so `bogus=1` is accepted as an unused
+helper while a duplicate name is an error.
 
 - `pitch` (optional, default `A4`) is a note name (`C4`, `C#4`, `Db3`, or the
   alias `C-4`), a MIDI note number, or a base plus a per-step semitone offset
-  expression such as `C4+$0`. A `.` is a rest. `pitch` and `degree` are
-  mutually exclusive; supplying both is an error.
+  expression such as `C4+&0` or `C4+$offset`. A `.` is a rest. `pitch` and
+  `degree` are mutually exclusive; setting both on one command is an error.
 - `degree` (optional, alternative to `pitch`) selects a scale degree. It is a
   numeric expression or a base-36 sequence evaluated per step, and must produce
   a finite integer within `[-(2^53-1), 2^53-1]`; fractional results are errors.
@@ -251,13 +329,13 @@ initial version provides one command:
   like any other sequence.
 - `amp` (optional, default `1.0`) is a numeric expression or a base-36 sequence
   where `0` is `0.0` and `z` is `1.0`. Expressions with slot references are
-  evaluated per step, so `amp=$0/2` halves each step's value.
+  evaluated per step, so `amp=&0/2` halves each step's value.
 - `dur` (optional, default `1`) is the duration of each note as a numeric
   expression or a base-36 sequence, expressed in multiples of the current
   `step`. Unlike `pitch`, `degree`, and `transpose`, a duration sequence maps
   each base-36 digit to its numeric value (`0` through `z` map to `0` through
   `35`) and `.` is not a valid value; a duration sequence may still end in `|`
-  to hold its final value. `dur=$d/16` divides every resolved value by `16`.
+  to hold its final value. `dur=&d/16` divides every resolved value by `16`.
   Every resolved duration must be finite and strictly greater than zero; zero,
   negative, rest, and non-finite results are errors, and durations are never
   clipped or normalized. `dur` is currently accepted only by `sine`.
@@ -352,8 +430,8 @@ bpm=120 step=1b
 
 0: 450.452.451.450.
 1: 02
-: sine pitch=C4+$0 dur=1/2 amp=0.1
-: sine pitch=C3+$1 amp=0.4
+: sine pitch=C4+&0 dur=1/2 amp=0.1
+: sine pitch=C3+&1 amp=0.4
 ```
 
 Two concurrent lines over eight half-second steps (four seconds) at 48 kHz,
@@ -379,3 +457,6 @@ file to hold unrelated material.
 `examples/durations.ln` demonstrates variable note durations: a duration
 sequence that shapes the length of each note, a fast arpeggio shorter than a
 step, and a trailing `|` that holds the final duration.
+
+`examples/variables.ln` demonstrates user variables, dynamic global lookup,
+command-local helper bindings, and element-wise sequence arithmetic.

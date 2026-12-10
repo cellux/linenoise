@@ -12,10 +12,10 @@ bpm=120 step=1b
 # underneath.
 0: 0470
 1: 4312
-: sine pitch=C4+$0 dur=$1/4 amp=0.2
+: sine pitch=C4+&0 dur=&1/4 amp=0.2
 
 # A fast arpeggio shorter than a step. The trailing `|` holds the duration
 # sequence's final value once it is exhausted.
 2: 0479
 3: 1234|
-: sine pitch=C4+$2 dur=$3/16 amp=0.15
+: sine pitch=C4+&2 dur=&3/16 amp=0.15

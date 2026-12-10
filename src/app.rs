@@ -142,7 +142,7 @@ mod tests {
     #[test]
     fn failed_render_reaches_neither_output() {
         let dir = tempfile::tempdir().unwrap();
-        let source = write_score(dir.path(), "bad.ln", ": sine pitch=C4+$missing\n");
+        let source = write_score(dir.path(), "bad.ln", ": sine pitch=C4+&missing\n");
         let output = dir.path().join("out.wav");
         let player = FakePlayer::default();
 

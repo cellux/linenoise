@@ -1,0 +1,26 @@
+# Variables, scopes, and sequence arithmetic.
+#
+# Settings and user variables share the NAME=VALUE syntax. Variable names are
+# case-sensitive identifiers over `[A-Za-z0-9_]+` and are recalled with `$`,
+# while slot sequences are recalled with `&`. A command's local bindings
+# disappear after it and may override a global for that command only.
+
+bpm=120 step=1b
+
+# Global helpers. `y` stores `$x` and re-reads the current `x` when used, so it
+# sees the value at the point of use rather than at assignment.
+x=1
+y=$x
+x=2
+
+# A slot is a sequence; `&levels` is halved element-wise by the amp expression.
+levels: z00z
+
+0: 0123456789ab
+: sine pitch=C4+&0 amp=&levels/2
+
+# Command-local bindings: `base` and `offset` are helpers read by `pitch`, and
+# the local `amp` captures the global `amp` it shadows. None of these leak into
+# the next command.
+amp=0.4
+: sine base=C4 offset=7 pitch=$base+$offset amp=$amp/2 transpose=$y

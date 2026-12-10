@@ -386,7 +386,7 @@ mod tests {
         let spec = parse_duration_spec("1/16", 1).unwrap();
         assert_eq!(spec.eval(1, &|_| None).unwrap(), 0.0625);
 
-        let spec = parse_duration_spec("$d/16", 1).unwrap();
+        let spec = parse_duration_spec("&d/16", 1).unwrap();
         assert_eq!(spec.slots(), vec!["d"]);
         assert_eq!(spec.eval(1, &|_| Some(32.0)).unwrap(), 2.0);
 
@@ -425,7 +425,7 @@ mod tests {
     #[test]
     fn midi_bases_and_default() {
         assert_eq!(parse_pitch("69", 1).unwrap(), parse_pitch("A4", 1).unwrap());
-        match parse_pitch("$0", 1).unwrap() {
+        match parse_pitch("&0", 1).unwrap() {
             PitchSpec::Expr { base, .. } => assert_eq!(base, 69.0),
             _ => panic!(),
         }
@@ -459,7 +459,7 @@ mod tests {
                 Box::new(Expr::Num(1.0))
             ))
         );
-        assert_eq!(parse_step_expr("$0", 1).unwrap().slots(), vec!["0"]);
+        assert_eq!(parse_step_expr("&0", 1).unwrap().slots(), vec!["0"]);
         assert_eq!(StepExpr::Rest.slots(), Vec::<String>::new());
         assert!(parse_step_expr("", 1).is_err());
     }

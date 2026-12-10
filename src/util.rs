@@ -1,10 +1,11 @@
 //! Small shared helpers for the linenoise grammar.
 //!
-//! Slot names, sequence characters and command prefixes use the base-36
-//! alphabet `0-9` followed by `a-z`. Uppercase letters are reserved for future
-//! features and are rejected for now.
+//! Variable and slot names are case-sensitive identifiers over
+//! `[A-Za-z0-9_]+`. Sequence characters and slot values use the base-36
+//! alphabet `0-9` followed by `a-z`; uppercase letters remain reserved for slot
+//! values but are allowed in names.
 
-/// True for characters allowed in a base-36 name or sequence value.
+/// True for characters allowed in a base-36 sequence value.
 pub fn is_base36(c: char) -> bool {
     c.is_ascii_digit() || c.is_ascii_lowercase()
 }
@@ -33,19 +34,15 @@ pub fn exact_int(value: f64) -> Option<i64> {
     }
 }
 
-/// A slot name is one to four base-36 characters.
-pub fn is_slot_name(s: &str) -> bool {
-    let mut len = 0;
-    for c in s.chars() {
-        if !is_base36(c) {
-            return false;
-        }
-        len += 1;
-        if len > 4 {
-            return false;
-        }
-    }
-    len >= 1
+/// A variable or slot name: a non-empty, case-sensitive identifier over
+/// `[A-Za-z0-9_]+`. There is no length limit.
+pub fn is_identifier(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// True for one byte of an identifier. Used by the incremental lexers.
+pub fn is_identifier_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
 }
 
 #[cfg(test)]
@@ -53,16 +50,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slot_names() {
-        assert!(is_slot_name("0"));
-        assert!(is_slot_name("abc"));
-        assert!(is_slot_name("abc9"));
-        assert!(!is_slot_name(""));
-        assert!(!is_slot_name("abcde"));
-        assert!(!is_slot_name("a-b"));
-        assert!(!is_slot_name("a b"));
-        // Uppercase is reserved and rejected.
-        assert!(!is_slot_name("AbC9"));
+    fn identifiers_are_unrestricted_and_case_sensitive() {
+        assert!(is_identifier("0"));
+        assert!(is_identifier("abc"));
+        assert!(is_identifier("AbC_9"));
+        assert!(is_identifier("a_much_longer_name_than_four"));
+        assert!(is_identifier("_"));
+        assert!(!is_identifier(""));
+        assert!(!is_identifier("a-b"));
+        assert!(!is_identifier("a b"));
+        assert!(!is_identifier("a.b"));
+        assert!(!is_identifier("$a"));
+        assert!(!is_identifier("&a"));
     }
 
     #[test]

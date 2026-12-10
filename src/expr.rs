@@ -1,14 +1,20 @@
 //! Numeric expression parsing and evaluation.
 //!
-//! The grammar supports decimal integers and floats, slot references
-//! (`$name`), unary `+`/`-`, binary `+ - * /`, and parentheses. Rationals
-//! such as `1/4` fall out of ordinary division. Evaluation is per step: a
-//! slot reference resolves to the value that slot holds for the step being
-//! rendered, and a reference that resolves to a rest (`.`) makes the whole
-//! expression a rest.
+//! The grammar supports decimal integers and floats, sequence (slot)
+//! references (`&name`), unary `+`/`-`, binary `+ - * /`, and parentheses.
+//! Rationals such as `1/4` fall out of ordinary division. Evaluation is per
+//! step: a sequence reference resolves to the value that slot holds for the
+//! step being rendered, and a reference that resolves to a rest (`.`) makes the
+//! whole expression a rest.
+//!
+//! Variable references (`$name`) are expanded textually *before* an expression
+//! is parsed, so the parser never sees a `$`; a stray `$` is reported as an
+//! error. Sequence references remain operands in the parsed expression so that
+//! they keep their parameter-specific meaning and participate in sequence
+//! arithmetic and command-length discovery.
 
 use crate::error::{Error, Result};
-use crate::util::is_base36;
+use crate::util::is_identifier_byte;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
@@ -155,21 +161,22 @@ impl Parser<'_> {
                 self.pos += 1;
                 Ok(inner)
             }
-            Some(b'$') => {
+            Some(b'&') => {
                 self.pos += 1;
                 let start = self.pos;
-                while self.pos < self.bytes.len()
-                    && is_base36(self.bytes[self.pos] as char)
-                    && self.pos - start < 4
-                {
+                while self.peek().is_some_and(is_identifier_byte) {
                     self.pos += 1;
                 }
                 if self.pos == start {
-                    return Err(Error::at(self.line, "expected a slot name after '$'"));
+                    return Err(Error::at(self.line, "expected a slot name after '&'"));
                 }
                 let name = String::from_utf8_lossy(&self.bytes[start..self.pos]).into_owned();
                 Ok(Expr::Slot(name))
             }
+            Some(b'$') => Err(Error::at(
+                self.line,
+                "'$' introduces a variable that must be expanded before expression parsing",
+            )),
             Some(c) if c.is_ascii_digit() || c == b'.' => self.parse_number(),
             Some(c) => Err(Error::at(
                 self.line,
@@ -265,7 +272,7 @@ mod tests {
 
     #[test]
     fn slot_values_resolve() {
-        let e = parse_expr("$a+$b", 1).unwrap();
+        let e = parse_expr("&a+&b", 1).unwrap();
         let v = eval(&e, 1, &|name| match name {
             "a" => Some(2.0),
             "b" => Some(3.0),
@@ -277,16 +284,34 @@ mod tests {
 
     #[test]
     fn rest_propagates() {
-        let e = parse_expr("$a+1", 1).unwrap();
+        let e = parse_expr("&a+1", 1).unwrap();
         let v = eval(&e, 1, &|_| None).unwrap();
         assert_eq!(v, None);
     }
 
     #[test]
-    fn slot_names_are_capped() {
-        let e = parse_expr("$abcd", 1).unwrap();
-        assert_eq!(e, Expr::Slot("abcd".to_string()));
-        assert!(parse_expr("$abcde", 1).is_err());
+    fn slot_names_are_unrestricted() {
+        assert_eq!(
+            parse_expr("&abcd", 1).unwrap(),
+            Expr::Slot("abcd".to_string())
+        );
+        assert_eq!(
+            parse_expr("&A_much_longer_name9", 1).unwrap(),
+            Expr::Slot("A_much_longer_name9".to_string())
+        );
+        let e = parse_expr("&a+&b", 1).unwrap();
+        assert_eq!(e.slots(), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn missing_slot_name_is_rejected() {
+        assert!(parse_expr("&", 1).is_err());
+        assert!(parse_expr("&+1", 1).is_err());
+    }
+
+    #[test]
+    fn variables_are_not_parsed_here() {
+        assert!(parse_expr("$a", 1).is_err());
     }
 
     #[test]

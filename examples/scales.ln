@@ -9,17 +9,17 @@ bpm=150 step=0.25b
 
 # The default major scale by degree, up an octave and back down.
 0: 0123456776543210
-: sine degree=$0 amp=0.2
+: sine degree=&0 amp=0.2
 
 # Natural minor by name.
 scale=minor
 1: 0123456
-: sine degree=$1 amp=0.2
+: sine degree=&1 amp=0.2
 
 # A custom pentatonic scale in Dorian mode, rooted at G3.
 scale=02479 root=G3 mode=1
 2: 0123456
-: sine degree=$2 amp=0.2
+: sine degree=&2 amp=0.2
 
 # Explicit pitch with a fractional semitone transpose.
 : sine pitch=C4 transpose=0.5 amp=0.1
