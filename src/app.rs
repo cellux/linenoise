@@ -27,8 +27,8 @@ pub fn compile(input: &Path) -> Result<Render> {
 /// playback, or watch mode.
 ///
 /// `-o OUTPUTFILE` writes the exact path and never plays; omitting it plays the
-/// render once through `player`; `-w`/`--watch` compiles and plays immediately
-/// and then recompiles and replays as the resolved file changes.
+/// render once through `player`; `-w`/`--watch` waits for a change before
+/// compiling and playing, then recompiles and replays after later changes.
 pub fn run(arguments: &[String], player: &dyn Player) -> Result<()> {
     let invocation = cli::parse(arguments)?;
     let input = cli::resolve_input(&invocation.input)?;

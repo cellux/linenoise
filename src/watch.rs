@@ -1,5 +1,5 @@
-//! Watch mode: compile and play a score immediately, then recompile and replay
-//! the resolved file whenever it changes.
+//! Watch mode: wait for a score change, then compile and play it, recompiling
+//! and replaying the resolved file whenever it changes.
 //!
 //! The control loop is deliberately split from the filesystem backend and the
 //! playback backend so the whole orchestration can be exercised without audio
@@ -131,12 +131,12 @@ impl Debounce {
     }
 }
 
-/// Compile and play the file immediately, then watch it for changes.
+/// Watch the file and compile and play it after each change.
 ///
-/// The initial compile is attempted exactly once; later failures are reported
-/// but non-fatal. The first relevant change stops playback immediately, before
-/// the debounce; playable replacement renders are started after the quiet
-/// period, while invalid or unstartable replacements leave playback stopped.
+/// No playback is attempted at startup. The first relevant change stops any
+/// current playback immediately, before the debounce; playable renders are
+/// started after the quiet period, while invalid or unstartable renders leave
+/// playback stopped. Later failures are reported but non-fatal.
 pub fn run(
     input: &Path,
     player: &dyn Player,
@@ -147,8 +147,6 @@ pub fn run(
 ) -> Result<()> {
     let mut debounce = Debounce::new(options.debounce);
     let mut session: Option<Box<dyn PlaybackSession>> = None;
-
-    attempt(input, player, reporter, &mut session);
 
     loop {
         if shutdown.is_shutdown() {
@@ -622,13 +620,18 @@ mod tests {
         }
     }
 
+    fn trigger_change(sender: &mpsc::Sender<WatchMessage>, player: &FakePlayer) {
+        sender.send(WatchMessage::Change).unwrap();
+        wait_until(|| player.start_count() == 1);
+    }
+
     #[test]
-    fn initial_render_plays_immediately() {
+    fn initial_render_waits_for_first_change() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("song.ln");
         write_score(&path, valid_score());
         let player = FakePlayer::new();
-        let (events, _sender) = FakeEvents::new();
+        let (events, sender) = FakeEvents::new();
         let shutdown = ManualShutdown::default();
         let reporter = CollectReporter::default();
         let options = options(20);
@@ -636,7 +639,9 @@ mod tests {
         std::thread::scope(|scope| {
             let handle =
                 scope.spawn(|| run(&path, &player, &events, &shutdown, &reporter, &options));
-            wait_until(|| player.start_count() == 1);
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(player.start_count(), 0);
+            trigger_change(&sender, &player);
             shutdown.trigger();
             let result = handle.join().unwrap();
             assert!(result.is_ok());
@@ -658,7 +663,7 @@ mod tests {
         std::thread::scope(|scope| {
             let handle =
                 scope.spawn(|| run(&path, &player, &events, &shutdown, &reporter, &options));
-            wait_until(|| player.start_count() == 1);
+            trigger_change(&sender, &player);
             let first = player.session(0);
 
             sender.send(WatchMessage::Change).unwrap();
@@ -686,7 +691,7 @@ mod tests {
         std::thread::scope(|scope| {
             let handle =
                 scope.spawn(|| run(&path, &player, &events, &shutdown, &reporter, &options));
-            wait_until(|| player.start_count() == 1);
+            trigger_change(&sender, &player);
 
             for _ in 0..5 {
                 sender.send(WatchMessage::Change).unwrap();
@@ -716,7 +721,7 @@ mod tests {
         std::thread::scope(|scope| {
             let handle =
                 scope.spawn(|| run(&path, &player, &events, &shutdown, &reporter, &options));
-            wait_until(|| player.start_count() == 1);
+            trigger_change(&sender, &player);
             let first = player.session(0);
 
             write_score(&path, ": sine pitch=C4+&missing\n");
@@ -748,7 +753,7 @@ mod tests {
         std::thread::scope(|scope| {
             let handle =
                 scope.spawn(|| run(&path, &player, &events, &shutdown, &reporter, &options));
-            wait_until(|| player.start_count() == 1);
+            trigger_change(&sender, &player);
 
             std::fs::remove_file(&path).unwrap();
             sender.send(WatchMessage::Change).unwrap();
@@ -778,7 +783,7 @@ mod tests {
         std::thread::scope(|scope| {
             let handle =
                 scope.spawn(|| run(&path, &player, &events, &shutdown, &reporter, &options));
-            wait_until(|| player.start_count() == 1);
+            trigger_change(&sender, &player);
             let first = player.session(0);
 
             player.fail_start(true);
@@ -811,7 +816,7 @@ mod tests {
         std::thread::scope(|scope| {
             let handle =
                 scope.spawn(|| run(&path, &player, &events, &shutdown, &reporter, &options));
-            wait_until(|| player.start_count() == 1);
+            trigger_change(&sender, &player);
             player.last_session().lock().unwrap().error = Some("boom".to_string());
 
             wait_until(|| !reporter.errors().is_empty());
@@ -832,7 +837,7 @@ mod tests {
         let path = dir.path().join("song.ln");
         write_score(&path, valid_score());
         let player = FakePlayer::new();
-        let (events, _sender) = FakeEvents::new();
+        let (events, sender) = FakeEvents::new();
         let shutdown = ManualShutdown::default();
         let reporter = CollectReporter::default();
         let options = options(20);
@@ -840,7 +845,7 @@ mod tests {
         std::thread::scope(|scope| {
             let handle =
                 scope.spawn(|| run(&path, &player, &events, &shutdown, &reporter, &options));
-            wait_until(|| player.start_count() == 1);
+            trigger_change(&sender, &player);
             let first = player.session(0);
 
             shutdown.trigger();
@@ -863,7 +868,7 @@ mod tests {
         std::thread::scope(|scope| {
             let handle =
                 scope.spawn(|| run(&path, &player, &events, &shutdown, &reporter, &options));
-            wait_until(|| player.start_count() == 1);
+            trigger_change(&sender, &player);
 
             sender
                 .send(WatchMessage::Error("inotify hiccup".to_string()))
@@ -893,7 +898,7 @@ mod tests {
         let result = std::thread::scope(|scope| {
             let handle =
                 scope.spawn(|| run(&path, &player, &events, &shutdown, &reporter, &options));
-            wait_until(|| player.start_count() == 1);
+            trigger_change(&sender, &player);
             sender.send(WatchMessage::Closed).unwrap();
             handle.join().unwrap()
         });

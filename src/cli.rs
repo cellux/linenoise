@@ -14,8 +14,8 @@ const WATCH_OUTPUT_CONFLICT: &str = "option '-o' cannot be combined with -w/--wa
 ///
 /// When `output` is `None` the rendered score is played through the default
 /// audio device; when it is `Some` the score is written to that exact path.
-/// When `watch` is `true` the score is compiled and played immediately and then
-/// recompiled and replayed as the file changes; `watch` and `output` are
+/// When `watch` is `true` the score is compiled and played after a file change,
+/// then recompiled and replayed after later changes; `watch` and `output` are
 /// mutually exclusive.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Invocation {

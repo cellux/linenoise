@@ -6,7 +6,7 @@ writes it to a WAV file:
 
 ```sh
 lnc input.ln                     # play through the default output device
-lnc input.ln -w                  # play, then replay as the file changes
+lnc input.ln -w                  # play after every change to the file
 lnc input.ln -o output.wav       # write a WAV file
 lnc -o output.wav input.ln       # the option may come first
 ```
@@ -18,8 +18,7 @@ validated before the destination is touched, so a failed compile never leaves a
 partial or replaced WAV.
 
 Watch mode is playback-only and mutually exclusive with `-o`. It compiles and
-plays the score immediately, then recompiles and replays it after the file
-changes; see [Watch mode](#watch-mode).
+plays the score after every file change. See [Watch mode](#watch-mode).
 
 ## Building
 
@@ -473,12 +472,12 @@ submitted and one further silent buffer has been produced, then exits.
 
 ## Watch mode
 
-`lnc input.ln -w` (equivalently `--watch`, before or after the input) compiles
-and plays the resolved score immediately, then keeps watching that file. Watch
-mode is playback-only and cannot be combined with `-o`; the input must exist at
-startup, but it may be removed and recreated later.
+`lnc input.ln -w` (equivalently `--watch`, before or after the input) waits for
+a change before compiling and playing the resolved score, then keeps watching
+that file. Watch mode is playback-only and cannot be combined with `-o`; the
+input must exist at startup, but it may be removed and recreated later.
 
-- **Immediate stop.** The first relevant file change stops the current playback
+- **Immediate stop.** When playback is active, a relevant file change stops it
   at once, before any recompilation. That silence is the auditory cue that the
   change was seen.
 - **250 ms debounce.** Recompilation waits until the file has been quiet for a
