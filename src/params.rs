@@ -123,9 +123,9 @@ impl PitchSpec {
 
 /// Parse a `pitch` value into a base note plus offset expression.
 ///
-/// A leading note name (`C4`, `C#4`, `Db3`, `C-4`) or an unsigned integer
-/// (a MIDI note number) forms the base. Anything else is treated as an
-/// offset expression from the default concert pitch `A4`.
+/// A leading case-insensitive note name (`C4`, `C#4`, `Db3`, `C-4`) or an
+/// unsigned integer (a MIDI note number) forms the base. Anything else is
+/// treated as an offset expression from the default concert pitch `A4`.
 pub fn parse_pitch(value: &str, line: usize) -> Result<PitchSpec> {
     if value == "." {
         return Ok(PitchSpec::Rest);
@@ -163,6 +163,7 @@ pub fn parse_pitch(value: &str, line: usize) -> Result<PitchSpec> {
 ///
 /// Returns the absolute MIDI value and the number of bytes consumed, or `None`
 /// when the value does not begin with a note name or unsigned MIDI number.
+/// Note-name letters and flat accidentals are case-insensitive.
 fn parse_base(value: &str, line: usize) -> Result<Option<(f64, usize)>> {
     let bytes = value.as_bytes();
     let mut pos = 0usize;
@@ -171,6 +172,7 @@ fn parse_base(value: &str, line: usize) -> Result<Option<(f64, usize)>> {
         return Ok(None);
     };
 
+    let first = first.to_ascii_uppercase();
     if (b'A'..=b'G').contains(&first) {
         let mut pitch_class = match first {
             b'C' => 0,
@@ -184,7 +186,7 @@ fn parse_base(value: &str, line: usize) -> Result<Option<(f64, usize)>> {
         };
         pos += 1;
         if let Some(&accidental) = bytes.get(pos) {
-            if accidental == b'#' || accidental == b'b' {
+            if accidental == b'#' || accidental == b'b' || accidental == b'B' {
                 pitch_class += if accidental == b'#' { 1 } else { -1 };
                 pos += 1;
             }
@@ -814,6 +816,19 @@ mod tests {
             parse_pitch("C#4", 1).unwrap(),
             parse_pitch("Db4", 1).unwrap()
         );
+        assert_eq!(parse_pitch("c3", 1).unwrap(), parse_pitch("C3", 1).unwrap());
+        assert_eq!(
+            parse_pitch("c-3", 1).unwrap(),
+            parse_pitch("C-3", 1).unwrap()
+        );
+        assert_eq!(
+            parse_pitch("g#5", 1).unwrap(),
+            parse_pitch("G#5", 1).unwrap()
+        );
+        assert_eq!(
+            parse_pitch("dB3", 1).unwrap(),
+            parse_pitch("Db3", 1).unwrap()
+        );
         match parse_pitch("C4+12", 1).unwrap() {
             PitchSpec::Expr { base, .. } => assert_eq!(base, 60.0),
             _ => panic!(),
@@ -836,6 +851,8 @@ mod tests {
         assert_eq!(parse_root("C-4", 1).unwrap(), 60.0);
         assert_eq!(parse_root("C#4", 1).unwrap(), 61.0);
         assert_eq!(parse_root("Db3", 1).unwrap(), 49.0);
+        assert_eq!(parse_root("g#5", 1).unwrap(), parse_root("G#5", 1).unwrap());
+        assert_eq!(parse_root("dB3", 1).unwrap(), parse_root("Db3", 1).unwrap());
         assert_eq!(parse_root("60", 1).unwrap(), 60.0);
         assert!(parse_root("C", 1).is_err());
         assert!(parse_root("60+1", 1).is_err());

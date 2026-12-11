@@ -158,8 +158,9 @@ unevaluated source text and is recalled with `$NAME` (see
 - `scale` selects the scale used by `degree` pitches (see below). It may be
   changed between patterns and affects only later patterns.
 - `root` is the absolute MIDI pitch of scale degree `0`. It accepts the same
-  complete note-base spelling as a pitch base (`C4`, `C#4`, `Db3`, `C-4`, or an
-  unsigned MIDI number such as `60`) and may be changed between patterns. It is
+  case-insensitive note-base spelling as a pitch base (`C4`, `C#4`, `Db3`,
+  `C-4`, or an unsigned MIDI number such as `60`) and may be changed between
+  patterns. It is
   not range-clamped; only the final computed pitch is.
 - `mode` is a finite integer that rotates the scale's step pattern (see
   below). Expressions such as `mode=1+1` are accepted; fractional, non-finite,
@@ -326,9 +327,10 @@ the builtin parameters it supports and leaves any other helper bindings
 available through the command scope, so `bogus=1` is accepted as an unused
 helper while a duplicate name is an error.
 
-- `pitch` (optional, default `A4`) is a note name (`C4`, `C#4`, `Db3`, or the
-  alias `C-4`), a MIDI note number, or a base plus a per-step semitone offset
-  expression such as `C4+&0` or `C4+$offset`. A `.` is a rest. It may also be a
+- `pitch` (optional, default `A4`) is a case-insensitive note name (`C4`, `C#4`,
+  `Db3`, or the alias `C-4`), a MIDI note number, or a base plus a per-step
+  semitone offset expression such as `C4+&0` or `C4+$offset`. A `.` is a rest.
+  It may also be a
   time-varying source (see below). `pitch` and `degree` are mutually exclusive;
   setting both on one command is an error.
 - `degree` (optional, alternative to `pitch`) selects a scale degree. It is a
