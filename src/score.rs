@@ -9,11 +9,17 @@
 //! markers commit the open pattern like a blank line but are structural: they
 //! are never parsed as commands, settings, or comments. The parser stops at the
 //! first end marker (`.`), so source after it is neither parsed nor validated.
+//!
+//! A physical line ending in an unescaped backslash continues onto the next
+//! physical line. Continuation is folded before statement parsing, so a long
+//! command or assignment may span several lines; diagnostics use the first
+//! physical line of the logical line.
 
 use crate::error::{Error, Result};
 use crate::util::is_identifier;
 
 const COMMANDS: &[&str] = &["sine"];
+const SOURCE_CONSTRUCTORS: &[&str] = &["adsr", "slide"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Command {
@@ -30,8 +36,14 @@ pub enum Statement {
         line: usize,
         assignments: Vec<(String, String)>,
     },
-    /// `NAME: VALUE` slot definition.
+    /// `NAME: VALUE` ordinary sequence slot definition.
     Slot {
+        line: usize,
+        name: String,
+        value: String,
+    },
+    /// `NAME: CONSTRUCTOR ...` time-varying source declaration.
+    Source {
         line: usize,
         name: String,
         value: String,
@@ -56,6 +68,51 @@ pub enum Item {
     Statement(Statement),
 }
 
+/// Fold physical lines into logical lines, joining trailing-backslash
+/// continuations with one space and preserving the first physical line number.
+///
+/// A comment-only physical line never continues, so it cannot swallow the line
+/// after it. A trailing backslash at end-of-file is an error.
+fn fold_lines(source: &str) -> Result<Vec<(String, usize)>> {
+    let mut out = Vec::new();
+    let mut lines = source.lines().enumerate();
+    while let Some((index, raw)) = lines.next() {
+        let line = index + 1;
+        let mut text = raw.to_string();
+        let comment = raw.trim_start().starts_with('#');
+        if !comment {
+            while let Some(stripped) = strip_continuation(&text) {
+                text = stripped.to_string();
+                match lines.next() {
+                    Some((_, next)) => {
+                        text.push(' ');
+                        text.push_str(next);
+                    }
+                    None => {
+                        return Err(Error::at(line, "line continuation at end of file"));
+                    }
+                }
+            }
+        }
+        out.push((text, line));
+    }
+    Ok(out)
+}
+
+/// Remove a trailing continuation backslash, respecting escaped pairs.
+///
+/// Returns the line without the final backslash when an odd number of trailing
+/// backslashes makes the last one an unescaped continuation marker.
+fn strip_continuation(line: &str) -> Option<&str> {
+    let trimmed = line.trim_end_matches([' ', '\t']);
+    let backslashes = trimmed.len() - trimmed.trim_end_matches('\\').len();
+    if backslashes % 2 == 1 {
+        Some(&trimmed[..trimmed.len() - 1])
+    } else {
+        None
+    }
+}
+
 /// Parse a source file up to and including the first end marker.
 ///
 /// Comment-only lines are ignored. A blank or whitespace-only line becomes a
@@ -64,9 +121,10 @@ pub enum Item {
 /// trims to exactly `/` or `.` becomes a selection marker; parsing stops at the
 /// first end marker, so trailing source is never validated.
 pub fn parse(source: &str) -> Result<Vec<Item>> {
+    let lines = fold_lines(source)?;
     let mut items = Vec::new();
-    for (index, raw) in source.lines().enumerate() {
-        let line = index + 1;
+    for (raw, line) in &lines {
+        let line = *line;
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             if !matches!(items.last(), Some(Item::Separator)) {
@@ -99,17 +157,38 @@ pub fn parse(source: &str) -> Result<Vec<Item>> {
                     return Err(Error::at(line, format!("invalid slot name '{}'", name)));
                 }
                 let value = trimmed[colon + 1..].trim().to_string();
-                items.push(Item::Statement(Statement::Slot {
-                    line,
-                    name: name.to_string(),
-                    value,
-                }));
+                if is_source_constructor(&value) {
+                    items.push(Item::Statement(Statement::Source {
+                        line,
+                        name: name.to_string(),
+                        value,
+                    }));
+                } else if value.split_whitespace().count() > 1 {
+                    return Err(Error::at(
+                        line,
+                        format!("unknown source constructor in '{}'", value),
+                    ));
+                } else {
+                    items.push(Item::Statement(Statement::Slot {
+                        line,
+                        name: name.to_string(),
+                        value,
+                    }));
+                }
                 continue;
             }
         }
         items.push(Item::Statement(parse_settings(trimmed, line)?));
     }
     Ok(items)
+}
+
+/// True when the first whitespace-separated token is a source constructor.
+fn is_source_constructor(value: &str) -> bool {
+    value
+        .split_whitespace()
+        .next()
+        .is_some_and(|token| SOURCE_CONSTRUCTORS.contains(&token))
 }
 
 fn parse_settings(text: &str, line: usize) -> Result<Statement> {
@@ -416,5 +495,86 @@ mod tests {
         // Values are whitespace-free; a spaced assignment is malformed.
         assert!(parse("a = 1\n").is_err());
         assert!(parse("a=1 2\n").is_err());
+    }
+
+    #[test]
+    fn trailing_backslash_joins_logical_lines() {
+        let items = parse(": sine pitch=C4 \\\n       amp=0.5\n").unwrap();
+        assert_eq!(items.len(), 1);
+        match &items[0] {
+            Item::Statement(Statement::Command(command)) => {
+                assert_eq!(command.line, 1);
+                assert_eq!(
+                    command.params,
+                    vec![
+                        ("pitch".to_string(), "C4".to_string()),
+                        ("amp".to_string(), "0.5".to_string()),
+                    ]
+                );
+            }
+            other => panic!("expected command, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn continuation_preserves_the_first_physical_line() {
+        let items = parse("# comment\nbpm=120 \\\n    step=1b\n").unwrap();
+        match &items[0] {
+            Item::Statement(Statement::Settings { line, .. }) => assert_eq!(*line, 2),
+            other => panic!("expected settings, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dangling_continuation_is_an_error() {
+        let err = parse(": sine \\\n").unwrap_err();
+        assert_eq!(err.line, Some(1));
+        assert!(err.message.contains("continuation"));
+    }
+
+    #[test]
+    fn comment_only_lines_never_continue() {
+        // The comment's trailing backslash stays inside the comment, so the
+        // following command is a separate statement.
+        let items = parse("# comment \\\n: sine\n").unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(matches!(items[0], Item::Statement(Statement::Command(_))));
+    }
+
+    #[test]
+    fn escaped_backslash_does_not_continue() {
+        // An even number of trailing backslashes is not a continuation, so the
+        // next line stays a separate statement.
+        let items = parse("a: 1\\\\\n: sine\n").unwrap();
+        assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn source_declarations_are_classified() {
+        let items = parse(
+            "levels: 0123\nenv: adsr attack=0.01s:lin decay=0.1s:exp sustain=0.7 release=0.2s:exp\ns: slide dur=0.1s:lin\n",
+        )
+        .unwrap();
+        assert_eq!(items.len(), 3);
+        assert!(matches!(
+            &items[0],
+            Item::Statement(Statement::Slot { name, .. }) if name == "levels"
+        ));
+        assert!(matches!(
+            &items[1],
+            Item::Statement(Statement::Source { name, .. }) if name == "env"
+        ));
+        assert!(matches!(
+            &items[2],
+            Item::Statement(Statement::Source { name, .. }) if name == "s"
+        ));
+    }
+
+    #[test]
+    fn spaced_unknown_constructors_are_rejected() {
+        let err = parse("x: wibble a=1\n").unwrap_err();
+        assert_eq!(err.line, Some(1));
+        // A single unknown token is still an ordinary slot (validated lazily).
+        assert!(parse("x: wibble\n").is_ok());
     }
 }

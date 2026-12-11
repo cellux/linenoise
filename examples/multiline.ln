@@ -1,0 +1,13 @@
+# Backslash line continuation.
+#
+# A trailing unescaped backslash joins the next physical line into the same
+# logical line; the backslash and the newline become a single space. This lets
+# long commands and assignments span several physical source lines.
+
+bpm=120 step=1b
+
+melody: 02468
+
+: sine pitch=C4+&melody \
+       amp=0.25 \
+       dur=0.5b

@@ -1,0 +1,22 @@
+# Envelopes, slides, and scalar modulation.
+#
+# A time-varying source is declared with `NAME: adsr ...` or `NAME: slide ...`
+# and recalled with `~NAME`. Sources live in their own namespace, so a source
+# and an ordinary slot may share a spelling. The first note of a voice fixes
+# whether a parameter is source-driven or scalar; tied notes update the scalar
+# controls that the source graph references.
+
+bpm=120 step=0.5b
+
+env: adsr attack=0.05s:lin decay=0.2s:exp sustain=0.5 release=0.4s:exp
+glide: slide dur=0.15s:lin
+
+# A tied phrase: each tied note arrives at its target over a short slide while
+# the amplitude follows an ADSR envelope scaled by 0.4.
+notes: 0479
+ties: 0111
+
+: sine pitch=~glide<C4+&notes \
+       tie=&ties \
+       dur=0.5s \
+       amp=~env*0.4

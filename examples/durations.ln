@@ -1,21 +1,21 @@
-# Variable note durations.
+# Absolute note durations.
 #
-# `dur` scales each note against the current `step`. It is a numeric
-# expression evaluated once per note and may reference base-36 slots, which
-# also contribute to the command's note count. Every resolved duration must be
-# finite and strictly positive; a duration that rounds to zero samples still
-# consumes its logical time.
+# `dur` is an absolute duration: the time from a note's onset to its release
+# trigger. It is a typed expression with `b` (beats) or `s` (seconds) units and
+# may reference base-36 slots, which also contribute to the command's note
+# count. It defaults to the effective per-note `step` when omitted. Onset
+# spacing is controlled by `step`, so a pattern's logical length is the sum of
+# its steps while a longer `dur` lets a voice overlap the following notes.
 
 bpm=120 step=1b
 
-# Four notes of 4, 3, 1 and 2 quarter-steps, while the pitch pattern cycles
-# underneath.
+# Four short notes: the pattern is four steps long, each note released after a
+# quarter of a beat.
 0: 0470
-1: 4312
-: sine pitch=C4+&0 dur=&1/4 amp=0.2
+1: 1234
+: sine pitch=C4+&0 dur=0.25b*&1 amp=0.2
 
-# A fast arpeggio shorter than a step. The trailing `|` holds the duration
-# sequence's final value once it is exhausted.
-2: 0479
-3: 1234|
-: sine pitch=C4+&2 dur=&3/16 amp=0.15
+# A pedal that rings for two beats underneath a four-note arpeggio. The four
+# untied notes each start a fresh voice, and the pedal overlaps them.
+2: 0123
+: sine pitch=C3 dur=2b amp=0.1

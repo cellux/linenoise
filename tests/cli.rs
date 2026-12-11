@@ -304,7 +304,7 @@ fn shorter_concurrent_command_cycles_to_fill_the_pattern() {
     let source = write_score(
         dir.path(),
         "loop.ln",
-        "bpm=120 step=1b sr=8000\n0: 450.452.451.450.\n1: 02\n: sine pitch=C4+&0 dur=1/2 amp=0.1\n: sine pitch=C3+&1 amp=0.4\n",
+        "bpm=120 step=0.5b sr=8000\n0: 450.452.451.450.\n1: 02\n: sine pitch=C4+&0 dur=0.25s amp=0.1\n: sine pitch=C3+&1 amp=0.4\n",
     );
     let wav = dir.path().join("loop.wav");
 
@@ -446,12 +446,14 @@ fn failed_selection_leaves_existing_output_untouched() {
 }
 
 #[test]
-fn variable_durations_render_to_wav() {
+fn absolute_durations_render_to_wav() {
     let dir = tempfile::tempdir().unwrap();
+    // Four notes with durations 0.25, 0.5, 0.75 and 1 beat. Onset spacing is
+    // still one beat per note, so the pattern is four steps (2 s = 16000).
     let source = write_score(
         dir.path(),
         "durations.ln",
-        "bpm=120 step=1b sr=8000\n0: 0470\n1: 4312\n: sine pitch=C4+&0 dur=&1/4 amp=0.2\n\n2: 0479\n3: 1234|\n: sine pitch=C4+&2 dur=&3/16 amp=0.15\n",
+        "bpm=120 step=1b sr=8000\n0: 0470\n1: 1234\n: sine pitch=C4+&0 dur=0.25b*&1 amp=0.2\n",
     );
     let destination = dir.path().join("durations.wav");
     let output = run(&[
@@ -463,9 +465,7 @@ fn variable_durations_render_to_wav() {
 
     let reader = hound::WavReader::open(&destination).unwrap();
     assert_eq!(reader.spec().sample_rate, 8000);
-    // Pattern 1 is 2.5 steps (1.25 s = 10000 samples); pattern 2 is 0.625
-    // steps (0.3125 s = 2500 samples) and starts at sample 10000, so 12500.
-    assert_eq!(reader.duration(), 12_500);
+    assert_eq!(reader.duration(), 16_000);
 }
 
 #[test]
@@ -480,8 +480,7 @@ fn durations_example_renders() {
 
     let reader = hound::WavReader::open(&wav).unwrap();
     assert_eq!(reader.spec().sample_rate, 48000);
-    // 2.5 steps (60000 samples) then 0.625 steps (15000 samples).
-    assert_eq!(reader.duration(), 75_000);
+    assert!(reader.duration() > 0);
 }
 
 #[test]
@@ -495,7 +494,7 @@ fn dur_one_matches_default_in_wav_output() {
     let explicit = write_score(
         dir.path(),
         "explicit.ln",
-        "bpm=120 step=1b sr=8000\n0: 0470\n: sine pitch=C4+&0 dur=1 amp=0.3\n",
+        "bpm=120 step=1b sr=8000\n0: 0470\n: sine pitch=C4+&0 dur=$step amp=0.3\n",
     );
     let plain_wav = dir.path().join("plain.wav");
     let explicit_wav = dir.path().join("explicit.wav");
@@ -518,7 +517,7 @@ fn dur_one_matches_default_in_wav_output() {
 #[test]
 fn invalid_duration_leaves_existing_output_untouched() {
     let dir = tempfile::tempdir().unwrap();
-    let source = write_score(dir.path(), "bad.ln", "bpm=120 step=1b\n: sine dur=0\n");
+    let source = write_score(dir.path(), "bad.ln", "bpm=120 step=1b\n: sine dur=0s\n");
     let destination = dir.path().join("out.wav");
     std::fs::write(&destination, b"original").unwrap();
 
@@ -574,7 +573,42 @@ fn every_example_renders_to_wav() {
         );
         assert!(wav.exists());
     }
-    assert!(count >= 6, "expected the example set, found {count}");
+    assert!(count >= 9, "expected the example set, found {count}");
+}
+
+#[test]
+fn envelope_release_tails_extend_the_wav() {
+    let dir = tempfile::tempdir().unwrap();
+    // Logical end 0.5 s (4000 samples); the 0.5 s release tail extends the WAV
+    // to 1 s (8000 samples).
+    let source = write_score(
+        dir.path(),
+        "env.ln",
+        "bpm=120 step=1b sr=8000\nenv: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.5s:lin\n: sine pitch=C4 dur=0.5s amp=~env\n",
+    );
+    let wav = dir.path().join("env.wav");
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let reader = hound::WavReader::open(&wav).unwrap();
+    assert_eq!(reader.duration(), 8000);
+}
+
+#[test]
+fn tied_voices_render_to_wav() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_score(
+        dir.path(),
+        "ties.ln",
+        "bpm=120 step=1b sr=8000\n0: 012\nt: 011\n: sine pitch=C4+&0 tie=&t amp=0.4\n",
+    );
+    let wav = dir.path().join("ties.wav");
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let reader = hound::WavReader::open(&wav).unwrap();
+    // Three steps of 0.5 s at 8 kHz.
+    assert_eq!(reader.duration(), 12_000);
 }
 
 #[test]

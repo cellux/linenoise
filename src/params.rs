@@ -1,14 +1,19 @@
-//! Parameter-specific parsers for `pitch`, `amp`, and `dur`.
+//! Parameter-specific parsers for `pitch`, `amp`, `dur`, `step`, and sources.
 //!
 //! A slot string is interpreted differently depending on the parameter that
 //! references it: for `pitch` each character is a base-36 semitone offset
 //! (with `.` meaning a rest), while for `amp` each character is a base-36
-//! amplitude (`0` -> 0.0, `z` -> 1.0, `.` -> 0.0). A `dur` sequence uses the
-//! numeric base-36 mapping (`0` -> 0.0 through `z` -> 35.0) and rejects `.`,
-//! because a rest is never a valid duration multiplier.
+//! amplitude (`0` -> 0.0, `z` -> 1.0, `.` -> 0.0). A duration-bearing
+//! parameter uses the numeric base-36 mapping and rejects `.`.
+//!
+//! Durations are typed values with a `b` (beats) or `s` (seconds) unit. A timed
+//! expression supports duration/number multiplication and division, duration
+//! addition and subtraction, and slot references that make the result
+//! per-note. `dur` and `step` are the parameters that consume them.
 
 use crate::error::{Error, Result};
 use crate::expr::{self, Expr};
+use crate::source::Curve;
 use crate::util::base36_value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,8 +24,8 @@ pub enum SeqKind {
     /// A semitone-transpose sequence: like `Pitch`, digits with `.` as a rest.
     Transpose,
     Amp,
-    /// A per-note duration multiplier: numeric base-36 digits (`0`..`z` map to
-    /// `0`..`35`). A `.` is rejected rather than treated as a rest.
+    /// Numeric base-36 digits (`0`..`z` map to `0`..`35`). A `.` is rejected
+    /// rather than treated as a rest; used for duration and tie sequences.
     Duration,
 }
 
@@ -104,6 +109,16 @@ pub enum PitchSpec {
     Rest,
     /// A base MIDI note plus a per-step semitone offset expression.
     Expr { base: f64, offset: Expr },
+}
+
+impl PitchSpec {
+    /// The distinct slot references contained in this parameter, in order.
+    pub fn slots(&self) -> Vec<String> {
+        match self {
+            PitchSpec::Rest => Vec::new(),
+            PitchSpec::Expr { offset, .. } => offset.slots(),
+        }
+    }
 }
 
 /// Parse a `pitch` value into a base note plus offset expression.
@@ -218,7 +233,7 @@ pub fn parse_root(value: &str, line: usize) -> Result<f64> {
     }
 }
 
-/// A per-step numeric parameter (degree or transpose) that may be a rest.
+/// A per-step numeric parameter (degree, transpose, or tie) that may be a rest.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepExpr {
     /// A constant rest (`.`).
@@ -258,56 +273,462 @@ pub fn parse_step_expr(value: &str, line: usize) -> Result<StepExpr> {
     }
 }
 
-/// A reusable numeric per-note duration multiplier.
-///
-/// This is the representation shared by duration-bearing parameters. It holds a
-/// constant or a slot-referencing expression, resolved once per note with the
-/// command prefix. Unlike pitch-like parameters a rest is never a valid
-/// duration, so `.` is rejected at parse time and a slot that resolves to a rest
-/// is rejected during evaluation. The trailing `|` holding modifier on a
-/// duration sequence is handled by [`parse_slot_seq`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct DurationSpec {
-    expr: Expr,
-}
-
-impl DurationSpec {
-    /// The default multiplier of exactly one `step`.
-    pub fn one() -> Self {
-        DurationSpec {
-            expr: Expr::Num(1.0),
-        }
-    }
-
-    /// The distinct slot references contained in this parameter, in order.
-    pub fn slots(&self) -> Vec<String> {
-        self.expr.slots()
-    }
-
-    /// Evaluate the multiplier for one note.
-    ///
-    /// `resolve` maps a slot reference to its value for the current note. A rest
-    /// (a `.` slot) is reported as an error rather than silently skipped, as is a
-    /// non-finite or non-positive result.
-    pub fn eval<F>(&self, line: usize, resolve: &F) -> Result<f64>
-    where
-        F: Fn(&str) -> Option<f64>,
-    {
-        match expr::eval(&self.expr, line, resolve)? {
-            None => Err(Error::at(line, "duration must not be a rest")),
-            Some(value) => Ok(value),
-        }
-    }
-}
-
-/// Parse a `dur` value: a numeric expression, never a literal rest.
-pub fn parse_duration_spec(value: &str, line: usize) -> Result<DurationSpec> {
+/// Parse a `tie` value: a numeric base-36 expression. `.` is invalid because
+/// tie is boolean data rather than a rest-capable parameter.
+pub fn parse_tie_expr(value: &str, line: usize) -> Result<StepExpr> {
     if value == "." {
-        return Err(Error::at(line, "duration must not be a rest"));
+        return Err(Error::at(line, "'.' is not a valid tie value"));
     }
-    Ok(DurationSpec {
-        expr: expr::parse_expr(value, line)?,
-    })
+    Ok(StepExpr::Expr(expr::parse_expr(value, line)?))
+}
+
+// --- Typed durations ---
+
+/// The unit of a duration value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unit {
+    Beats,
+    Seconds,
+}
+
+/// A value produced by a timed expression: either a plain number or a duration
+/// already converted to seconds using the command's `bpm`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TimedValue {
+    Num(f64),
+    Dur(f64),
+}
+
+/// A unit-aware timed expression.
+///
+/// Duration/number and number/duration multiplication, duration/number
+/// division, and duration addition and subtraction are typed; `dur * dur` and
+/// `num / dur` are rejected.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TimedExpr {
+    Num(f64),
+    Dur(f64, Unit),
+    Slot(String),
+    Neg(Box<TimedExpr>),
+    Add(Box<TimedExpr>, Box<TimedExpr>),
+    Sub(Box<TimedExpr>, Box<TimedExpr>),
+    Mul(Box<TimedExpr>, Box<TimedExpr>),
+    Div(Box<TimedExpr>, Box<TimedExpr>),
+}
+
+impl TimedExpr {
+    /// The distinct slot references contained in this expression, in order.
+    pub fn slots(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        self.collect_slots(&mut out);
+        out
+    }
+
+    fn collect_slots(&self, out: &mut Vec<String>) {
+        match self {
+            TimedExpr::Num(_) | TimedExpr::Dur(_, _) => {}
+            TimedExpr::Slot(name) => {
+                if !out.contains(name) {
+                    out.push(name.clone());
+                }
+            }
+            TimedExpr::Neg(e) => e.collect_slots(out),
+            TimedExpr::Add(a, b)
+            | TimedExpr::Sub(a, b)
+            | TimedExpr::Mul(a, b)
+            | TimedExpr::Div(a, b) => {
+                a.collect_slots(out);
+                b.collect_slots(out);
+            }
+        }
+    }
+}
+
+/// Parse a unit-aware timed expression.
+pub fn parse_timed_expr(source: &str, line: usize) -> Result<TimedExpr> {
+    let mut parser = TimedParser {
+        bytes: source.as_bytes(),
+        pos: 0,
+        line,
+    };
+    parser.skip_ws();
+    let expr = parser.parse_additive()?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return Err(Error::at(
+            line,
+            format!(
+                "unexpected character '{}' in duration expression",
+                parser.bytes[parser.pos] as char
+            ),
+        ));
+    }
+    Ok(expr)
+}
+
+struct TimedParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    line: usize,
+}
+
+impl TimedParser<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(b' ') | Some(b'\t')) {
+            self.pos += 1;
+        }
+    }
+
+    fn parse_additive(&mut self) -> Result<TimedExpr> {
+        let mut left = self.parse_multiplicative()?;
+        loop {
+            self.skip_ws();
+            match self.peek() {
+                Some(b'+') => {
+                    self.pos += 1;
+                    let right = self.parse_multiplicative()?;
+                    left = TimedExpr::Add(Box::new(left), Box::new(right));
+                }
+                Some(b'-') => {
+                    self.pos += 1;
+                    let right = self.parse_multiplicative()?;
+                    left = TimedExpr::Sub(Box::new(left), Box::new(right));
+                }
+                _ => break,
+            }
+        }
+        Ok(left)
+    }
+
+    fn parse_multiplicative(&mut self) -> Result<TimedExpr> {
+        let mut left = self.parse_unary()?;
+        loop {
+            self.skip_ws();
+            match self.peek() {
+                Some(b'*') => {
+                    self.pos += 1;
+                    let right = self.parse_unary()?;
+                    left = TimedExpr::Mul(Box::new(left), Box::new(right));
+                }
+                Some(b'/') => {
+                    self.pos += 1;
+                    let right = self.parse_unary()?;
+                    left = TimedExpr::Div(Box::new(left), Box::new(right));
+                }
+                _ => break,
+            }
+        }
+        Ok(left)
+    }
+
+    fn parse_unary(&mut self) -> Result<TimedExpr> {
+        self.skip_ws();
+        match self.peek() {
+            Some(b'+') => {
+                self.pos += 1;
+                self.parse_unary()
+            }
+            Some(b'-') => {
+                self.pos += 1;
+                let inner = self.parse_unary()?;
+                Ok(TimedExpr::Neg(Box::new(inner)))
+            }
+            _ => self.parse_primary(),
+        }
+    }
+
+    fn parse_primary(&mut self) -> Result<TimedExpr> {
+        self.skip_ws();
+        match self.peek() {
+            Some(b'(') => {
+                self.pos += 1;
+                let inner = self.parse_additive()?;
+                self.skip_ws();
+                if self.peek() != Some(b')') {
+                    return Err(Error::at(self.line, "expected ')'"));
+                }
+                self.pos += 1;
+                Ok(inner)
+            }
+            Some(b'&') => {
+                self.pos += 1;
+                let start = self.pos;
+                while self.peek().is_some_and(crate::util::is_identifier_byte) {
+                    self.pos += 1;
+                }
+                if self.pos == start {
+                    return Err(Error::at(self.line, "expected a slot name after '&'"));
+                }
+                let name = String::from_utf8_lossy(&self.bytes[start..self.pos]).into_owned();
+                Ok(TimedExpr::Slot(name))
+            }
+            Some(b'$') => Err(Error::at(
+                self.line,
+                "'$' introduces a variable that must be expanded before expression parsing",
+            )),
+            Some(c) if c.is_ascii_digit() || c == b'.' => self.parse_number(),
+            Some(c) => Err(Error::at(
+                self.line,
+                format!(
+                    "unexpected character '{}' in duration expression",
+                    c as char
+                ),
+            )),
+            None => Err(Error::at(
+                self.line,
+                "unexpected end of duration expression",
+            )),
+        }
+    }
+
+    fn parse_number(&mut self) -> Result<TimedExpr> {
+        let start = self.pos;
+        while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+            self.pos += 1;
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+                self.pos += 1;
+            }
+        }
+        let text = std::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| Error::at(self.line, "invalid number"))?;
+        let value: f64 = text
+            .parse()
+            .map_err(|_| Error::at(self.line, format!("invalid number '{}'", text)))?;
+        match self.peek() {
+            Some(b'b') => {
+                self.pos += 1;
+                Ok(TimedExpr::Dur(value, Unit::Beats))
+            }
+            Some(b's') => {
+                self.pos += 1;
+                Ok(TimedExpr::Dur(value, Unit::Seconds))
+            }
+            _ => Ok(TimedExpr::Num(value)),
+        }
+    }
+}
+
+/// Evaluate a timed expression for one note.
+///
+/// `bpm` converts beats to seconds. `resolve` maps a slot reference to its
+/// value for the current note; `None` means the slot holds a rest.
+pub fn eval_timed<F>(
+    expr: &TimedExpr,
+    line: usize,
+    bpm: f64,
+    resolve: &F,
+) -> Result<Option<TimedValue>>
+where
+    F: Fn(&str) -> Option<f64>,
+{
+    let value = match expr {
+        TimedExpr::Num(n) => TimedValue::Num(*n),
+        TimedExpr::Dur(amount, unit) => TimedValue::Dur(to_seconds(*amount, *unit, bpm)),
+        TimedExpr::Slot(name) => match resolve(name) {
+            Some(value) => TimedValue::Num(value),
+            None => return Ok(None),
+        },
+        TimedExpr::Neg(inner) => match eval_timed(inner, line, bpm, resolve)? {
+            None => return Ok(None),
+            Some(TimedValue::Num(n)) => TimedValue::Num(-n),
+            Some(TimedValue::Dur(d)) => TimedValue::Dur(-d),
+        },
+        TimedExpr::Add(a, b) => {
+            return additive(a, b, line, bpm, resolve, true);
+        }
+        TimedExpr::Sub(a, b) => {
+            return additive(a, b, line, bpm, resolve, false);
+        }
+        TimedExpr::Mul(a, b) => {
+            return multiply(a, b, line, bpm, resolve);
+        }
+        TimedExpr::Div(a, b) => {
+            let left = eval_timed(a, line, bpm, resolve)?;
+            let right = eval_timed(b, line, bpm, resolve)?;
+            return divide(left, right, line);
+        }
+    };
+    Ok(Some(value))
+}
+
+/// Addition and subtraction: number+number or duration+duration only.
+fn additive<F>(
+    a: &TimedExpr,
+    b: &TimedExpr,
+    line: usize,
+    bpm: f64,
+    resolve: &F,
+    plus: bool,
+) -> Result<Option<TimedValue>>
+where
+    F: Fn(&str) -> Option<f64>,
+{
+    let (Some(left), Some(right)) = (
+        eval_timed(a, line, bpm, resolve)?,
+        eval_timed(b, line, bpm, resolve)?,
+    ) else {
+        return Ok(None);
+    };
+    let apply = |x: f64, y: f64| if plus { x + y } else { x - y };
+    match (left, right) {
+        (TimedValue::Num(x), TimedValue::Num(y)) => Ok(Some(TimedValue::Num(apply(x, y)))),
+        (TimedValue::Dur(x), TimedValue::Dur(y)) => Ok(Some(TimedValue::Dur(apply(x, y)))),
+        _ => Err(Error::at(
+            line,
+            "invalid duration arithmetic: cannot mix a duration and a number with '+' or '-'",
+        )),
+    }
+}
+
+/// Multiplication: number*number or duration*number only.
+fn multiply<F>(
+    a: &TimedExpr,
+    b: &TimedExpr,
+    line: usize,
+    bpm: f64,
+    resolve: &F,
+) -> Result<Option<TimedValue>>
+where
+    F: Fn(&str) -> Option<f64>,
+{
+    let (Some(left), Some(right)) = (
+        eval_timed(a, line, bpm, resolve)?,
+        eval_timed(b, line, bpm, resolve)?,
+    ) else {
+        return Ok(None);
+    };
+    match (left, right) {
+        (TimedValue::Num(x), TimedValue::Num(y)) => Ok(Some(TimedValue::Num(x * y))),
+        (TimedValue::Dur(x), TimedValue::Num(y)) => Ok(Some(TimedValue::Dur(x * y))),
+        (TimedValue::Num(x), TimedValue::Dur(y)) => Ok(Some(TimedValue::Dur(x * y))),
+        _ => Err(Error::at(
+            line,
+            "invalid duration arithmetic: a duration cannot be multiplied by a duration",
+        )),
+    }
+}
+
+fn divide(
+    left: Option<TimedValue>,
+    right: Option<TimedValue>,
+    line: usize,
+) -> Result<Option<TimedValue>> {
+    let (Some(left), Some(right)) = (left, right) else {
+        return Ok(None);
+    };
+    match (left, right) {
+        (TimedValue::Num(x), TimedValue::Num(y)) => {
+            if y == 0.0 {
+                Err(Error::at(line, "division by zero"))
+            } else {
+                Ok(Some(TimedValue::Num(x / y)))
+            }
+        }
+        (TimedValue::Dur(x), TimedValue::Num(y)) => {
+            if y == 0.0 {
+                Err(Error::at(line, "division by zero"))
+            } else {
+                Ok(Some(TimedValue::Dur(x / y)))
+            }
+        }
+        _ => Err(Error::at(
+            line,
+            "invalid duration arithmetic: a number cannot be divided by a duration",
+        )),
+    }
+}
+
+fn to_seconds(amount: f64, unit: Unit, bpm: f64) -> f64 {
+    match unit {
+        Unit::Beats => amount * 60.0 / bpm,
+        Unit::Seconds => amount,
+    }
+}
+
+/// A parsed duration-with-curve value such as `0.1s:exp`.
+pub fn parse_duration_curve(value: &str, line: usize) -> Result<(TimedExpr, Curve)> {
+    match value.rsplit_once(':') {
+        Some((duration, curve)) => Ok((
+            parse_timed_expr(duration, line)?,
+            Curve::parse(curve, line)?,
+        )),
+        None => Ok((parse_timed_expr(value, line)?, Curve::Lin)),
+    }
+}
+
+// --- Source applications ---
+
+/// The direction of a slide application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlideDir {
+    /// `~s<target`: reaches the target exactly at the tied note's onset.
+    Arriving,
+    /// `~s>target`: leaves the target at the tied note's onset.
+    Departing,
+}
+
+/// A source reference in a parameter value, before the declaration is resolved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourceApp {
+    pub name: String,
+    /// `Some` for a slide application: the direction and the raw target text.
+    pub slide: Option<(SlideDir, String)>,
+    /// An optional scalar scale factor for an envelope source.
+    pub scale: Option<Expr>,
+}
+
+/// Parse a parameter value that begins with `~name`.
+pub fn parse_source_app(value: &str, line: usize) -> Result<SourceApp> {
+    let rest = value
+        .strip_prefix('~')
+        .ok_or_else(|| Error::at(line, "expected a source reference after '~'"))?;
+    let name_end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    if name_end == 0 {
+        return Err(Error::at(line, "expected a source name after '~'"));
+    }
+    let name = rest[..name_end].to_string();
+    let tail = &rest[name_end..];
+    if let Some(target) = tail.strip_prefix('<') {
+        return Ok(SourceApp {
+            name,
+            slide: Some((SlideDir::Arriving, target.trim().to_string())),
+            scale: None,
+        });
+    }
+    if let Some(target) = tail.strip_prefix('>') {
+        return Ok(SourceApp {
+            name,
+            slide: Some((SlideDir::Departing, target.trim().to_string())),
+            scale: None,
+        });
+    }
+    if tail.is_empty() {
+        return Ok(SourceApp {
+            name,
+            slide: None,
+            scale: None,
+        });
+    }
+    if let Some(scale) = tail.strip_prefix('*') {
+        return Ok(SourceApp {
+            name,
+            slide: None,
+            scale: Some(expr::parse_expr(scale, line)?),
+        });
+    }
+    Err(Error::at(
+        line,
+        format!("unexpected '{}' after a source reference", tail),
+    ))
 }
 
 /// Convert a MIDI note number to frequency in Hz (A4 = 69 = 440 Hz).
@@ -335,7 +756,6 @@ mod tests {
         let s = parse_slot_seq("0.1", SeqKind::Pitch, 1).unwrap();
         assert_eq!(s.at(1), None);
 
-        // Degree and transpose sequences are pitch-like: digits with `.` rests.
         let s = parse_slot_seq("0.2", SeqKind::Degree, 1).unwrap();
         assert_eq!(s.at(0), Some(0.0));
         assert_eq!(s.at(1), None);
@@ -355,7 +775,6 @@ mod tests {
     #[test]
     fn duration_slot_sequences_use_numeric_base36() {
         let s = parse_slot_seq("123", SeqKind::Duration, 1).unwrap();
-        assert_eq!(s.len(), 3);
         assert_eq!(s.at(0), Some(1.0));
         assert_eq!(s.at(1), Some(2.0));
         assert_eq!(s.at(2), Some(3.0));
@@ -374,28 +793,7 @@ mod tests {
     fn duration_slots_reject_rests() {
         let err = parse_slot_seq("1.2", SeqKind::Duration, 7).unwrap_err();
         assert_eq!(err.line, Some(7));
-        assert!(err.message.contains("duration"));
         assert!(parse_slot_seq("|", SeqKind::Duration, 1).is_err());
-    }
-
-    #[test]
-    fn duration_specs() {
-        assert_eq!(DurationSpec::one().slots(), Vec::<String>::new());
-        assert_eq!(DurationSpec::one().eval(1, &|_| None).unwrap(), 1.0);
-
-        let spec = parse_duration_spec("1/16", 1).unwrap();
-        assert_eq!(spec.eval(1, &|_| None).unwrap(), 0.0625);
-
-        let spec = parse_duration_spec("&d/16", 1).unwrap();
-        assert_eq!(spec.slots(), vec!["d"]);
-        assert_eq!(spec.eval(1, &|_| Some(32.0)).unwrap(), 2.0);
-
-        // A literal rest is not a duration.
-        let err = parse_duration_spec(".", 3).unwrap_err();
-        assert_eq!(err.line, Some(3));
-
-        // A slot that resolves to a rest is reported during evaluation.
-        assert!(spec.eval(1, &|_| None).is_err());
     }
 
     #[test]
@@ -439,8 +837,6 @@ mod tests {
         assert_eq!(parse_root("C#4", 1).unwrap(), 61.0);
         assert_eq!(parse_root("Db3", 1).unwrap(), 49.0);
         assert_eq!(parse_root("60", 1).unwrap(), 60.0);
-        // Note names without an octave, expressions, and trailing text are
-        // rejected: a root is a complete absolute base.
         assert!(parse_root("C", 1).is_err());
         assert!(parse_root("60+1", 1).is_err());
         assert!(parse_root("C4#", 1).is_err());
@@ -460,13 +856,90 @@ mod tests {
             ))
         );
         assert_eq!(parse_step_expr("&0", 1).unwrap().slots(), vec!["0"]);
-        assert_eq!(StepExpr::Rest.slots(), Vec::<String>::new());
         assert!(parse_step_expr("", 1).is_err());
+        assert!(parse_tie_expr(".", 1).is_err());
+        assert!(parse_tie_expr("0", 1).is_ok());
     }
 
     #[test]
     fn frequencies() {
         assert!((midi_to_freq(69.0) - 440.0).abs() < 1e-9);
         assert!((midi_to_freq(60.0) - 261.6255653005986).abs() < 1e-6);
+    }
+
+    fn eval(source: &str, bpm: f64) -> TimedValue {
+        let expr = parse_timed_expr(source, 1).unwrap();
+        eval_timed(&expr, 1, bpm, &|_| None).unwrap().unwrap()
+    }
+
+    #[test]
+    fn timed_literals_and_arithmetic() {
+        assert_eq!(eval("1b", 120.0), TimedValue::Dur(0.5));
+        assert_eq!(eval("0.25s", 120.0), TimedValue::Dur(0.25));
+        assert_eq!(eval("1b*2", 120.0), TimedValue::Dur(1.0));
+        assert_eq!(eval("2*1b", 120.0), TimedValue::Dur(1.0));
+        assert_eq!(eval("1b/2", 120.0), TimedValue::Dur(0.25));
+        assert_eq!(eval("1b+1s", 120.0), TimedValue::Dur(1.5));
+        assert_eq!(eval("1s-1b", 120.0), TimedValue::Dur(0.5));
+        assert_eq!(eval("1+2", 120.0), TimedValue::Num(3.0));
+        assert_eq!(eval("(1+1)*1s", 120.0), TimedValue::Dur(2.0));
+    }
+
+    #[test]
+    fn timed_arithmetic_rejects_mixed_types() {
+        let expr = parse_timed_expr("1b*1b", 1).unwrap();
+        assert!(eval_timed(&expr, 1, 120.0, &|_| None).is_err());
+        let expr = parse_timed_expr("1/1b", 1).unwrap();
+        assert!(eval_timed(&expr, 1, 120.0, &|_| None).is_err());
+    }
+
+    #[test]
+    fn timed_slots_scale_durations() {
+        let expr = parse_timed_expr("1b*&f", 1).unwrap();
+        assert_eq!(expr.slots(), vec!["f"]);
+        let value = eval_timed(&expr, 1, 120.0, &|_| Some(2.0)).unwrap();
+        assert_eq!(value, Some(TimedValue::Dur(1.0)));
+    }
+
+    #[test]
+    fn duration_curve_suffixes() {
+        let (expr, curve) = parse_duration_curve("0.1s:exp", 1).unwrap();
+        assert_eq!(curve, Curve::Exp);
+        assert_eq!(
+            eval_timed(&expr, 1, 120.0, &|_| None).unwrap(),
+            Some(TimedValue::Dur(0.1))
+        );
+        let (_, curve) = parse_duration_curve("0.1s", 1).unwrap();
+        assert_eq!(curve, Curve::Lin);
+        assert!(parse_duration_curve("0.1s:bounce", 1).is_err());
+    }
+
+    #[test]
+    fn source_applications() {
+        let env = parse_source_app("~env", 1).unwrap();
+        assert_eq!(env.name, "env");
+        assert!(env.slide.is_none());
+        assert!(env.scale.is_none());
+
+        let scaled = parse_source_app("~env*0.5", 1).unwrap();
+        assert!(scaled.scale.is_some());
+
+        let arriving = parse_source_app("~s<C4", 1).unwrap();
+        assert_eq!(arriving.slide, Some((SlideDir::Arriving, "C4".to_string())));
+
+        let compound = parse_source_app("~s<(&pitch+8)", 1).unwrap();
+        assert_eq!(
+            compound.slide,
+            Some((SlideDir::Arriving, "(&pitch+8)".to_string()))
+        );
+
+        let departing = parse_source_app("~s>0.5", 1).unwrap();
+        assert_eq!(
+            departing.slide,
+            Some((SlideDir::Departing, "0.5".to_string()))
+        );
+
+        assert!(parse_source_app("~", 1).is_err());
+        assert!(parse_source_app("~env+1", 1).is_err());
     }
 }

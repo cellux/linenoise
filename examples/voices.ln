@@ -1,0 +1,17 @@
+# Independent voices, ties, and a multiline command.
+#
+# An untied note creates a new voice whose oscillator phase starts at zero. A
+# tied note updates the active voice without restarting its phase, and voices
+# may overlap after later notes begin. The command is split across physical
+# lines with trailing backslashes.
+
+bpm=120 step=1b
+
+# Five onsets grouped by `ties` into two voices: notes 1-3 and notes 4-5.
+melody: 02468
+ties: 01101
+
+: sine pitch=C4+&melody \
+       dur=0.3s \
+       tie=&ties \
+       amp=0.3

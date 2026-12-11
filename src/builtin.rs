@@ -47,6 +47,8 @@ pub struct Builtin {
     pub name: &'static str,
     pub ty: ValueType,
     pub policy: ScopePolicy,
+    /// Whether a time-varying source may drive this parameter.
+    pub modulatable: bool,
     /// The default source text, or `None` when the name is unbound until set.
     pub default: Option<&'static str>,
 }
@@ -57,79 +59,100 @@ pub const BUILTINS: &[Builtin] = &[
         name: "bpm",
         ty: ValueType::Number,
         policy: ScopePolicy::GlobalOrLocal,
+        modulatable: false,
         default: Some("120"),
     },
     Builtin {
         name: "step",
         ty: ValueType::Duration,
         policy: ScopePolicy::GlobalOrLocal,
+        modulatable: false,
         default: Some("1b"),
     },
     Builtin {
         name: "sr",
         ty: ValueType::Integer,
         policy: ScopePolicy::GlobalOnly,
+        modulatable: false,
         default: Some("48000"),
     },
     Builtin {
         name: "ch",
         ty: ValueType::Integer,
         policy: ScopePolicy::GlobalOnly,
+        modulatable: false,
         default: Some("2"),
     },
     Builtin {
         name: "bits",
         ty: ValueType::Integer,
         policy: ScopePolicy::GlobalOnly,
+        modulatable: false,
         default: Some("16"),
     },
     Builtin {
         name: "scale",
         ty: ValueType::Scale,
         policy: ScopePolicy::GlobalOrLocal,
+        modulatable: false,
         default: Some("major"),
     },
     Builtin {
         name: "root",
         ty: ValueType::Pitch,
         policy: ScopePolicy::GlobalOrLocal,
+        modulatable: false,
         default: Some("C4"),
     },
     Builtin {
         name: "mode",
         ty: ValueType::Integer,
         policy: ScopePolicy::GlobalOrLocal,
+        modulatable: false,
         default: Some("0"),
     },
     Builtin {
         name: "pitch",
         ty: ValueType::Pitch,
         policy: ScopePolicy::LocalOnly,
+        modulatable: true,
         default: None,
     },
     Builtin {
         name: "degree",
         ty: ValueType::Integer,
         policy: ScopePolicy::LocalOnly,
+        modulatable: false,
         default: None,
     },
     Builtin {
         name: "transpose",
         ty: ValueType::Number,
         policy: ScopePolicy::GlobalOrLocal,
+        modulatable: false,
         default: Some("0"),
     },
     Builtin {
         name: "amp",
         ty: ValueType::Number,
         policy: ScopePolicy::GlobalOrLocal,
+        modulatable: true,
         default: Some("1"),
     },
     Builtin {
         name: "dur",
-        ty: ValueType::Number,
+        ty: ValueType::Duration,
         policy: ScopePolicy::GlobalOrLocal,
-        default: Some("1"),
+        modulatable: false,
+        // `dur` defaults dynamically to the effective per-note `step`.
+        default: None,
+    },
+    Builtin {
+        name: "tie",
+        ty: ValueType::Number,
+        policy: ScopePolicy::LocalOnly,
+        modulatable: false,
+        default: None,
     },
 ];
 
@@ -141,6 +164,11 @@ pub fn get(name: &str) -> Option<&'static Builtin> {
 /// The default source text for `name`, if it has one.
 pub fn default_source(name: &str) -> Option<&'static str> {
     get(name).and_then(|builtin| builtin.default)
+}
+
+/// Whether a time-varying source may drive `name`.
+pub fn is_modulatable(name: &str) -> bool {
+    get(name).is_some_and(|builtin| builtin.modulatable)
 }
 
 /// Reject a global binding of a local-only builtin.
@@ -192,6 +220,7 @@ mod tests {
                 "transpose",
                 "amp",
                 "dur",
+                "tie",
             ]
         );
         for (index, builtin) in BUILTINS.iter().enumerate() {
@@ -219,6 +248,17 @@ mod tests {
         assert_eq!(default_source("step"), Some("1b"));
         assert_eq!(default_source("pitch"), None);
         assert_eq!(default_source("degree"), None);
+        assert_eq!(default_source("dur"), None);
         assert_eq!(default_source("unknown"), None);
+    }
+
+    #[test]
+    fn only_pitch_and_amp_are_modulatable() {
+        assert!(is_modulatable("pitch"));
+        assert!(is_modulatable("amp"));
+        assert!(!is_modulatable("degree"));
+        assert!(!is_modulatable("dur"));
+        assert!(!is_modulatable("transpose"));
+        assert!(!is_modulatable("unknown"));
     }
 }

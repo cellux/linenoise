@@ -127,9 +127,10 @@ Assignments are processed left to right; a later binding of the same name
 replaces an earlier one. Names are non-empty, case-sensitive identifiers over
 `[A-Za-z0-9_]+`; there is no length limit. Values are whitespace-free
 expressions. `bpm`, `step`, `sr`, `ch`, `bits`, `scale`, `root`, `mode`,
-`transpose`, `amp`, and `dur` are builtin names with the defaults below. Any
-other name is a user variable that stores its unevaluated source text and is
-recalled with `$NAME` (see [Variables and scopes](#variables-and-scopes)).
+`pitch`, `degree`, `transpose`, `amp`, `dur`, and `tie` are builtin names with
+the defaults below. Any other name is a user variable that stores its
+unevaluated source text and is recalled with `$NAME` (see
+[Variables and scopes](#variables-and-scopes)).
 
 | Name | Type | Scope | Default |
 |---|---|---|---|
@@ -145,12 +146,15 @@ recalled with `$NAME` (see [Variables and scopes](#variables-and-scopes)).
 | `degree` | integer | command only | unbound |
 | `transpose` | number | global or local | `0` |
 | `amp` | number | global or local | `1` |
-| `dur` | number | global or local | `1` |
+| `dur` | duration (`b`/`s`) | global or local | the per-note `step` |
+| `tie` | base-36 truth | command only | `0` |
 
 - `bpm` is the tempo used to interpret beat durations. It may be changed
   between patterns and affects only later patterns.
-- `step` is the duration of one step, written with a `b` (beats, using the
-  current BPM) or `s` (seconds) suffix. It may be changed between patterns and
+- `step` is the absolute duration from one note onset to the next, written as a
+  typed duration expression. A duration literal carries a `b` (beats, using the
+  current BPM) or `s` (seconds) suffix; `step` may be a slot-backed sequence so
+  each note has its own interval. It may be changed between patterns and
   affects only later patterns.
 - `scale` selects the scale used by `degree` pitches (see below). It may be
   changed between patterns and affects only later patterns.
@@ -165,8 +169,8 @@ recalled with `$NAME` (see [Variables and scopes](#variables-and-scopes)).
 - `sr`, `ch`, and `bits` are output settings. Each may be declared at most once
   and only before the first slot definition or command. `ch` is `1` (mono) or
   `2` (stereo, the mono mix duplicated). Only `bits=16` is supported.
-- `pitch` and `degree` may be set only on a command, never globally; `sr`,
-  `ch`, and `bits` may be set only globally, never on a command.
+- `pitch`, `degree`, and `tie` may be set only on a command, never globally;
+  `sr`, `ch`, and `bits` may be set only globally, never on a command.
 
 A setting, variable, or slot definition may appear before the first pattern or
 after a blank line that has committed a pattern. Encountering one inside an
@@ -175,9 +179,17 @@ insert a blank line before it. `sr`, `ch`, and `bits` additionally may not
 follow the first slot definition or command.
 
 Values are interpreted when they are needed, not when they are assigned, so a
-variable may refer to a name that is defined later. Values accept decimal
-integers, decimal floats, and rationals such as `1/4`, with parentheses,
-unary signs, and `+ - * /`.
+variable may refer to a name that is defined later. Numeric values accept
+decimal integers, decimal floats, and rationals such as `1/4`, with
+parentheses, unary signs, and `+ - * /`.
+
+Durations are typed. A duration literal is a number with a `b` or `s` suffix
+(`0.25s`, `1b`). Duration arithmetic allows duration `*` number and number `*`
+duration (a duration), duration `/` number (a duration), and duration `+` or
+`-` duration (a duration); duration `*` duration and number `/` duration are
+errors. A `step` or `dur` expression that references a slot is evaluated per
+note, so `step=$step*&stepsizes` gives each note its own interval. A trailing
+backslash continues a logical line onto the next physical line.
 
 ### Scales and modes
 
@@ -225,14 +237,17 @@ A slot definition is an identifier over `[A-Za-z0-9_]+` followed by a colon:
 melody: 0123|
 ```
 
-Slot definitions are global only. A definition may be redefined between
-patterns and later definitions affect only later patterns. Slot values remain
-sequences of lowercase base-36 characters (`0-9`, `a-z`) plus `.` and a
-trailing `|`, exactly as before: a value is consumed one character per step, it
-cycles by default, and a trailing `|` means "stop here", after which the final
-value is held. The `|` marker is not itself a value. A `.` is a rest for
-`pitch`, `degree`, and `transpose`, a zero amplitude for `amp`, and an error for
-`dur`.
+A colon definition whose first token is the recognized constructor `adsr` or
+`slide` is a [time-varying source](#time-varying-sources) instead; a spaced
+definition with any other first token is an error. Everything else is an
+ordinary sequence slot. Slot definitions are global only. A definition may be
+redefined between patterns and later definitions affect only later patterns.
+Slot values remain sequences of lowercase base-36 characters (`0-9`, `a-z`)
+plus `.` and a trailing `|`, exactly as before: a value is consumed one
+character per step, it cycles by default, and a trailing `|` means "stop here",
+after which the final value is held. The `|` marker is not itself a value. A `.`
+is a rest for `pitch`, `degree`, and `transpose`, a zero amplitude for `amp`,
+and an error for `dur`, `step`, and `tie`.
 
 A slot is recalled with `&NAME`:
 
@@ -249,7 +264,7 @@ unprefixed one, and an undefined exact name is an error.
 Variables and slots are separate namespaces: a variable `x` and a slot `x` may
 coexist, `$x` refers to the variable and `&x` to the slot. Slot references may
 appear in ordinary expressions and arithmetic, so `amp=&levels/2`,
-`degree=&melody+$offset`, and `dur=&durations/16` are all valid. Arithmetic on
+`degree=&melody+$offset`, and `dur=1b*&durations/16` are all valid. Arithmetic on
 sequences is element-wise using the usual cycling and holding rules, scalars
 broadcast across sequence elements, and a rest propagates through arithmetic.
 
@@ -281,7 +296,9 @@ A local binding may override a global value for that command only, including
 `bpm`, `step`, `scale`, `root`, `mode`, `transpose`, `amp`, and `dur`. Builtin
 values are type-checked where they are used; meaningful conversions such as an
 integer to a number, an exact number to an integer, and string parsing into the
-expected type are allowed. Unknown variables are string-valued until consumed.
+expected type are allowed. An unbound builtin name expands to its declared
+default, so `step=$step/2` sees the inherited `step`. Unknown variables are
+string-valued until consumed.
 
 ### Commands
 
@@ -312,8 +329,9 @@ helper while a duplicate name is an error.
 
 - `pitch` (optional, default `A4`) is a note name (`C4`, `C#4`, `Db3`, or the
   alias `C-4`), a MIDI note number, or a base plus a per-step semitone offset
-  expression such as `C4+&0` or `C4+$offset`. A `.` is a rest. `pitch` and
-  `degree` are mutually exclusive; setting both on one command is an error.
+  expression such as `C4+&0` or `C4+$offset`. A `.` is a rest. It may also be a
+  time-varying source (see below). `pitch` and `degree` are mutually exclusive;
+  setting both on one command is an error.
 - `degree` (optional, alternative to `pitch`) selects a scale degree. It is a
   numeric expression or a base-36 sequence evaluated per step, and must produce
   a finite integer within `[-(2^53-1), 2^53-1]`; fractional results are errors.
@@ -329,48 +347,107 @@ helper while a duplicate name is an error.
   like any other sequence.
 - `amp` (optional, default `1.0`) is a numeric expression or a base-36 sequence
   where `0` is `0.0` and `z` is `1.0`. Expressions with slot references are
-  evaluated per step, so `amp=&0/2` halves each step's value.
-- `dur` (optional, default `1`) is the duration of each note as a numeric
-  expression or a base-36 sequence, expressed in multiples of the current
-  `step`. Unlike `pitch`, `degree`, and `transpose`, a duration sequence maps
-  each base-36 digit to its numeric value (`0` through `z` map to `0` through
-  `35`) and `.` is not a valid value; a duration sequence may still end in `|`
-  to hold its final value. `dur=&d/16` divides every resolved value by `16`.
-  Every resolved duration must be finite and strictly greater than zero; zero,
-  negative, rest, and non-finite results are errors, and durations are never
-  clipped or normalized. `dur` is currently accepted only by `sine`.
+  evaluated per step, so `amp=&0/2` halves each step's value. It may also be a
+  time-varying source (see below).
+- `dur` (optional, default the per-note `step`) is the absolute duration from a
+  note's onset to its release trigger, written as a typed duration expression.
+  A slot-backed `dur` is evaluated per note; a base-36 sequence maps each digit
+  to its numeric value (`0` through `z` map to `0` through `35`), `.` is not a
+  valid value, and a trailing `|` holds the final value. A duration sequence is
+  scaled with `dur=1b*&d` and divided with `dur=$step/2`. Every resolved
+  duration must be finite and strictly greater than zero. `dur` is currently
+  accepted only by `sine`.
+- `tie` (optional, default `0`) is a per-note base-36 value. Only base-36 `0`
+  is false; every other value (including a slot reference) is true, and `.` is
+  not a valid value. `tie=0` starts a new voice (except at an untied rest, which
+  starts none); a true `tie` continues the voice started by the preceding note.
 
 The computed MIDI value, after transpose, is clamped to `0..127` before
-frequency conversion. `root` itself is not independently clamped. A degree rest
-contributes silence while preserving the oscillator phase-continuity behavior.
+frequency conversion. `root` itself is not independently clamped.
 
 A command has one note per step of its longest slot-backed sequence among
-`pitch`, `degree`, `transpose`, `amp`, and `dur`; this is its *natural* length. A
-parameter without slots is a one-step constant, so a command with no slot
-references naturally has a single note. Each note lasts `dur` times the active
-`step`, defaulting to exactly one step. Note boundaries are cumulative: note `i`
-starts at `round((dur_0 + ... + dur_(i-1)) * step_seconds * sr)` samples, so
-fractional durations do not accumulate per-note rounding drift. A duration is
-strictly positive in logical time but may still span zero samples after
-rounding; such a note consumes its sequence position and logical time without
-emitting samples.
+`pitch`, `degree`, `transpose`, `amp`, `step`, `dur`, and `tie`, plus any
+sequences referenced by a source target or scale; this is its *natural* length.
+A parameter without slots is a one-step constant, so a command with no slot
+references naturally has a single note. The command's logical duration is the
+sum of its per-note `step` intervals, independent of `dur`: `dur` only controls
+when a note releases, so a note whose `dur` exceeds its `step` keeps sounding
+into the following notes. Note boundaries are cumulative: note `i` starts at
+`round((step_0 + ... + step_(i-1)) * sr)` samples, so fractional steps do not
+accumulate per-note rounding drift. A step is strictly positive in logical time
+but may still span zero samples after rounding; such a note consumes its
+sequence position and logical time without emitting samples.
 
 Every command in a pattern starts at that pattern's beginning and sums into the
-pattern's mix. The pattern's logical duration is the maximum natural logical
-duration of its commands. **Commands shorter than the pattern are extended to
-fill it:** their sequences (including slot values and `dur`) cycle from the
-start until they reach the pattern's end, so a short line repeats under a longer
-one instead of dropping out. A constant command therefore repeats one note per
-step, which at the default `dur` is a continuous tone. If the final cycle would
-extend past the pattern end, that note is clipped at the pattern boundary and
-does not lengthen the pattern. The rendered score mixes each pattern into the
-output at the cumulative logical time of all preceding patterns, measured as
-`round(score_time_seconds * sr)`, so fractional pattern durations do not
-accumulate rounding drift and a future effect tail can overlap the next
-pattern.
+pattern's mix. The pattern's logical duration is the maximum command logical
+duration. **Commands shorter than the pattern are extended to fill it:** their
+sequences cycle from the start until they reach the pattern's logical end, so a
+short line repeats under a longer one instead of dropping out. Filling stops at
+the logical end and never continues merely to cover a release tail. The rendered
+score mixes each pattern into the output at the cumulative logical time of all
+preceding patterns, measured as `round(score_time_seconds * sr)`, so fractional
+pattern durations do not accumulate rounding drift and a release tail can
+overlap the next pattern.
 
-The sine phase starts at zero, is continuous across pitch changes and rests, and
-advances with the most recent non-rest frequency during a rest.
+Each untied, non-rest note creates an independent **voice** whose sine phase
+starts at zero. Voices may overlap after later notes begin. A tied note updates
+the active voice's scalar controls at its onset without restarting its phase or
+its envelope. A tie group releases at the onset of its final note plus that
+note's `dur`; earlier tied-note durations are ignored. A tied first note, or a
+tied note immediately after an untied rest, is an error. An untied rest creates
+no voice and does not stop any voice that is already sounding. For a
+rest-capable parameter, a tied rest reuses the preceding value.
+
+### Time-varying sources
+
+A time-varying source is declared with a colon definition whose first token is
+a recognized constructor and recalled with `~NAME`:
+
+```text
+env: adsr attack=0.01s:lin decay=0.1s:exp sustain=0.7 release=0.2s:exp
+glide: slide dur=0.1s:lin
+```
+
+Sources share a namespace distinct from variables (`$`) and slots (`&`), so a
+source, a slot, and a variable may all be named `env`. A source declaration is
+resolved in the current command scope when the command is prepared, and each
+voice instantiates independent source state, so one envelope definition can
+drive many voices without sharing phase or lifecycle.
+
+`adsr` requires all four of `attack`, `decay`, `sustain`, and `release`.
+`attack`, `decay`, and `release` are duration expressions, each with an optional
+`:CURVE` suffix defaulting to `lin`; `sustain` is a finite level. The shape is
+`0 -> 1` during attack, `1 -> sustain` during decay, sustain until the gate
+closes at the voice's final `dur`, and `sustain -> 0` during release. If the
+gate closes during attack or decay, release begins immediately from the current
+value. The `exp` curve is the endpoint-safe ease-out
+`(1 - e^(-5t)) / (1 - e^(-5))`.
+
+`slide` requires `dur` (a duration with an optional curve). A slide is applied
+as a value modifier in the consuming parameter's type:
+
+```text
+pitch=~glide<C4      # arrive at C4 exactly at the tied onset
+pitch=~glide>C4      # leave C4 after the tied onset
+amp=~glide>0.5
+pitch=~glide<(&pitch+8)
+```
+
+`~s<target` is an arriving slide: on a tied note it begins before the note's
+onset and reaches the target exactly at that onset. `~s>target` is a departing
+slide: it begins at the tied onset and reaches the target after the configured
+duration. On the first note of a voice, and on any untied note, the slide
+resolves directly to its target with no interpolation. A tied rest holds the
+preceding target. An arriving slide must fit between the preceding onset and
+the current one; a departing slide must finish before the next onset, or before
+the voice's release trigger on the final note. The target is an ordinary scalar
+expression in the consuming parameter's type; parentheses delimit a compound
+target.
+
+A source may be scaled by a scalar expression, as in `amp=~env*$modamount`,
+which keeps the source graph fixed on a voice's first note while tied notes
+update the scalar controls it references. Envelope-envelope arithmetic and
+source-source arithmetic are not supported.
 
 ### Output
 
@@ -428,18 +505,13 @@ startup, but it may be removed and recreated later.
 ```text
 bpm=120 step=1b
 
-0: 450.452.451.450.
-1: 02
-: sine pitch=C4+&0 dur=1/2 amp=0.1
-: sine pitch=C3+&1 amp=0.4
+0: 01234567
+: sine pitch=C4+&0
 ```
 
-Two concurrent lines over eight half-second steps (four seconds) at 48 kHz,
-16-bit stereo. The upper line reads a soft half-step figure (E4 F4 with a
-passing C4, D4, C#4, then C4) with rests between phrases. The amp-0.4 pedal is
-only two notes long, so it cycles `C3 D3` to fill the pattern, demonstrating the
-short-line repetition rule. Run `lnc examples/first.ln -o examples/first.wav` to
-write it out.
+Eight half-second steps (four seconds) at 48 kHz, 16-bit stereo: a rising
+major-scale figure from C4. Run `lnc examples/first.ln -o examples/first.wav`
+to write it out.
 
 `examples/scales.ln` demonstrates the scale-degree features: named and custom
 scales, degree sequences, a `root` change, a mode, and a fractional
@@ -454,9 +526,20 @@ duration ends.
 selected phrase begun by `/`, and a terminating `.` that allows the rest of the
 file to hold unrelated material.
 
-`examples/durations.ln` demonstrates variable note durations: a duration
-sequence that shapes the length of each note, a fast arpeggio shorter than a
-step, and a trailing `|` that holds the final duration.
+`examples/durations.ln` demonstrates absolute note durations: a duration
+sequence that shapes how long each note rings, and a long pedal voice that
+overlaps a faster line.
 
 `examples/variables.ln` demonstrates user variables, dynamic global lookup,
 command-local helper bindings, and element-wise sequence arithmetic.
+
+`examples/voices.ln` demonstrates independent voices and ties: an untied note
+starts a fresh phase-zero voice while a tied note updates the active voice, and
+the command is split across physical lines with trailing backslashes.
+
+`examples/modulation.ln` demonstrates time-varying sources: an `adsr` envelope
+scaled by a scalar, and an arriving `slide` that each tied note follows to its
+target.
+
+`examples/multiline.ln` demonstrates backslash line continuation in a long
+command.
