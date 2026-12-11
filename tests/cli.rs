@@ -187,7 +187,9 @@ fn argument_errors_report_usage() {
 #[test]
 fn default_invocation_never_derives_a_wav() {
     let dir = tempfile::tempdir().unwrap();
-    let source = write_score(dir.path(), "song.ln", "ch=1 sr=8000\n: sine amp=0.5\n");
+    // Keep this playback-path smoke test silent when a real audio device is
+    // available.
+    let source = write_score(dir.path(), "song.ln", "ch=1 sr=8000\n: sine amp=0\n");
 
     // No audio device is required: playback may fail, but the input-derived
     // `song.wav` must never appear.
