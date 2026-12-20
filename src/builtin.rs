@@ -129,7 +129,7 @@ pub const BUILTINS: &[Builtin] = &[
         name: "transpose",
         ty: ValueType::Number,
         policy: ScopePolicy::GlobalOrLocal,
-        modulatable: false,
+        modulatable: true,
         default: Some("0"),
     },
     Builtin {
@@ -253,12 +253,12 @@ mod tests {
     }
 
     #[test]
-    fn only_pitch_and_amp_are_modulatable() {
+    fn pitch_amp_and_transpose_are_modulatable() {
         assert!(is_modulatable("pitch"));
         assert!(is_modulatable("amp"));
+        assert!(is_modulatable("transpose"));
         assert!(!is_modulatable("degree"));
         assert!(!is_modulatable("dur"));
-        assert!(!is_modulatable("transpose"));
         assert!(!is_modulatable("unknown"));
     }
 }

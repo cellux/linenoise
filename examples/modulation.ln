@@ -1,22 +1,30 @@
-# Envelopes, slides, and scalar modulation.
+# Envelopes, slides, and general signal expressions.
 #
-# A time-varying source is declared with `NAME: adsr ...` or `NAME: slide ...`
+# A time-varying source is declared with `~NAME: adsr ...` or `~NAME: slide ...`
 # and recalled with `~NAME`. Sources live in their own namespace, so a source
-# and an ordinary slot may share a spelling. The first note of a voice fixes
-# whether a parameter is source-driven or scalar; tied notes update the scalar
-# controls that the source graph references.
+# and an ordinary slot may share a spelling. Envelopes and slides are ordinary
+# operands in a signal expression: `~env`, `~glide<target`, scalars, and slots
+# combine with `+ - * /`, parentheses, and unary signs. A slide binds tightly to
+# its target, so a compound target is parenthesized.
+#
+# The first note of a voice fixes whether a parameter is source-driven or
+# scalar; tied notes update the scalar controls that the source graph
+# references.
 
 bpm=120 step=0.5b
 
-env: adsr attack=0.05s:lin decay=0.2s:exp sustain=0.5 release=0.4s:exp
-glide: slide dur=0.15s:lin
+~env: adsr attack=0.05s:lin decay=0.2s:exp sustain=0.5 release=0.4s:exp
+~glide: slide dur=0.15s:lin
 
 # A tied phrase: each tied note arrives at its target over a short slide while
-# the amplitude follows an ADSR envelope scaled by 0.4.
-notes: 0479
-ties: 0111
+# the amplitude follows an ADSR envelope scaled by 0.4. The pitch target is a
+# compound `C4+&notes` and the transpose adds a second, independent slide.
+&notes: 0479
+&ties: 0111
+&shift: 0002
 
-: sine pitch=~glide<C4+&notes \
+: sine pitch=~glide<(C4+&notes) \
+       transpose=~glide<&shift \
        tie=&ties \
        dur=0.5s \
        amp=~env*0.4

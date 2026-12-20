@@ -6,7 +6,7 @@
 
 bpm=120 step=1b
 
-melody: 02468
+&melody: 02468
 
 : sine pitch=C4+&melody \
        amp=0.25 \

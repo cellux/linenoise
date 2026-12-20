@@ -259,7 +259,7 @@ fn scale_degree_syntax_renders_to_wav() {
     let source = write_score(
         dir.path(),
         "scales.ln",
-        "bpm=120 step=1b sr=8000\nscale=minor root=D4 mode=1\n0: 0123456\n: sine degree=&0 amp=0.2\n",
+        "bpm=120 step=1b sr=8000\nscale=minor root=D4 mode=1\n&0: 0123456\n: sine degree=&0 amp=0.2\n",
     );
     let destination = dir.path().join("scales.wav");
 
@@ -306,7 +306,7 @@ fn shorter_concurrent_command_cycles_to_fill_the_pattern() {
     let source = write_score(
         dir.path(),
         "loop.ln",
-        "bpm=120 step=0.5b sr=8000\n0: 450.452.451.450.\n1: 02\n: sine pitch=C4+&0 dur=0.25s amp=0.1\n: sine pitch=C3+&1 amp=0.4\n",
+        "bpm=120 step=0.5b sr=8000\n&0: 450.452.451.450.\n&1: 02\n: sine pitch=C4+&0 dur=0.25s amp=0.1\n: sine pitch=C3+&1 amp=0.4\n",
     );
     let wav = dir.path().join("loop.wav");
 
@@ -455,7 +455,7 @@ fn absolute_durations_render_to_wav() {
     let source = write_score(
         dir.path(),
         "durations.ln",
-        "bpm=120 step=1b sr=8000\n0: 0470\n1: 1234\n: sine pitch=C4+&0 dur=0.25b*&1 amp=0.2\n",
+        "bpm=120 step=1b sr=8000\n&0: 0470\n&1: 1234\n: sine pitch=C4+&0 dur=0.25b*&1 amp=0.2\n",
     );
     let destination = dir.path().join("durations.wav");
     let output = run(&[
@@ -491,12 +491,12 @@ fn dur_one_matches_default_in_wav_output() {
     let plain = write_score(
         dir.path(),
         "plain.ln",
-        "bpm=120 step=1b sr=8000\n0: 0470\n: sine pitch=C4+&0 amp=0.3\n",
+        "bpm=120 step=1b sr=8000\n&0: 0470\n: sine pitch=C4+&0 amp=0.3\n",
     );
     let explicit = write_score(
         dir.path(),
         "explicit.ln",
-        "bpm=120 step=1b sr=8000\n0: 0470\n: sine pitch=C4+&0 dur=$step amp=0.3\n",
+        "bpm=120 step=1b sr=8000\n&0: 0470\n: sine pitch=C4+&0 dur=$step amp=0.3\n",
     );
     let plain_wav = dir.path().join("plain.wav");
     let explicit_wav = dir.path().join("explicit.wav");
@@ -586,7 +586,7 @@ fn envelope_release_tails_extend_the_wav() {
     let source = write_score(
         dir.path(),
         "env.ln",
-        "bpm=120 step=1b sr=8000\nenv: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.5s:lin\n: sine pitch=C4 dur=0.5s amp=~env\n",
+        "bpm=120 step=1b sr=8000\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.5s:lin\n: sine pitch=C4 dur=0.5s amp=~env\n",
     );
     let wav = dir.path().join("env.wav");
     let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
@@ -602,7 +602,7 @@ fn tied_voices_render_to_wav() {
     let source = write_score(
         dir.path(),
         "ties.ln",
-        "bpm=120 step=1b sr=8000\n0: 012\nt: 011\n: sine pitch=C4+&0 tie=&t amp=0.4\n",
+        "bpm=120 step=1b sr=8000\n&0: 012\n&t: 011\n: sine pitch=C4+&0 tie=&t amp=0.4\n",
     );
     let wav = dir.path().join("ties.wav");
     let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
@@ -621,7 +621,7 @@ fn variables_and_command_local_overrides_render_to_wav() {
     let source = write_score(
         dir.path(),
         "vars.ln",
-        "bpm=120 step=1b sr=8000\ntempo=60\n0: 01\n: sine pitch=C4+&0 bpm=$tempo amp=0.4\n\n: sine pitch=C4 amp=0.4\n",
+        "bpm=120 step=1b sr=8000\ntempo=60\n&0: 01\n: sine pitch=C4+&0 bpm=$tempo amp=0.4\n\n: sine pitch=C4 amp=0.4\n",
     );
     let wav = dir.path().join("vars.wav");
     let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
@@ -631,5 +631,43 @@ fn variables_and_command_local_overrides_render_to_wav() {
     assert_eq!(reader.spec().sample_rate, 8000);
     // First pattern: two one-second steps (local bpm=60) = 16000 samples.
     // Second pattern: one half-second step = 4000 samples, starting at 16000.
+    assert_eq!(reader.duration(), 20_000);
+}
+
+#[test]
+fn bare_colon_definitions_are_rejected_with_a_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_score(
+        dir.path(),
+        "bare.ln",
+        "bpm=120 step=1b sr=8000\n0: 0123\n: sine pitch=C4+&0 amp=0.4\n",
+    );
+    let output = run(&[source.to_str().unwrap()]);
+    assert!(!output.status.success());
+    let message = stderr(&output);
+    assert!(message.contains("bare.ln:2:"), "stderr: {message}");
+    assert!(
+        message.contains("bare colon definition"),
+        "stderr: {message}"
+    );
+}
+
+#[test]
+fn general_signal_expressions_render_to_wav() {
+    let dir = tempfile::tempdir().unwrap();
+    // A slot-backed pitch target, a modulatable transpose, and an amp envelope
+    // scaled by a slot combine into one signal expression.
+    let source = write_score(
+        dir.path(),
+        "signal.ln",
+        "bpm=120 step=1b sr=8000\n&notes: 0479\n&ties: 0111\n&shift: 0002\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.5s:lin\n~glide: slide dur=0.25s:lin\n: sine pitch=~glide<(C4+&notes) transpose=~glide<&shift tie=&ties amp=~env*0.4\n",
+    );
+    let wav = dir.path().join("signal.wav");
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let reader = hound::WavReader::open(&wav).unwrap();
+    assert_eq!(reader.spec().sample_rate, 8000);
+    // Four 0.5 s steps = 2 s, plus a 0.5 s release tail = 2.5 s.
     assert_eq!(reader.duration(), 20_000);
 }

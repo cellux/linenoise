@@ -8,8 +8,8 @@
 bpm=120 step=1b
 
 # Five onsets grouped by `ties` into two voices: notes 1-3 and notes 4-5.
-melody: 02468
-ties: 01101
+&melody: 02468
+&ties: 01101
 
 : sine pitch=C4+&melody \
        dur=0.3s \

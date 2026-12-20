@@ -14,9 +14,9 @@ y=$x
 x=2
 
 # A slot is a sequence; `&levels` is halved element-wise by the amp expression.
-levels: z00z
+&levels: z00z
 
-0: 0123456789ab
+&0: 0123456789ab
 : sine pitch=C4+&0 amp=&levels/2
 
 # Command-local bindings: `base` and `offset` are helpers read by `pitch`, and

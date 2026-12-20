@@ -36,13 +36,13 @@ pub enum Statement {
         line: usize,
         assignments: Vec<(String, String)>,
     },
-    /// `NAME: VALUE` ordinary sequence slot definition.
+    /// `&NAME: VALUE` ordinary sequence slot definition.
     Slot {
         line: usize,
         name: String,
         value: String,
     },
-    /// `NAME: CONSTRUCTOR ...` time-varying source declaration.
+    /// `~NAME: CONSTRUCTOR ...` time-varying source declaration.
     Source {
         line: usize,
         name: String,
@@ -152,43 +152,57 @@ pub fn parse(source: &str) -> Result<Vec<Item>> {
         if let Some(colon) = trimmed.find(':') {
             let equals = trimmed.find('=');
             if equals.is_none_or(|e| colon < e) {
-                let name = &trimmed[..colon];
-                if !is_identifier(name) {
-                    return Err(Error::at(line, format!("invalid slot name '{}'", name)));
-                }
+                let head = &trimmed[..colon];
                 let value = trimmed[colon + 1..].trim().to_string();
-                if is_source_constructor(&value) {
-                    items.push(Item::Statement(Statement::Source {
-                        line,
-                        name: name.to_string(),
-                        value,
-                    }));
-                } else if value.split_whitespace().count() > 1 {
-                    return Err(Error::at(
-                        line,
-                        format!("unknown source constructor in '{}'", value),
-                    ));
-                } else {
+                if let Some(name) = head.strip_prefix('&') {
+                    if !is_identifier(name) {
+                        return Err(Error::at(line, format!("invalid slot name '{}'", name)));
+                    }
                     items.push(Item::Statement(Statement::Slot {
                         line,
                         name: name.to_string(),
                         value,
                     }));
+                    continue;
                 }
-                continue;
+                if let Some(name) = head.strip_prefix('~') {
+                    if !is_identifier(name) {
+                        return Err(Error::at(line, format!("invalid source name '{}'", name)));
+                    }
+                    match value.split_whitespace().next() {
+                        Some(token) if SOURCE_CONSTRUCTORS.contains(&token) => {
+                            items.push(Item::Statement(Statement::Source {
+                                line,
+                                name: name.to_string(),
+                                value,
+                            }));
+                        }
+                        Some(_) => {
+                            return Err(Error::at(
+                                line,
+                                format!("unknown source constructor in '{}'", value),
+                            ))
+                        }
+                        None => {
+                            return Err(Error::at(line, "empty source declaration"));
+                        }
+                    }
+                    continue;
+                }
+                // A bare `NAME:` definition is reserved for future
+                // instrument/effect blocks. Slots and sources are sigiled.
+                return Err(Error::at(
+                    line,
+                    format!(
+                        "bare colon definition '{}:' is not allowed; use '&{}:' for a sequence slot or '~{}:' for a time-varying source",
+                        head, head, head
+                    ),
+                ));
             }
         }
         items.push(Item::Statement(parse_settings(trimmed, line)?));
     }
     Ok(items)
-}
-
-/// True when the first whitespace-separated token is a source constructor.
-fn is_source_constructor(value: &str) -> bool {
-    value
-        .split_whitespace()
-        .next()
-        .is_some_and(|token| SOURCE_CONSTRUCTORS.contains(&token))
 }
 
 fn parse_settings(text: &str, line: usize) -> Result<Statement> {
@@ -315,7 +329,7 @@ mod tests {
 
     #[test]
     fn parses_statements() {
-        let source = "# comment\n\nbpm=120 step=1b\n0: 01234567\n: sine pitch=C4+$0\n";
+        let source = "# comment\n\nbpm=120 step=1b\n&0: 01234567\n: sine pitch=C4+$0\n";
         let items = parse(source).unwrap();
         assert_eq!(items.len(), 4);
         // The blank line on line 2 is retained as a separator.
@@ -469,7 +483,7 @@ mod tests {
     fn arbitrary_identifiers_are_accepted() {
         // Names may exceed four characters, start with a digit, and use
         // uppercase letters and underscores. Case is significant.
-        let items = parse("Abc_9=1\nlong_slot_name: 012\n0abc: 1\nA: 2\na: 3\n").unwrap();
+        let items = parse("Abc_9=1\n&long_slot_name: 012\n&0abc: 1\n&A: 2\n&a: 3\n").unwrap();
         assert_eq!(items.len(), 5);
         match &items[3] {
             Item::Statement(Statement::Slot { name, .. }) => assert_eq!(name, "A"),
@@ -545,14 +559,14 @@ mod tests {
     fn escaped_backslash_does_not_continue() {
         // An even number of trailing backslashes is not a continuation, so the
         // next line stays a separate statement.
-        let items = parse("a: 1\\\\\n: sine\n").unwrap();
+        let items = parse("&a: 1\\\\\n: sine\n").unwrap();
         assert_eq!(items.len(), 2);
     }
 
     #[test]
     fn source_declarations_are_classified() {
         let items = parse(
-            "levels: 0123\nenv: adsr attack=0.01s:lin decay=0.1s:exp sustain=0.7 release=0.2s:exp\ns: slide dur=0.1s:lin\n",
+            "&levels: 0123\n~env: adsr attack=0.01s:lin decay=0.1s:exp sustain=0.7 release=0.2s:exp\n~s: slide dur=0.1s:lin\n",
         )
         .unwrap();
         assert_eq!(items.len(), 3);
@@ -572,9 +586,59 @@ mod tests {
 
     #[test]
     fn spaced_unknown_constructors_are_rejected() {
-        let err = parse("x: wibble a=1\n").unwrap_err();
+        let err = parse("~x: wibble a=1\n").unwrap_err();
         assert_eq!(err.line, Some(1));
-        // A single unknown token is still an ordinary slot (validated lazily).
-        assert!(parse("x: wibble\n").is_ok());
+        assert!(err.message.contains("unknown source constructor"));
+        let err = parse("~x: wibble\n").unwrap_err();
+        assert_eq!(err.line, Some(1));
+        assert!(err.message.contains("unknown source constructor"));
+    }
+
+    #[test]
+    fn bare_colon_definitions_are_rejected() {
+        for source in [
+            "0: 0123\n",
+            "env: adsr attack=0s:lin\n",
+            "pad:\n",
+            "foo: 1\n",
+        ] {
+            let err = parse(source).unwrap_err();
+            assert_eq!(err.line, Some(1), "source {source:?}");
+            assert!(
+                err.message.contains("bare colon definition"),
+                "source {source:?}: {}",
+                err.message
+            );
+        }
+    }
+
+    #[test]
+    fn sigiled_definitions_validate_names_and_bodies() {
+        for source in [
+            "&: 0123\n",
+            "~: adsr attack=0s:lin\n",
+            "&a b: 0123\n",
+            "~a b: adsr\n",
+        ] {
+            let err = parse(source).unwrap_err();
+            assert_eq!(err.line, Some(1), "source {source:?}");
+        }
+        let err = parse("~env: unknown a=1\n").unwrap_err();
+        assert!(err.message.contains("unknown source constructor"));
+        let err = parse("~env:\n").unwrap_err();
+        assert!(err.message.contains("empty source declaration"));
+        // Slot bodies are validated lazily when consumed.
+        assert!(parse("&a: 0123\n").is_ok());
+    }
+
+    #[test]
+    fn settings_values_may_contain_colons() {
+        let items = parse("seg=0.1s:lin\na=1 seg=0.2s:exp\n").unwrap();
+        assert_eq!(items.len(), 2);
+        for item in &items {
+            assert!(matches!(item, Item::Statement(Statement::Settings { .. })));
+        }
+        // A colon before the first `=` is still a colon definition.
+        assert!(parse("a:1=2\n").is_err());
     }
 }

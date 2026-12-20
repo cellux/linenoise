@@ -102,137 +102,90 @@ pub fn parse_slot_seq(value: &str, kind: SeqKind, line: usize) -> Result<SlotSeq
     Ok(SlotSeq { values, cycling })
 }
 
-/// A parsed `pitch` parameter.
-#[derive(Debug, Clone, PartialEq)]
-pub enum PitchSpec {
-    /// A constant rest.
-    Rest,
-    /// A base MIDI note plus a per-step semitone offset expression.
-    Expr { base: f64, offset: Expr },
-}
-
-impl PitchSpec {
-    /// The distinct slot references contained in this parameter, in order.
-    pub fn slots(&self) -> Vec<String> {
-        match self {
-            PitchSpec::Rest => Vec::new(),
-            PitchSpec::Expr { offset, .. } => offset.slots(),
-        }
-    }
-}
-
-/// Parse a `pitch` value into a base note plus offset expression.
+/// Parse a note literal beginning at `pos`.
 ///
-/// A leading case-insensitive note name (`C4`, `C#4`, `Db3`, `C-4`) or an
-/// unsigned integer (a MIDI note number) forms the base. Anything else is
-/// treated as an offset expression from the default concert pitch `A4`.
-pub fn parse_pitch(value: &str, line: usize) -> Result<PitchSpec> {
-    if value == "." {
-        return Ok(PitchSpec::Rest);
-    }
-
-    match parse_base(value, line)? {
-        Some((base, len)) => {
-            let rest = &value[len..];
-            if rest.is_empty() {
-                Ok(PitchSpec::Expr {
-                    base,
-                    offset: Expr::Num(0.0),
-                })
-            } else if rest.starts_with('+') || rest.starts_with('-') {
-                let offset = expr::parse_expr(rest, line)?;
-                Ok(PitchSpec::Expr { base, offset })
-            } else {
-                Err(Error::at(
-                    line,
-                    format!(
-                        "unexpected '{}' after pitch base",
-                        rest.chars().next().unwrap()
-                    ),
-                ))
-            }
-        }
-        None => {
-            let offset = expr::parse_expr(value, line)?;
-            Ok(PitchSpec::Expr { base: 69.0, offset })
-        }
-    }
-}
-
-/// Parse a leading absolute pitch base.
+/// A note literal is a case-insensitive letter `A`-`G`, an optional accidental
+/// (`#`, `b`, or `B`), an optional `-` separator alias (`C-4` equals `C4`),
+/// and one or more ASCII digits for the octave. The MIDI value is
+/// `(octave + 1) * 12 + pitch_class`. Returns the value and the position after
+/// the literal, or `None` when `pos` does not start with a note letter.
 ///
-/// Returns the absolute MIDI value and the number of bytes consumed, or `None`
-/// when the value does not begin with a note name or unsigned MIDI number.
-/// Note-name letters and flat accidentals are case-insensitive.
-fn parse_base(value: &str, line: usize) -> Result<Option<(f64, usize)>> {
-    let bytes = value.as_bytes();
-    let mut pos = 0usize;
-
-    let Some(&first) = bytes.first() else {
+/// A note letter that is not followed by a valid octave is an error rather than
+/// `None`, so `C` and `C#` are rejected instead of silently parsed as something
+/// else.
+pub fn try_parse_note_literal(
+    bytes: &[u8],
+    mut pos: usize,
+    line: usize,
+) -> Result<Option<(f64, usize)>> {
+    let Some(&first) = bytes.get(pos) else {
         return Ok(None);
     };
-
     let first = first.to_ascii_uppercase();
-    if (b'A'..=b'G').contains(&first) {
-        let mut pitch_class = match first {
-            b'C' => 0,
-            b'D' => 2,
-            b'E' => 4,
-            b'F' => 5,
-            b'G' => 7,
-            b'A' => 9,
-            b'B' => 11,
-            _ => unreachable!(),
-        };
-        pos += 1;
-        if let Some(&accidental) = bytes.get(pos) {
-            if accidental == b'#' || accidental == b'b' || accidental == b'B' {
-                pitch_class += if accidental == b'#' { 1 } else { -1 };
-                pos += 1;
-            }
-        }
-        // `C-4` is an accepted alias for `C4`.
-        if bytes.get(pos) == Some(&b'-') {
-            pos += 1;
-        }
-        let octave_start = pos;
-        while matches!(bytes.get(pos), Some(c) if c.is_ascii_digit()) {
-            pos += 1;
-        }
-        if pos == octave_start {
-            return Err(Error::at(line, "expected an octave number in note name"));
-        }
-        let octave: i64 = value[octave_start..pos]
-            .parse()
-            .map_err(|_| Error::at(line, "invalid octave number"))?;
-        let midi = ((octave + 1) * 12 + pitch_class as i64) as f64;
-        Ok(Some((midi, pos)))
-    } else if first.is_ascii_digit() {
-        let number_start = pos;
-        while matches!(bytes.get(pos), Some(c) if c.is_ascii_digit()) {
-            pos += 1;
-        }
-        let midi: i64 = value[number_start..pos]
-            .parse()
-            .map_err(|_| Error::at(line, "invalid MIDI note number"))?;
-        Ok(Some((midi as f64, pos)))
-    } else {
-        Ok(None)
+    if !(b'A'..=b'G').contains(&first) {
+        return Ok(None);
     }
+    let mut pitch_class = match first {
+        b'C' => 0,
+        b'D' => 2,
+        b'E' => 4,
+        b'F' => 5,
+        b'G' => 7,
+        b'A' => 9,
+        b'B' => 11,
+        _ => unreachable!(),
+    };
+    pos += 1;
+    if let Some(&accidental) = bytes.get(pos) {
+        if accidental == b'#' || accidental == b'b' || accidental == b'B' {
+            pitch_class += if accidental == b'#' { 1 } else { -1 };
+            pos += 1;
+        }
+    }
+    // `C-4` is an accepted alias for `C4`.
+    if bytes.get(pos) == Some(&b'-') {
+        pos += 1;
+    }
+    let octave_start = pos;
+    while matches!(bytes.get(pos), Some(c) if c.is_ascii_digit()) {
+        pos += 1;
+    }
+    if pos == octave_start {
+        return Err(Error::at(line, "expected an octave number in note name"));
+    }
+    let octave: i64 = std::str::from_utf8(&bytes[octave_start..pos])
+        .expect("ascii digits")
+        .parse()
+        .map_err(|_| Error::at(line, "invalid octave number"))?;
+    let midi = ((octave + 1) * 12 + pitch_class as i64) as f64;
+    Ok(Some((midi, pos)))
 }
 
 /// Parse a complete absolute pitch base for a `root` setting.
 ///
-/// Accepts the same note-name and unsigned-MIDI syntax as a pitch base, but
-/// requires the whole value to be consumed. The result is not range-clamped.
+/// Accepts a complete note name or an unsigned MIDI integer. The result is not
+/// range-clamped.
 pub fn parse_root(value: &str, line: usize) -> Result<f64> {
-    match parse_base(value, line)? {
-        Some((base, len)) if len == value.len() => Ok(base),
-        _ => Err(Error::at(
+    let bytes = value.as_bytes();
+    if let Some((midi, len)) = try_parse_note_literal(bytes, 0, line)? {
+        if len == bytes.len() {
+            return Ok(midi);
+        }
+        return Err(Error::at(
             line,
             "root must be a complete note name or MIDI note number",
-        )),
+        ));
     }
+    if !bytes.is_empty() && bytes.iter().all(|byte| byte.is_ascii_digit()) {
+        return value
+            .parse::<i64>()
+            .map(|midi| midi as f64)
+            .map_err(|_| Error::at(line, "invalid MIDI note number"));
+    }
+    Err(Error::at(
+        line,
+        "root must be a complete note name or MIDI note number",
+    ))
 }
 
 /// A per-step numeric parameter (degree, transpose, or tie) that may be a rest.
@@ -676,63 +629,6 @@ pub enum SlideDir {
     Departing,
 }
 
-/// A source reference in a parameter value, before the declaration is resolved.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SourceApp {
-    pub name: String,
-    /// `Some` for a slide application: the direction and the raw target text.
-    pub slide: Option<(SlideDir, String)>,
-    /// An optional scalar scale factor for an envelope source.
-    pub scale: Option<Expr>,
-}
-
-/// Parse a parameter value that begins with `~name`.
-pub fn parse_source_app(value: &str, line: usize) -> Result<SourceApp> {
-    let rest = value
-        .strip_prefix('~')
-        .ok_or_else(|| Error::at(line, "expected a source reference after '~'"))?;
-    let name_end = rest
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .unwrap_or(rest.len());
-    if name_end == 0 {
-        return Err(Error::at(line, "expected a source name after '~'"));
-    }
-    let name = rest[..name_end].to_string();
-    let tail = &rest[name_end..];
-    if let Some(target) = tail.strip_prefix('<') {
-        return Ok(SourceApp {
-            name,
-            slide: Some((SlideDir::Arriving, target.trim().to_string())),
-            scale: None,
-        });
-    }
-    if let Some(target) = tail.strip_prefix('>') {
-        return Ok(SourceApp {
-            name,
-            slide: Some((SlideDir::Departing, target.trim().to_string())),
-            scale: None,
-        });
-    }
-    if tail.is_empty() {
-        return Ok(SourceApp {
-            name,
-            slide: None,
-            scale: None,
-        });
-    }
-    if let Some(scale) = tail.strip_prefix('*') {
-        return Ok(SourceApp {
-            name,
-            slide: None,
-            scale: Some(expr::parse_expr(scale, line)?),
-        });
-    }
-    Err(Error::at(
-        line,
-        format!("unexpected '{}' after a source reference", tail),
-    ))
-}
-
 /// Convert a MIDI note number to frequency in Hz (A4 = 69 = 440 Hz).
 pub fn midi_to_freq(midi: f64) -> f64 {
     440.0 * 2f64.powf((midi - 69.0) / 12.0)
@@ -798,51 +694,38 @@ mod tests {
         assert!(parse_slot_seq("|", SeqKind::Duration, 1).is_err());
     }
 
-    #[test]
-    fn note_names() {
-        let a4 = parse_pitch("A4", 1).unwrap();
-        assert_eq!(
-            a4,
-            PitchSpec::Expr {
-                base: 69.0,
-                offset: Expr::Num(0.0)
-            }
-        );
-        assert_eq!(
-            parse_pitch("C4", 1).unwrap(),
-            parse_pitch("C-4", 1).unwrap()
-        );
-        assert_eq!(
-            parse_pitch("C#4", 1).unwrap(),
-            parse_pitch("Db4", 1).unwrap()
-        );
-        assert_eq!(parse_pitch("c3", 1).unwrap(), parse_pitch("C3", 1).unwrap());
-        assert_eq!(
-            parse_pitch("c-3", 1).unwrap(),
-            parse_pitch("C-3", 1).unwrap()
-        );
-        assert_eq!(
-            parse_pitch("g#5", 1).unwrap(),
-            parse_pitch("G#5", 1).unwrap()
-        );
-        assert_eq!(
-            parse_pitch("dB3", 1).unwrap(),
-            parse_pitch("Db3", 1).unwrap()
-        );
-        match parse_pitch("C4+12", 1).unwrap() {
-            PitchSpec::Expr { base, .. } => assert_eq!(base, 60.0),
-            _ => panic!(),
-        }
+    fn note(source: &str) -> f64 {
+        let bytes = source.as_bytes();
+        let (midi, len) = try_parse_note_literal(bytes, 0, 1).unwrap().unwrap();
+        assert_eq!(len, bytes.len());
+        midi
     }
 
     #[test]
-    fn midi_bases_and_default() {
-        assert_eq!(parse_pitch("69", 1).unwrap(), parse_pitch("A4", 1).unwrap());
-        match parse_pitch("&0", 1).unwrap() {
-            PitchSpec::Expr { base, .. } => assert_eq!(base, 69.0),
-            _ => panic!(),
-        }
-        assert_eq!(parse_pitch(".", 1).unwrap(), PitchSpec::Rest);
+    fn note_literals_are_case_insensitive_and_midi_valued() {
+        assert_eq!(note("A4"), 69.0);
+        assert_eq!(note("C4"), 60.0);
+        assert_eq!(note("C-4"), 60.0);
+        assert_eq!(note("C#4"), 61.0);
+        assert_eq!(note("Db4"), 61.0);
+        assert_eq!(note("c3"), note("C3"));
+        assert_eq!(note("c-3"), note("C-3"));
+        assert_eq!(note("g#5"), note("G#5"));
+        assert_eq!(note("dB3"), note("Db3"));
+        assert_eq!(note("BB3"), note("Bb3"));
+    }
+
+    #[test]
+    fn note_literals_report_partial_consumption() {
+        // `C4-1` consumes only `C4`, leaving `-1` for the surrounding grammar.
+        let bytes = b"C4-1";
+        let (midi, len) = try_parse_note_literal(bytes, 0, 1).unwrap().unwrap();
+        assert_eq!(midi, 60.0);
+        assert_eq!(len, 2);
+        // A note letter without an octave is an error, not a non-match.
+        assert!(try_parse_note_literal(b"C", 0, 1).is_err());
+        assert!(try_parse_note_literal(b"C#", 0, 1).is_err());
+        assert!(try_parse_note_literal(b"x", 0, 1).unwrap().is_none());
     }
 
     #[test]
@@ -929,34 +812,5 @@ mod tests {
         let (_, curve) = parse_duration_curve("0.1s", 1).unwrap();
         assert_eq!(curve, Curve::Lin);
         assert!(parse_duration_curve("0.1s:bounce", 1).is_err());
-    }
-
-    #[test]
-    fn source_applications() {
-        let env = parse_source_app("~env", 1).unwrap();
-        assert_eq!(env.name, "env");
-        assert!(env.slide.is_none());
-        assert!(env.scale.is_none());
-
-        let scaled = parse_source_app("~env*0.5", 1).unwrap();
-        assert!(scaled.scale.is_some());
-
-        let arriving = parse_source_app("~s<C4", 1).unwrap();
-        assert_eq!(arriving.slide, Some((SlideDir::Arriving, "C4".to_string())));
-
-        let compound = parse_source_app("~s<(&pitch+8)", 1).unwrap();
-        assert_eq!(
-            compound.slide,
-            Some((SlideDir::Arriving, "(&pitch+8)".to_string()))
-        );
-
-        let departing = parse_source_app("~s>0.5", 1).unwrap();
-        assert_eq!(
-            departing.slide,
-            Some((SlideDir::Departing, "0.5".to_string()))
-        );
-
-        assert!(parse_source_app("~", 1).is_err());
-        assert!(parse_source_app("~env+1", 1).is_err());
     }
 }
