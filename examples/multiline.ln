@@ -2,12 +2,36 @@
 #
 # A trailing unescaped backslash joins the next physical line into the same
 # logical line; the backslash and the newline become a single space. This lets
-# long commands and assignments span several physical source lines.
+# long settings, signal declarations, and commands span several physical lines.
 
-bpm=120 step=1b
+bpm=118 \
+step=0.25b \
+scale=major \
+root=F4
 
-&melody: 02468
+~keys: env attack=8ms \
+           decay=260ms:exp \
+           sustain=0.35 \
+           release=140ms:exp
+~bass: env attack=5ms \
+           decay=160ms:exp \
+           sustain=0.55 \
+           release=90ms:exp
 
-: sine pitch=C4+&melody \
-       amp=0.25 \
-       dur=0.5b
+&melody:   4.5.7.9.7.5.4.2.0.2.4.7.5.4.2...
+&harmony:  0.2.4.5.4.2.0...0...2...4...2...
+&bassline: 0...0...3...3...4...4...0...0...
+&vel:      z8c8z8c8a8c8z888
+
+: sine degree=&melody \
+       root=F4 \
+       dur=0.45b \
+       amp=~keys*&vel*0.26
+: sine degree=&harmony \
+       root=F3 \
+       dur=0.6b \
+       amp=~keys*0.16
+: sine degree=&bassline \
+       root=F2 \
+       dur=0.9b \
+       amp=~bass*0.28

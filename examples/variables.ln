@@ -1,33 +1,45 @@
-# Variables, scopes, and sequence arithmetic.
+# Variables, scopes, slot prefixes, holding slots, and sequence arithmetic.
 #
-# Settings and user variables share the NAME=VALUE syntax. Variable names are
-# case-sensitive identifiers over `[A-Za-z0-9_]+` and are recalled with `$`,
-# while slot sequences are recalled with `&`. A command's local bindings
-# disappear after it and may override a global for that command only.
+# Theme and variations built from reusable helper variables: dynamic global
+# expansion (`y=$x`), command-local shadowing (`amp=$amp/2`), element-wise
+# sequence arithmetic (`&levels/2`, `&mel+&shift`), non-cycling holding slots
+# (`|`), command slot prefixes (`:v`), local `bpm` overrides, and braced
+# `${name}` / nested `${a=${b=default}}` expansion.
 
-bpm=120 step=1b
+bpm=116 step=0.5b
+
+~pluck: env attack=5ms decay=240ms:exp
+~warm:  env attack=15ms decay=200ms:exp sustain=0.55 release=120ms:exp
 
 # Global helpers. `y` stores `$x` and re-reads the current `x` when used, so it
-# sees the value at the point of use rather than at assignment.
-x=1
+# sees `x=12` (an octave) rather than `x=5`.
+x=5
 y=$x
-x=2
+x=12
 
-# A slot is a sequence; `&levels` is halved element-wise by the amp expression.
-&levels: z00z
-
-&0: 0123456789ab
-: sine pitch=C4+&0 amp=&levels/2
+# Element-wise sequence arithmetic: `&levels/2` scales dynamic accents while
+# `&mel` plays a lively D-minor motif over a warm bass.
+&levels: z9g7z9c7z9g7z8a6
+&0:      037a730258c8730.
+&bass:   0...5...7...0...
+: sine pitch=D4+&0    dur=0.45b amp=~pluck*&levels/2*0.6
+: sine pitch=D2+&bass dur=1.8b  amp=~warm*0.26
 
 # Command-local bindings: `base` and `offset` are helpers read by `pitch`, and
-# the local `amp` captures the global `amp` it shadows. None of these leak into
-# the next command.
-amp=0.4
-: sine base=C4 offset=7 pitch=$base+$offset amp=$amp/2 transpose=$y
+# the local `amp` captures the global `amp` it shadows. A counter-voice enters
+# an octave above via `$y`.
+amp=0.48
+: sine base=D4 offset=7 pitch=$base+$offset+&0 dur=0.45b amp=~pluck*$amp/2
+: sine pitch=D3+&0 transpose=$y dur=0.45b amp=~pluck*0.18
+: sine pitch=D2+&bass dur=1.8b amp=~warm*0.26
 
-# Non-cycling holding slot (`|` holds the final digit), command slot prefix
-# (`:v` resolves `&mel` to `&vmel`), sequence-with-sequence arithmetic, local
-# `bpm` override, and braced `${name}` / nested `${a=${b=default}}` expansion.
-&vmel: 047|
-&vshift: 00050
-:v sine bpm=150 pitch=C4+&mel+&shift amp=${gain=${fallback=0.25}} transpose=${y}
+# Variation finale: non-cycling holding slot (`|` holds the final pitch of
+# `&vmel`), command slot prefix (`:v` resolves `&mel` -> `&vmel`, `&shift` ->
+# `&vshift`), sequence-with-sequence arithmetic (`&mel+&shift`), local `bpm=150`
+# double-time feel, and braced `${name}` / nested `${gain=${fallback=...}}`.
+&vmel:   037ac|
+&vshift: 0000002320235320
+&vbass:  0...0...5...7...
+:v sine bpm=150 pitch=D4+&mel+&shift dur=0.45b amp=~pluck*${gain=${fallback=0.28}}
+:v sine bpm=150 pitch=D3+&mel        dur=0.45b amp=~pluck*0.18 transpose=${y}
+:v sine bpm=150 pitch=D2+&bass       dur=1.6b  amp=~warm*0.26

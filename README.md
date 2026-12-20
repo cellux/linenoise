@@ -624,58 +624,65 @@ input must exist at startup, but it may be removed and recreated later.
 `examples/first.ln`:
 
 ```text
-bpm=120 step=1b
+# A first score: a shimmering Cmaj9 arpeggio over a warm bass drone.
 
-&0: 01234567
-: sine pitch=C4+&0
+bpm=112 step=0.5b
+~bell: env attack=8ms decay=420ms:exp
+~pad:  env attack=60ms decay=250ms:exp sustain=0.65 release=200ms:exp
+
+&arp:  047be747047bge74
+&bass: 0...7...9...5...
+
+: sine pitch=C4+&arp  dur=0.45b amp=~bell*0.32
+: sine pitch=C3+&bass dur=1.9b  amp=~pad*0.24
 ```
 
-Eight half-second steps (four seconds) at 48 kHz, 16-bit stereo: a rising
-major-scale figure from C4. Run `lnc examples/first.ln -o examples/first.wav`
-to write it out.
+Sixteen eighth-note steps at 48 kHz, 16-bit stereo: a shimmering Cmaj9 arpeggio
+over a warm bass drone. Run `lnc examples/first.ln -o examples/first.wav` to
+write it out.
 
-`examples/scales.ln` demonstrates the scale-degree features: named and custom
-scales, degree sequences, a `root` change, a mode, and a fractional
-`transpose`.
+`examples/scales.ln` demonstrates a modal journey across named scales, an alias
+(`mp`), a custom scale, numeric and named `root` changes, modes, pitch
+spellings (accidentals, `C-4`, MIDI numbers), and fractional `transpose`.
 
-`examples/patterns.ln` demonstrates two sequential patterns separated by a
-blank line. The first is a two-step C-major third; the second is a four-step
-C-major seventh an octave up, beginning where the first pattern's logical
-duration ends.
+`examples/patterns.ln` demonstrates four sequential patterns separated by blank
+lines forming an Am7–Fmaj7–Cmaj7–G6 chord progression with bass, arpeggio, and
+melody.
 
-`examples/selection.ln` demonstrates selection markers: a discarded lead-in, a
-selected phrase begun by `/`, and a terminating `.` that allows the rest of the
-file to hold unrelated material.
+`examples/selection.ln` demonstrates selection markers: a discarded intro and
+draft verse, a selected harmonized chorus begun by `/`, and a terminating `.`
+that leaves an unfinished sketch unparsed.
 
-`examples/durations.ln` demonstrates absolute note durations: a duration
-sequence that shapes how long each note rings, and a long pedal voice that
-overlaps a faster line.
+`examples/durations.ln` demonstrates absolute note durations and rhythmic
+slot-backed `step` sequences: overlapping harp arpeggios, a ringing bass pedal,
+and crisp millisecond (`ms`) clave staccato hits.
 
-`examples/variables.ln` demonstrates user variables, dynamic global lookup,
-command-local helper bindings, and element-wise sequence arithmetic.
+`examples/variables.ln` demonstrates a theme-and-variations piece built with
+dynamic global lookup, command-local helper bindings and shadowing, sequence
+arithmetic, holding slots (`|`), slot prefixes (`:v`), local `bpm`, and braced
+`${name}` / nested `${a=${b=default}}` defaults.
 
-`examples/voices.ln` demonstrates independent voices and ties: an untied note
-starts a fresh phase-zero voice while a tied note updates the active voice, and
-the command is split across physical lines with trailing backslashes.
+`examples/voices.ln` demonstrates independent overlapping pizzicato voices
+underneath a singing legato cello line using ties and tied rests.
 
-`examples/modulation.ln` demonstrates time-varying signals inside general
-signal expressions: arriving and departing slides (`<` and `>`), linear and
-exponential curves, and the `env`/`adsr` envelope families (one-shot `AHD` with
-`hold`, gated `AR`, `ADS`, and `AHDSR`).
+`examples/modulation.ln` demonstrates a portamento ballad using arriving and
+departing slides (`<` and `>`), linear and exponential curves, and the
+`env`/`adsr` envelope families (one-shot `AHD` with `hold`, gated `AR`, `ADS`,
+and `AHDSR`).
 
-`examples/lfos.ln` demonstrates all six LFO shapes (`sine`, `tri`, `saw`,
-`square`, `rand.step`, `rand.smooth`), `rate` and `period` units, `phase`,
-`seed`, `sync=key` vs `sync=free`, and explicit mono output settings (`sr`,
-`ch=1`, `bits`).
+`examples/lfos.ln` demonstrates a three-section mono modular-synth etude
+covering all six LFO shapes (`sine`, `tri`, `saw`, `square`, `rand.step`,
+`rand.smooth`), `rate` and `period` units, `phase`, `seed`, `sync=key` vs
+`sync=free`, and explicit mono output settings (`sr`, `ch=1`, `bits`).
 
-`examples/multiline.ln` demonstrates backslash line continuation in a long
-command.
+`examples/multiline.ln` demonstrates backslash line continuation across
+settings, signal declarations, and harmonized commands.
 
-`examples/blocks.ln` demonstrates composable instrument blocks (voice-only
-blocks, block-calls-block subroutines, local helper assignments, stack
-operations `add`/`sub`/`drop`, `osc phase=free`, `lp12` pre/post-bus filters,
-octave unison `transpose`, `ringmod`, `compress`, `phaser` frequency bounds,
-`delay type=cross`, and resonant `chorus`).
+`examples/blocks.ln` demonstrates a three-section electro-funk mini-track built
+from composable blocks (voice-only blocks, block-calls-block subroutines, local
+helper assignments, stack operations `add`/`sub`/`drop`, `osc phase=free`,
+`lp12` pre/post-bus filters, octave unison `transpose`, `ringmod`, `compress`,
+`phaser` frequency bounds, `delay type=cross`, and resonant `chorus`).
 
 ## Instrument blocks
 

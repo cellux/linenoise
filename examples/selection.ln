@@ -6,22 +6,37 @@
 # terminating `.` is never parsed, so it may hold sketches that are not yet
 # valid.
 
-bpm=150 step=0.25b
+bpm=124 step=0.25b scale=minor root=E4
 
-# Lead-in: a scale fragment, discarded because a `/` follows.
-&0: 0123
-: sine degree=&0 amp=0.2
+~pluck: env attack=4ms decay=200ms:exp
+~bass:  env attack=6ms decay=140ms:exp sustain=0.5 release=80ms:exp
+~pad:   env attack=50ms decay=200ms:exp sustain=0.65 release=200ms:exp
 
-# First attempt: discarded when the next `/` moves the goalpost.
-&1: 4567
-: sine degree=&1 amp=0.2
+# Lead-in: a sparse intro pulse, discarded because a `/` follows.
+&intro: 0...4...0...2...
+: sine degree=&intro amp=~pluck*0.25
+
+# Draft verse: discarded when the next `/` moves the goalpost forward.
+&draft: 0.2.4.5.4.2.0...
+: sine degree=&draft amp=~pluck*0.25
 
 /
-# Second attempt: this is the selected phrase.
-&2: 4321
-: sine degree=&2 amp=0.2
+# Selected chorus: starts cleanly at time zero with bass, chords, and hook.
+&ch.bass: 0...0.0.5...5.5.3...3.3.4...4.6.
+&ch.arp:  02474202579c9757357a7535468b8646
+&ch.hook: 7..6.4..5..4.2..3..5.7..8.7.6.4.
+: sine degree=&ch.bass root=E2 dur=0.45b amp=~bass*0.28
+: sine degree=&ch.arp  root=E3 dur=0.22b amp=~pluck*0.18
+: sine degree=&ch.hook root=E4 dur=0.65b amp=~pad*0.22
 
-# Terminating marker: the rest of the file is ignored.
+# Answering bar of the selected chorus resolving to the tonic.
+&ch.end:  0...0...0.......
+&ch.mel:  7.9.b.9.7..4.2.0
+: sine degree=&ch.end root=E2 dur=1.8b  amp=~bass*0.28
+: sine degree=&ch.arp root=E3 dur=0.22b amp=~pluck*0.16
+: sine degree=&ch.mel root=E4 dur=0.7b  amp=~pad*0.22
+
+# Terminating marker: the unfinished sketch below is never parsed.
 .
-&3: 7654
-: sine degree=&3 amp=0.2
+&sketch: 7654
+: sine degree=&sketch amp=0.2

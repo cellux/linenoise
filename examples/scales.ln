@@ -1,35 +1,52 @@
-# Scale degrees, named and custom scales, roots, modes, and transpose.
+# Scale degrees, named and custom scales, roots, modes, pitch spellings,
+# and fractional transpose.
 #
-# Blank lines separate sequential patterns. The settings between patterns
-# (scale, root, mode) are score-global and apply to the patterns that follow.
-# Commands within one pattern start together and mix, so amplitudes are kept
-# low enough that each pattern's mix stays in range.
+# Blank lines separate sequential patterns. A short modal journey moving from
+# bright C major through A minor, G Dorian pentatonic, and C minor-pentatonic
+# into a shimmering microtonally detuned harmonic cadence.
 
-bpm=150 step=0.25b
+bpm=128 step=0.25b
 
-# The default major scale by degree, up an octave and back down.
-&0: 0123456776543210
-: sine degree=&0 amp=0.2
+~harp: env attack=6ms decay=280ms:exp
+~bass: env attack=10ms decay=200ms:exp sustain=0.55 release=120ms:exp
+~bell: env attack=25ms decay=400ms:exp sustain=0.5 release=300ms:exp
 
-# Natural minor by name.
-scale=minor
-&1: 0123456
-: sine degree=&1 amp=0.2
+# Pattern 1: C major (the default scale) -- bright ascending harp over bass.
+&maj:  024679b976420247
+&b1:   0...4...5...4...
+: sine degree=&maj root=C4 dur=0.45b amp=~harp*0.24
+: sine degree=&b1  root=C3 dur=0.9b  amp=~bass*0.24
 
-# A custom pentatonic scale in Dorian mode, rooted at G3.
+# Pattern 2: natural minor by name (`scale=minor`) in A minor.
+scale=minor root=A3
+&min:  0235753246797642
+&b2:   0...5...3...4...
+: sine degree=&min root=A4 dur=0.45b amp=~harp*0.24
+: sine degree=&b2  root=A2 dur=0.9b  amp=~bass*0.24
+
+# Pattern 3: custom pentatonic scale (`02479`) rotated to mode 1 (Dorian feel)
+# rooted at G3.
 scale=02479 root=G3 mode=1
-&2: 0123456
-: sine degree=&2 amp=0.2
+&dor:  0123456543210245
+&b3:   0...2...3...1...
+: sine degree=&dor root=G4 dur=0.45b amp=~harp*0.24
+: sine degree=&b3  root=G2 dur=0.9b  amp=~bass*0.24
 
-# Scale alias (`mp` = minor-pentatonic) with a numeric MIDI root (`60` = C4).
+# Pattern 4: scale alias (`mp` = minor-pentatonic) with numeric MIDI root (`60` = C4).
 scale=mp root=60 mode=0
-&3: 012345
-: sine degree=&3 amp=0.2
+&mp:   0.234.5.432.0230
+&b4:   0...3...2...0...
+: sine degree=&mp root=60 dur=0.45b amp=~harp*0.24
+: sine degree=&b4 root=48 dur=0.9b  amp=~bass*0.24
 
-# Explicit pitch spellings: accidentals (`C#4`, `Db4`, lowercase `f#4`), the
-# hyphenated `C-4` alias, bare MIDI numbers (`69`), and fractional transpose.
-: sine pitch=C#4 transpose=0.5 amp=0.1
-: sine pitch=f#4 amp=0.1
+# Pattern 5: explicit pitch spellings -- accidentals (`C#4`, lowercase `f#4`),
+# hyphenated alias (`C-4`), bare MIDI (`69`), and warm fractional `transpose`
+# chorusing to resolve the piece on a shimmering chord.
+: sine pitch=C#4 transpose=0.08 dur=1.8b amp=~bell*0.16
+: sine pitch=f#4                dur=1.8b amp=~bell*0.16
+: sine pitch=A4  transpose=-0.08 dur=1.8b amp=~bell*0.16
 
-: sine pitch=C-4 amp=0.1
-: sine pitch=69 amp=0.1
+: sine pitch=C-4 dur=2.5b amp=~bell*0.18
+: sine pitch=E4  dur=2.5b amp=~bell*0.15
+: sine pitch=G4  dur=2.5b amp=~bell*0.15
+: sine pitch=69  dur=2.5b amp=~bell*0.14

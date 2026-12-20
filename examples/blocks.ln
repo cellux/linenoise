@@ -1,21 +1,33 @@
-# Composable instrument blocks, stack operations, and DSP effects.
+# Composable instrument blocks, stack operations, and stereo DSP effects.
 #
-# Demonstrates features of the block/DSP system beyond `synth1.ln`:
-#   - Voice-only block (no `bus`) with block-local variable assignments
-#   - Block-calls-block subroutine inlining with local arguments
+# A 3-section electro-funk / synthwave mini-track showcasing block and DSP
+# features beyond `synth1.ln`:
+#   - Voice-only block (`pluck:`, no `bus`) with block-local helper assignments
+#   - Block-calls-block subroutine inlining (`tone_shaper:`) with arguments
 #   - Stack words `add`, `sub`, and `drop` (alongside `dup`, `swap`, `mix`)
-#   - `osc phase=free`, `filter type=lp12` (pre- and post-bus)
+#   - `osc phase=free`, pre- and post-bus `filter type=lp12`
 #   - `bus` with nonzero octave `transpose=12`
-#   - `ringmod`, `compress`, `delay type=cross`, `phaser` with `freq.min` /
-#     `freq.max`, and `chorus` with nonzero `feedback`
+#   - `ringmod`, `compress`, `phaser` (`stages=6`, `freq.min`, `freq.max`),
+#     `delay type=cross`, and resonant `chorus` with nonzero `feedback`
+#
+# Structure at 120 BPM (3 patterns x 2 bars = 12 s + tail):
+#   1. Intro   (0-4 s)  -- voice-only `pluck` + tight `kick` and `hat`
+#   2. Groove  (4-8 s)  -- add octave-unison `fx_lead` and deep `sub_bass`
+#   3. Finale  (8-12 s) -- full stereo FX climax ringing into cross-delay tail
 
-bpm=120 step=0.5b ch=2 scale=minor root=D4
+bpm=120 step=0.25b ch=2 scale=minor root=D4
 
-~env: env attack=8ms decay=180ms:exp sustain=0.5 release=120ms:exp
+~env:     env attack=6ms decay=170ms:exp sustain=0.45 release=110ms:exp
+~lead_ev: env attack=10ms decay=220ms:exp sustain=0.55 release=180ms:exp
+~k.pitch: env decay=50ms:exp
+~k.amp:   env attack=2ms decay=150ms:exp
+~h.amp:   env attack=1ms decay=38ms:exp
+~b.amp:   adsr attack=4ms decay=110ms:exp sustain=0.5 release=50ms:exp
+~b.flt:   adsr attack=2ms decay=140ms:exp sustain=0.2 release=40ms:exp
 
-# Helper sub-block: subtracts a slightly detuned copy from the input (`sub`),
-# adds back a dry copy (`add`), discards a scratch duplicate (`drop`), and
-# applies a gentle 12 dB/oct low-pass filter.
+# Helper sub-block: subtracts a slightly detuned sine (`sub`), adds back a dry
+# copy (`add`), exercises `drop` on a scratch duplicate, and shapes the tone
+# through a 12 dB/oct low-pass filter (`lp12`).
 tone_shaper:
 cutoff=${cut=1800}
 dup
@@ -27,33 +39,80 @@ add
 gain level=0.5
 filter type=lp12 freq=$cutoff q=1.1 drive=0.1
 
-# Voice-only block (no `bus`): calls the `tone_shaper` helper directly.
+# Voice-only block (no `bus`): calls `tone_shaper` with a local variable.
 pluck:
-body_cut=2400
+body_cut=${bright=2400}
 osc wave=saw pitch=$pitch phase=free
 dup
 tone_shaper cut=$body_cut
 mix balance=0.6
 gain level=$amp*~env
 
-# Bus block showcasing octave unison (`transpose=12`), post-bus `filter`,
-# `ringmod`, `compress`, `phaser` with custom frequency bounds, `delay type=cross`,
-# and resonant `chorus` with feedback.
+# Tight punchy kick and hi-hat.
+kick:
+osc wave=sine pitch=33+~k.pitch*26
+gain level=$amp*~k.amp
+bus tail=0s
+distort type=soft drive=0.25 cutoff=2200 level=0.45
+
+hat:
+osc wave=noise seed=31
+filter type=hp12 freq=7400 q=1.0
+gain level=$amp*~h.amp
+bus tail=0s
+pan pos=0.25
+
+# Sub-bass using `lp12` and bus `compress` for a glued low end.
+sub_bass:
+osc wave=saw pitch=$pitch phase=free
+osc wave=tri pitch=$pitch-12
+mix balance=0.45
+filter type=lp12 freq=240+~b.flt*800 q=1.6 drive=0.15
+gain level=$amp*~b.amp
+bus tail=0.2s
+compress threshold=-16 ratio=4 attack=4ms release=60ms level=0.85
+
+# Bus lead showcasing octave unison (`transpose=12`), post-bus `filter lp12`,
+# `ringmod`, 6-stage `phaser` with custom `freq.min`/`freq.max`, `compress`,
+# `delay type=cross`, and resonant `chorus` with nonzero `feedback`.
 fx_lead:
-osc wave=pulse pitch=$pitch pw=0.4 phase=free
-gain level=$amp*~env
-bus unison=3 detune=0.12 spread=0.85 phase=0.33 transpose=12 tail=0.8s
-filter type=lp12 freq=3200 q=1.0
-ringmod freq=180 mix=0.2
-phaser stages=6 depth=0.6 rate=0.4 feedback=0.3 mix=0.35 freq.min=300 freq.max=2600
-compress threshold=-14 ratio=4 attack=5ms release=80ms level=0.85
-delay type=cross time=3/8b spread=12ms feedback=0.25 tone=-0.15 mix=0.25
-chorus voices=3 delay=12ms depth=0.3 rate=0.5 feedback=0.25 level=0.25
+osc wave=pulse pitch=$pitch pw=0.38 phase=free
+gain level=$amp*~lead_ev
+bus unison=3 detune=0.12 spread=0.85 phase=0.33 transpose=12 tail=1.2s
+filter type=lp12 freq=3400 q=1.0
+ringmod freq=160 mix=0.12
+phaser stages=6 depth=0.55 rate=0.45 feedback=0.28 mix=0.32 freq.min=300 freq.max=2600
+compress threshold=-14 ratio=4 attack=5ms release=80ms level=0.82
+delay type=cross time=3/8b spread=12ms feedback=0.28 tone=-0.15 mix=0.28
+chorus voices=3 delay=12ms depth=0.28 rate=0.5 feedback=0.25 level=0.24
 
-&arp: 02479742
+# Patterns (32 steps at 0.25b = 2 bars = 4.0 s each)
+&k.four: 0...0...0...0...
+&k.sync: 0...0...0...0...0...0...0..00.0.
+&h.hit:  0000000000000000
+&h.vel:  63c363c363c364g4
 
-# Pattern 1: voice-only block calling a helper sub-block.
-: pluck degree=&arp amp=0.25
+&arp.in: 0.2.4.7.9.7.4.2.0.2.4.7.5.4.2.0.
+&arp.hi: 02479742024754203579b975468ab864
+&bass:   0.0.7.0.0.0.5.6.3.3.7.3.4.4.6.5.
+&lead.a: 7..6.4..2.4.7...9..7.6..4.2.0...
+&lead.b: 7.9.b.9.7..6.4..5.7.9.7.6.4.7...
 
-# Pattern 2: full bus chain with octave unison, ringmod, compress, and cross delay.
-: fx_lead degree=&arp root=D3 amp=0.18
+# Section 1: Intro (0-4 s) -- voice-only `pluck` groove + drums.
+: kick pitch=&k.four amp=0.44
+: hat  pitch=&h.hit  amp=&h.vel*0.16
+: pluck degree=&arp.in root=D4 dur=0.35b amp=0.22 bright=2000
+
+# Section 2: Groove (4-8 s) -- add compressed `sub_bass` and octave `fx_lead`.
+: kick     pitch=&k.four amp=0.46
+: hat      pitch=&h.hit  amp=&h.vel*0.18
+: sub_bass degree=&bass   root=D2 dur=0.22b amp=0.22
+: pluck    degree=&arp.in root=D4 dur=0.30b amp=0.14 bright=2600
+: fx_lead  degree=&lead.a root=D3 dur=0.40b amp=0.14
+
+# Section 3: Finale (8-12 s) -- full arrangement resolving into cross-delay tail.
+: kick     pitch=&k.sync amp=0.46
+: hat      pitch=&h.hit  amp=&h.vel*0.18
+: sub_bass degree=&bass   root=D2 dur=0.22b amp=0.22
+: pluck    degree=&arp.hi root=D4 dur=0.22b amp=0.12 bright=3000
+: fx_lead  degree=&lead.b root=D3 dur=0.45b amp=0.15

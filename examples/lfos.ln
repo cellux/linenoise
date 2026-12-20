@@ -1,28 +1,43 @@
 # LFO waveforms, rate/period units, phase, seed, sync modes, and mono output.
 #
-# Demonstrates all six bipolar LFO shapes (`sine`, `tri`, `saw`, `square`,
-# `rand.step`, `rand.smooth`), both `rate` (Hz) and `period` (beats / ms),
-# `phase`, `seed`, and `sync=key` vs `sync=free`, alongside explicit global
-# output settings (`sr`, `ch=1`, `bits`).
+# A three-section mono modular-synth etude demonstrating all six bipolar LFO
+# shapes (`sine`, `tri`, `saw`, `square`, `rand.step`, `rand.smooth`), `rate`
+# (Hz) and `period` (`b` and `ms`), `phase`, `seed`, `sync=key` vs `sync=free`,
+# and explicit global output settings (`sr=48000`, `ch=1`, `bits=16`).
 
-sr=48000 ch=1 bits=16 bpm=120 step=0.5b
+sr=48000 ch=1 bits=16 bpm=116 step=0.5b scale=minor root=A3
+
+~lead_env:  env attack=20ms decay=220ms:exp sustain=0.65 release=200ms:exp
+~chord_env: env attack=60ms decay=300ms:exp sustain=0.7 release=250ms:exp
+~pluck_env: env attack=4ms decay=180ms:exp
 
 ~sine_vib: lfo shape=sine rate=5.5hz phase=0.25 sync=key
 ~tri_trem: lfo shape=tri period=1/2b sync=free
 ~saw_drop: lfo shape=saw period=250ms sync=key
 ~sq_trill: lfo shape=square rate=6hz sync=key
 ~rstep:    lfo shape=rand.step rate=8hz sync=free seed=11
-~rsmooth:  lfo shape=rand.smooth period=1b sync=free seed=23
+~rsmooth:  lfo shape=rand.smooth period=2b sync=free seed=23
 
-&notes: 047c
+&mel:   4.6.7.6.4.2.0...
+&bass:  0...5...3...4...
 
-# Pattern 1: key-synced sine vibrato with free-running triangle tremolo.
-: sine pitch=C4+&notes transpose=~sine_vib*0.3 amp=0.3+~tri_trem*0.1
+# Pattern 1: expressive key-synced `sine` vibrato melody over a free-running
+# `tri` tremolo chord bed.
+: sine degree=&mel  root=A4 dur=0.9b transpose=~sine_vib*0.28 amp=~lead_env*0.28
+: sine degree=&bass root=A2 dur=1.9b amp=~chord_env*(0.24+~tri_trem*0.07)
+: sine pitch=E4 dur=3.8b amp=~chord_env*(0.14+~tri_trem*0.05)
 
-# Pattern 2: sawtooth pitch sweep and square-wave trill.
-: sine pitch=C4 transpose=~saw_drop*4 dur=1s amp=0.25
-: sine pitch=G4 transpose=~sq_trill*2 dur=1s amp=0.2
+# Pattern 2: `saw` pitch-drop accents and `square` chiptune fifth trills over
+# the walking minor bass.
+&trill: 0...4...3...2...
+&drop:  7...5...4...0...
+: sine degree=&trill root=A4 dur=1.6b transpose=~sq_trill*3.5 amp=~lead_env*0.20
+: sine degree=&drop  root=A3 dur=0.5b transpose=~saw_drop*2.0 amp=~pluck_env*0.22
+: sine degree=&bass  root=A2 dur=1.9b amp=~chord_env*0.24
 
-# Pattern 3: deterministic stepped and cosine-smoothed random LFOs.
-: sine pitch=C4+&notes transpose=~rstep*5 amp=0.25
-: sine pitch=C3+&notes transpose=~rsmooth*3 amp=0.2
+# Pattern 3: generative sample-and-hold (`rand.step`) cosmic arpeggio floating
+# above a slowly drifting `rand.smooth` drone and resolving tonic bass.
+&end_bass: 0.......0.......
+: sine pitch=A4 dur=0.45b transpose=~rstep*7 amp=~pluck_env*0.22
+: sine pitch=A3 dur=3.8b  transpose=~rsmooth*2.5 amp=~chord_env*0.18
+: sine degree=&end_bass root=A2 dur=3.8b amp=~chord_env*0.28

@@ -1,4 +1,11 @@
-bpm=120 step=1b
+# A first score: a shimmering Cmaj9 arpeggio over a warm bass drone.
 
-&0: 01234567
-: sine pitch=C4+&0
+bpm=112 step=0.5b
+~bell: env attack=8ms decay=420ms:exp
+~pad:  env attack=60ms decay=250ms:exp sustain=0.65 release=200ms:exp
+
+&arp:  047be747047bge74
+&bass: 0...7...9...5...
+
+: sine pitch=C4+&arp  dur=0.45b amp=~bell*0.32
+: sine pitch=C3+&bass dur=1.9b  amp=~pad*0.24

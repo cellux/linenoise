@@ -1,53 +1,49 @@
 # Envelopes, slides, and general signal expressions.
 #
-# A time-varying signal is declared with `~NAME: env ...` (or its `adsr`
-# alias) or `~NAME: slide ...` and recalled with `~NAME`. Signals live in their own namespace, so a
-# signal and an ordinary slot may share a spelling. Envelopes and slides are
-# ordinary operands in a signal expression: `~env`, `~glide<target`, scalars,
-# and slots combine with `+ - * /`, parentheses, and unary signs. A slide binds
-# tightly to its target, so a compound target is parenthesized.
-#
-# The first note of a voice fixes whether a parameter is signal-driven or
-# scalar; tied notes update the scalar controls that the signal graph
-# references.
+# A dreamy portamento study showcasing:
+#   - Arriving (`~glide<`) and departing (`~dep>`) slides, `:lin` and `:exp`,
+#     driving `pitch`, `transpose`, and `amp`
+#   - All three `env` / `adsr` families: one-shot `AHD` with `hold`, gated
+#     attack-release `AR`, gated decay-sustain `ADS` (no release), `ADSR`, and
+#     full `AHDSR`
 
-bpm=120 step=0.5b
+bpm=100 step=0.5b
 
-~env: env attack=0.05s:lin decay=0.2s:exp sustain=0.5 release=0.4s:exp
-~glide: slide dur=0.15s:lin
+~env:   env attack=0.05s:lin decay=0.2s:exp sustain=0.55 release=0.45s:exp
+~ahd:   env attack=0.015s:lin hold=0.05s decay=0.28s:exp
+~ar:    env attack=0.18s:exp release=0.35s:lin
+~ads:   env attack=0.02s decay=0.12s sustain=0.55
+~ahdsr: adsr attack=0.04s hold=0.06s decay=0.16s:exp sustain=0.55 release=0.4s:exp
 
-# A tied phrase: each tied note arrives at its target over a short slide while
-# the amplitude follows an env envelope scaled by 0.4. The pitch target is a
-# compound `C4+&notes` and the transpose adds a second, independent slide.
-&notes: 0479
-&ties: 0111
-&shift: 0002
+~glide: slide dur=0.14s:lin
+~dep:   slide dur=0.16s:exp
+
+# Pattern 1: lyrical arriving-slide melody (`~glide<`) with independent
+# transpose glide over an `AHD` harp arpeggio and warm `AR` / `ADS` chords.
+&notes: 0479c974
+&ties:  01110111
+&shift: 00020000
+&harp:  07c747c79ec97bc7
 
 : sine pitch=~glide<(C4+&notes) \
        transpose=~glide<&shift \
        tie=&ties \
-       dur=0.5s \
-       amp=~env*0.4
+       dur=0.55s \
+       amp=~env*0.30
+: sine pitch=C3+&harp dur=0.12s amp=~ahd*0.18
+: sine pitch=C3 dur=2.2s amp=~ar*0.16
+: sine pitch=G3 dur=2.0s amp=~ads*0.14
 
-# Additional envelope families and departing/exponential slides:
-# - One-shot `AHD` with `hold` (ignores gate)
-# - Gated attack-release `AR` (no `decay`, holds 1.0 until gate)
-# - Gated `ADS` (no `release`, drops at gate) and full `AHDSR` via `adsr`
-# - Departing exponential slide `~dep>` on both `pitch` and `amp`
-~ahd: env attack=0.02s:lin hold=0.06s decay=0.25s:exp
-~ar: env attack=0.08s:exp release=0.2s:lin
-~ads: env attack=0.02s decay=0.1s sustain=0.6
-~ahdsr: adsr attack=0.03s hold=0.05s decay=0.1s:exp sustain=0.5 release=0.25s:exp
-~dep: slide dur=0.15s:exp
+# Pattern 2: departing exponential slide (`~dep>`) on both `pitch` and `amp`
+# swell through a full `AHDSR` envelope, resolving on a warm triad.
+&ans:   97420247
+&swell: 6mzp6mzp
+&harp2: 59c97bc707c707c7
 
-&riff: 047c
-: sine pitch=C4+&riff dur=0.1s amp=~ahd*0.35
-
-: sine pitch=G4 dur=0.4s amp=~ar*0.25
-: sine pitch=C4 dur=0.4s amp=~ads*0.2
-
-&swell: 4z4z
-: sine pitch=~dep>(C4+&notes) \
+: sine pitch=~dep>(C4+&ans) \
        tie=&ties \
-       dur=0.5s \
-       amp=~dep>(&swell*0.35)*~ahdsr
+       dur=0.55s \
+       amp=~dep>(&swell*0.32)*~ahdsr
+: sine pitch=C3+&harp2 dur=0.12s amp=~ahd*0.18
+: sine pitch=F3 dur=2.2s amp=~ar*0.15
+: sine pitch=A3 dur=2.0s amp=~ads*0.13
