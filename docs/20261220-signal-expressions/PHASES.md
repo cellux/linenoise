@@ -47,3 +47,28 @@ Status legend: `TODO`, `DOING`, `DONE`.
 ## P7 — Edge-case coverage — DONE
 
 - Unit + integration tests for every item in `PLAN.md` Section 5.
+
+## P8 — Rename time-varying “source” to “signal” — DONE
+
+Follow-up terminology pass (the original `PLAN.md` and phases call time-varying
+definitions “sources”). Rename the human-facing term to “signal” while leaving
+“source” for the `.ln` source file / variable source text.
+
+- `src/score.rs`: `Statement::Source` → `Statement::Signal`,
+  `SOURCE_CONSTRUCTORS` → `SIGNAL_CONSTRUCTORS`, and the associated diagnostics.
+- `src/eval.rs`: `SourceDecl` → `SignalDecl`, `Evaluator.sources` → `signals`,
+  `source_decl` → `signal_decl`, `RawSignalExpr::Source` → `Signal`, and all
+  “undefined source / envelope source / slide source / source constructor”
+  messages.
+- Module swap: the recipes module `src/source.rs` becomes `src/signal.rs`
+  (`Curve`, `EnvelopeRecipe`, `SlideRecipe`), and the signal-expression parser
+  `src/signal.rs` becomes `src/signal_expr.rs` (`RawSignalExpr`).
+- `SlideDir` moves from `src/params.rs` into `src/signal.rs`, next to
+  `SlideRecipe`, so `src/signal.rs` owns all slide data types and stays a leaf
+  module.
+- `README.md` and `examples/modulation.ln` updated to say “time-varying
+  signal”, with the `#time-varying-signals` anchor.
+
+Deliberately unchanged: “source” for the `.ln` source file, source text/line,
+`binding_source`, `source_or_default`, `builtin::default_source`, and the watch
+`EventSource`.

@@ -1,14 +1,14 @@
 # Envelopes, slides, and general signal expressions.
 #
-# A time-varying source is declared with `~NAME: adsr ...` or `~NAME: slide ...`
-# and recalled with `~NAME`. Sources live in their own namespace, so a source
-# and an ordinary slot may share a spelling. Envelopes and slides are ordinary
-# operands in a signal expression: `~env`, `~glide<target`, scalars, and slots
-# combine with `+ - * /`, parentheses, and unary signs. A slide binds tightly to
-# its target, so a compound target is parenthesized.
+# A time-varying signal is declared with `~NAME: adsr ...` or `~NAME: slide
+# ...` and recalled with `~NAME`. Signals live in their own namespace, so a
+# signal and an ordinary slot may share a spelling. Envelopes and slides are
+# ordinary operands in a signal expression: `~env`, `~glide<target`, scalars,
+# and slots combine with `+ - * /`, parentheses, and unary signs. A slide binds
+# tightly to its target, so a compound target is parenthesized.
 #
-# The first note of a voice fixes whether a parameter is source-driven or
-# scalar; tied notes update the scalar controls that the source graph
+# The first note of a voice fixes whether a parameter is signal-driven or
+# scalar; tied notes update the scalar controls that the signal graph
 # references.
 
 bpm=120 step=0.5b

@@ -13,11 +13,11 @@ use std::rc::Rc;
 use crate::builtin;
 use crate::error::{Error, Result};
 use crate::expr::{self, Expr};
-use crate::params::{self, SeqKind, SlideDir, SlotSeq, StepExpr, TimedExpr, TimedValue};
+use crate::params::{self, SeqKind, SlotSeq, StepExpr, TimedExpr, TimedValue};
 use crate::scale::{self, degree_to_midi, Scale};
 use crate::score::{self, Command, Item, Statement};
-use crate::signal::{self, RawSignalExpr};
-use crate::source::{Curve, EnvelopeRecipe, SlideRecipe};
+use crate::signal::{Curve, EnvelopeRecipe, SlideDir, SlideRecipe};
+use crate::signal_expr::{self, RawSignalExpr};
 use crate::util::{exact_int, is_identifier_byte};
 
 /// The result of rendering a score.
@@ -31,7 +31,7 @@ pub struct Render {
 
 // --- Parameter models ---
 
-/// A signal expression with its source declarations resolved.
+/// A signal expression with its signal declarations resolved.
 #[derive(Debug)]
 enum ResolvedSignal {
     Num(f64),
@@ -445,9 +445,9 @@ struct GlobalBinding {
     line: usize,
 }
 
-/// A source declaration: unevaluated constructor text and its source line.
+/// A signal declaration: unevaluated constructor text and its source line.
 #[derive(Debug, Clone)]
-struct SourceDecl {
+struct SignalDecl {
     value: String,
     line: usize,
 }
@@ -490,7 +490,7 @@ struct FoundVar {
 
 struct Evaluator {
     slots: HashMap<String, String>,
-    sources: HashMap<String, SourceDecl>,
+    signals: HashMap<String, SignalDecl>,
     /// All global bindings, keyed by name and mutated as the score is read.
     globals: HashMap<String, GlobalBinding>,
     sample_rate: u32,
@@ -975,7 +975,7 @@ impl Evaluator {
     fn new() -> Self {
         Evaluator {
             slots: HashMap::new(),
-            sources: HashMap::new(),
+            signals: HashMap::new(),
             globals: HashMap::new(),
             sample_rate: 48000,
             channels: 2,
@@ -1034,17 +1034,17 @@ impl Evaluator {
                 self.slots.insert(name.clone(), value.clone());
                 Ok(())
             }
-            Statement::Source { line, name, value } => {
+            Statement::Signal { line, name, value } => {
                 if self.pattern_open {
                     return Err(Error::at(
                         *line,
-                        "source definitions must appear before a pattern or after a blank line",
+                        "signal definitions must appear before a pattern or after a blank line",
                     ));
                 }
                 self.seen_music = true;
-                self.sources.insert(
+                self.signals.insert(
                     name.clone(),
-                    SourceDecl {
+                    SignalDecl {
                         value: value.clone(),
                         line: *line,
                     },
@@ -1505,7 +1505,7 @@ impl Evaluator {
             }
             return Ok(SignalParam::Rest);
         }
-        let raw = signal::parse_signal_expr(source, name == "pitch", source_line)?;
+        let raw = signal_expr::parse_signal_expr(source, name == "pitch", source_line)?;
         Ok(SignalParam::Expr(self.resolve_signal(
             &raw,
             scope,
@@ -1514,7 +1514,7 @@ impl Evaluator {
         )?))
     }
 
-    /// Resolve a raw signal expression's source references in the current scope.
+    /// Resolve the `~` references in a raw signal expression in the current scope.
     fn resolve_signal(
         &self,
         raw: &RawSignalExpr,
@@ -1525,7 +1525,7 @@ impl Evaluator {
         Ok(match raw {
             RawSignalExpr::Num(value) => ResolvedSignal::Num(*value),
             RawSignalExpr::Slot(name) => ResolvedSignal::Slot(name.clone()),
-            RawSignalExpr::Source(name) => {
+            RawSignalExpr::Signal(name) => {
                 ResolvedSignal::Env(self.resolve_envelope(name, scope, line, bpm)?)
             }
             RawSignalExpr::Slide { name, dir, target } => ResolvedSignal::Slide {
@@ -1563,22 +1563,22 @@ impl Evaluator {
         line: usize,
         bpm: f64,
     ) -> Result<EnvelopeRecipe> {
-        let decl = self.source_decl(name, line)?;
+        let decl = self.signal_decl(name, line)?;
         let mut stack = Vec::new();
         let expanded = self.expand(&decl.value, decl.line, scope, &mut stack)?;
         let mut tokens = expanded.split_whitespace();
         let constructor = tokens
             .next()
-            .ok_or_else(|| Error::at(decl.line, "empty source declaration"))?;
+            .ok_or_else(|| Error::at(decl.line, "empty signal declaration"))?;
         match constructor {
             "adsr" => self.parse_adsr(tokens, decl.line, bpm),
             "slide" => Err(Error::at(
                 line,
-                format!("source '~{}' is a slide; use '~{}<target'", name, name),
+                format!("signal '~{}' is a slide; use '~{}<target'", name, name),
             )),
             other => Err(Error::at(
                 decl.line,
-                format!("unknown source constructor '{}'", other),
+                format!("unknown signal constructor '{}'", other),
             )),
         }
     }
@@ -1591,30 +1591,30 @@ impl Evaluator {
         line: usize,
         bpm: f64,
     ) -> Result<SlideRecipe> {
-        let decl = self.source_decl(name, line)?;
+        let decl = self.signal_decl(name, line)?;
         let mut stack = Vec::new();
         let expanded = self.expand(&decl.value, decl.line, scope, &mut stack)?;
         let mut tokens = expanded.split_whitespace();
         let constructor = tokens
             .next()
-            .ok_or_else(|| Error::at(decl.line, "empty source declaration"))?;
+            .ok_or_else(|| Error::at(decl.line, "empty signal declaration"))?;
         match constructor {
             "slide" => self.parse_slide(tokens, decl.line, bpm),
             "adsr" => Err(Error::at(
                 line,
-                format!("source '~{}' is an envelope, not a slide", name),
+                format!("signal '~{}' is an envelope, not a slide", name),
             )),
             other => Err(Error::at(
                 decl.line,
-                format!("unknown source constructor '{}'", other),
+                format!("unknown signal constructor '{}'", other),
             )),
         }
     }
 
-    fn source_decl(&self, name: &str, line: usize) -> Result<&SourceDecl> {
-        self.sources
+    fn signal_decl(&self, name: &str, line: usize) -> Result<&SignalDecl> {
+        self.signals
             .get(name)
-            .ok_or_else(|| Error::at(line, format!("undefined source '~{}'", name)))
+            .ok_or_else(|| Error::at(line, format!("undefined signal '~{}'", name)))
     }
 
     fn parse_adsr<'a>(
@@ -1706,7 +1706,7 @@ impl Evaluator {
         if !expr.slots().is_empty() {
             return Err(Error::at(
                 line,
-                "a source duration cannot reference a sequence",
+                "a signal duration cannot reference a sequence",
             ));
         }
         match params::eval_timed(&expr, line, bpm, &|_| None)? {
@@ -1715,13 +1715,13 @@ impl Evaluator {
             }
             Some(TimedValue::Dur(_)) => Err(Error::at(
                 line,
-                "a source duration must be a finite non-negative duration",
+                "a signal duration must be a finite non-negative duration",
             )),
             Some(TimedValue::Num(_)) => Err(Error::at(
                 line,
-                "a source duration must have a 'b' or 's' unit",
+                "a signal duration must have a 'b' or 's' unit",
             )),
-            None => Err(Error::at(line, "a source duration must not be a rest")),
+            None => Err(Error::at(line, "a signal duration must not be a rest")),
         }
     }
 
@@ -2135,17 +2135,17 @@ mod tests {
     }
 
     #[test]
-    fn slide_sources_work_for_amp() {
+    fn slide_signals_work_for_amp() {
         assert!(render(
             "bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n&0: z0\n&t: 01\n: sine amp=~s>0.5 tie=&t\n"
         )
         .is_ok());
     }
 
-    // --- Source namespace ---
+    // --- Signal namespace ---
 
     #[test]
-    fn sources_slots_and_variables_share_spellings() {
+    fn signals_slots_and_variables_share_spellings() {
         let render = render_ok(
             "bpm=120 step=1b sr=8\n&env: 0123\n~env2: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\nx=2\n: sine pitch=C4+&env transpose=$x amp=~env2\n",
         );
@@ -2153,9 +2153,9 @@ mod tests {
     }
 
     #[test]
-    fn undefined_sources_are_reported() {
+    fn undefined_signals_are_reported() {
         let err = render("bpm=120 step=1b sr=8\n: sine amp=~missing\n").unwrap_err();
-        assert!(err.message.contains("undefined source"), "{}", err.message);
+        assert!(err.message.contains("undefined signal"), "{}", err.message);
     }
 
     #[test]
@@ -2168,7 +2168,7 @@ mod tests {
     }
 
     #[test]
-    fn source_declarations_are_dynamically_scoped() {
+    fn signal_declarations_are_dynamically_scoped() {
         // The envelope attack references a command-local variable.
         let render = render_ok(
             "bpm=120 step=1b sr=8\n~env: adsr attack=$a decay=0s:lin sustain=1 release=0s:lin\n: sine pitch=C4 a=0.25s amp=~env\n",
@@ -2326,8 +2326,8 @@ mod tests {
     }
 
     #[test]
-    fn non_modulatable_builtins_reject_sources() {
-        // A source reference is only meaningful for pitch, transpose, and amp;
+    fn non_modulatable_builtins_reject_signals() {
+        // A signal reference is only meaningful for pitch, transpose, and amp;
         // using one on an unsupported parameter is a parse error.
         assert!(render(
             "bpm=120 step=1b sr=8\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\n: sine step=~env\n"
@@ -2377,7 +2377,7 @@ mod tests {
     }
 
     #[test]
-    fn tied_slide_targets_update_the_established_source() {
+    fn tied_slide_targets_update_the_established_signal() {
         let render = render_ok(
             "bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n&t0: 0\n&t: 01\n: sine pitch=~s<C4+&t0 tie=&t amp=0.5\n",
         );
@@ -2405,7 +2405,7 @@ mod tests {
 
     #[test]
     fn slides_coerce_for_both_modulatable_parameters() {
-        // Pitch and amp both accept a slide source with type coercion.
+        // Pitch and amp both accept a slide signal with type coercion.
         assert!(render(
             "bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n&0: 05\n&t: 01\n: sine pitch=~s<C4+&0 tie=&t amp=0.5\n"
         )
@@ -2574,7 +2574,7 @@ mod tests {
         assert!(slid.samples.iter().any(|&sample| sample != 0.0));
     }
 
-    // --- Note literals, sources, and variables in signal expressions ---
+    // --- Note literals, signals, and variables in signal expressions ---
 
     #[test]
     fn note_literals_are_only_allowed_in_pitch() {
@@ -2593,7 +2593,7 @@ mod tests {
     }
 
     #[test]
-    fn source_kinds_are_validated() {
+    fn signal_kinds_are_validated() {
         // An envelope cannot take a slide operator, and a slide needs one.
         assert!(render(
             "bpm=120 step=1b sr=8\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\n: sine pitch=~env<C4 amp=0.5\n"

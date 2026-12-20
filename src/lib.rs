@@ -12,7 +12,7 @@ pub mod playback;
 pub mod scale;
 pub mod score;
 pub mod signal;
-pub mod source;
+pub mod signal_expr;
 pub mod util;
 pub mod watch;
 pub mod wav;

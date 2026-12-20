@@ -1,4 +1,4 @@
-//! Parameter-specific parsers for `pitch`, `amp`, `dur`, `step`, and sources.
+//! Parameter-specific parsers for `pitch`, `amp`, `dur`, `step`, and signals.
 //!
 //! A slot string is interpreted differently depending on the parameter that
 //! references it: for `pitch` each character is a base-36 semitone offset
@@ -13,7 +13,7 @@
 
 use crate::error::{Error, Result};
 use crate::expr::{self, Expr};
-use crate::source::Curve;
+use crate::signal::Curve;
 use crate::util::base36_value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -616,17 +616,6 @@ pub fn parse_duration_curve(value: &str, line: usize) -> Result<(TimedExpr, Curv
         )),
         None => Ok((parse_timed_expr(value, line)?, Curve::Lin)),
     }
-}
-
-// --- Source applications ---
-
-/// The direction of a slide application.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SlideDir {
-    /// `~s<target`: reaches the target exactly at the tied note's onset.
-    Arriving,
-    /// `~s>target`: leaves the target at the tied note's onset.
-    Departing,
 }
 
 /// Convert a MIDI note number to frequency in Hz (A4 = 69 = 440 Hz).

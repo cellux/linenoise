@@ -238,9 +238,9 @@ colon:
 &melody: 0123|
 ```
 
-A `~` sigil introduces a [time-varying source](#time-varying-sources) instead.
+A `~` sigil introduces a [time-varying signal](#time-varying-signals) instead.
 A bare `NAME:` definition is reserved for future instrument/effect blocks and
-is a syntax error; write `&NAME:` for a slot or `~NAME:` for a source. Slot
+is a syntax error; write `&NAME:` for a slot or `~NAME:` for a signal. Slot
 definitions are global only. A definition may be
 redefined between patterns and later definitions affect only later patterns.
 Slot values remain sequences of lowercase base-36 characters (`0-9`, `a-z`)
@@ -335,7 +335,7 @@ helper while a duplicate name is an error.
   evaluated directly as a MIDI note value. A note literal (`C4`, `C#4`, `Db3`,
   or the alias `C-4`) is recognized anywhere in the expression and folds to its
   MIDI value (`C4` is `60`), a bare number is a MIDI value (`60`, `60.5`), and
-  `&slot`, `~source`, `+ - * /`, parentheses, and unary signs combine them. A
+  `&slot`, `~signal`, `+ - * /`, parentheses, and unary signs combine them. A
   standalone `.` is a rest. There is no implicit `+A4` offset: `pitch=&0`
   evaluates `&0` directly, so `pitch=A4+&0` is the way to add the concert pitch.
   `pitch` and `degree` are mutually exclusive; setting both on one command is an
@@ -349,13 +349,13 @@ helper while a duplicate name is an error.
   division). The result is configured by `scale`, `root`, and `mode`; explicit
   `pitch` is unaffected by `mode`.
 - `transpose` (optional, default `0`) is a signal expression: a numeric
-  semitone offset, possibly fractional and possibly modulated by a source,
+  semitone offset, possibly fractional and possibly modulated by a signal,
   added to the selected pitch (explicit `pitch`, `degree`, or the implicit
   `A4`). A `.` or a slot that resolves to a rest makes the step a rest. It
   participates in command-length calculation like any other sequence, so
   `degree=&0 transpose=~env*12` applies an envelope to a scale degree.
 - `amp` (optional, default `1.0`) is a signal expression over scalars, base-36
-  sequences (`0` is `0.0`, `z` is `1.0`), and sources. Expressions with slot
+  sequences (`0` is `0.0`, `z` is `1.0`), and signals. Expressions with slot
   references are evaluated per step, so `amp=&0/2` halves each step's value and
   `amp=~env*&levels` scales an envelope by a per-step level.
 - `dur` (optional, default the per-note `step`) is the absolute duration from a
@@ -420,7 +420,7 @@ envelope in that parameter keeps running and the other parameters still update.
 
 `pitch`, `transpose`, and `amp` accept a *signal expression*. After textual
 `$NAME` expansion, an expression is built from numbers, note literals (in
-`pitch` only), slot references (`&name`), and sources (`~name`), combined with
+`pitch` only), slot references (`&name`), and signals (`~name`), combined with
 the usual arithmetic:
 
 ```text
@@ -432,8 +432,8 @@ pitch=~glide<(C4+&0)+~env # a slide target plus an envelope
 ```
 
 Precedence is the ordinary `+ - * /` precedence with unary signs, and `~`
-sources are only meaningful in the three modulatable parameters. Using a `~`
-reference in any other parameter, inside a slide target, or inside a source
+signals are only meaningful in the three modulatable parameters. Using a `~`
+reference in any other parameter, inside a slide target, or inside a signal
 constructor argument is a compile error. A note literal is only recognized in
 `pitch` (and `root`); a letter in an `amp` or `transpose` expression is a
 syntax error. A slot inside a signal expression is interpreted by the
@@ -442,9 +442,9 @@ consuming parameter's type (see [Slots](#slots)).
 Each `~slide` node is an independent slide within the voice, so
 `pitch=~s1<&a+~s2<&b` runs two slides and sums their interpolated values.
 
-### Time-varying sources
+### Time-varying signals
 
-A time-varying source is declared with a `~` sigil, a name, and a colon, and is
+A time-varying signal is declared with a `~` sigil, a name, and a colon, and is
 recalled with `~NAME`:
 
 ```text
@@ -454,10 +454,10 @@ recalled with `~NAME`:
 
 The first whitespace-separated token of the body must be a recognized
 constructor (`adsr` or `slide`); an empty body or an unknown constructor is a
-error at parse time. Sources share a namespace distinct from variables (`$`)
-and slots (`&`), so a source, a slot, and a variable may all be named `env`. A
-source declaration is resolved in the current command scope when the command is
-prepared, and each voice instantiates independent source state, so one envelope
+error at parse time. Signals share a namespace distinct from variables (`$`)
+and slots (`&`), so a signal, a slot, and a variable may all be named `env`. A
+signal declaration is resolved in the current command scope when the command is
+prepared, and each voice instantiates independent signal state, so one envelope
 definition can drive many voices without sharing phase or lifecycle.
 
 `adsr` requires all four of `attack`, `decay`, `sustain`, and `release`.
@@ -493,10 +493,10 @@ A slide binds tightly to its target: `slide_op` is a `primary`, so
 `~glide<C4+&0` is `(~glide<C4) + &0`, `~glide<1/2` is `(~glide<1) / 2`, and a
 compound target must be parenthesized (`~glide<(C4+&0)`). A slide target is a
 scalar expression in the consuming parameter's type; it may reference slots but
-may not contain `~` sources. An `adsr` source used with `<` or `>`, or a
-`slide` source used without one, is a compile error.
+may not contain `~` signals. An `adsr` signal used with `<` or `>`, or a
+`slide` signal used without one, is a compile error.
 
-A source participates in the surrounding arithmetic, so `amp=~env*$modamount`
+A signal participates in the surrounding arithmetic, so `amp=~env*$modamount`
 scales an envelope and `amp=~e1+~e2` sums two of them. The voice's lifetime is
 `gate + max(release)` over every `adsr` referenced anywhere in `amp` (or just
 `gate` when `amp` has no envelope); envelopes in `pitch` or `transpose` do not
@@ -596,7 +596,7 @@ command-local helper bindings, and element-wise sequence arithmetic.
 starts a fresh phase-zero voice while a tied note updates the active voice, and
 the command is split across physical lines with trailing backslashes.
 
-`examples/modulation.ln` demonstrates time-varying sources inside general
+`examples/modulation.ln` demonstrates time-varying signals inside general
 signal expressions: a compound `~glide<(C4+&notes)` pitch target, an independent
 `~glide<&shift` transpose, and an `adsr` envelope scaled by a scalar.
 

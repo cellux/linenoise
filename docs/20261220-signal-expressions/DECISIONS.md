@@ -59,3 +59,24 @@ every voice parameter is also checked per rendered sample.
 On a tied rest, slots and slide targets of the resting parameter hold their
 preceding values while `~adsr` envelopes in that parameter keep running and the
 other parameters update normally. `amp` never rests (a `.` slot is `0.0`).
+
+## D9 — Time-varying definitions are called signals
+
+A `~NAME: adsr ...` / `~NAME: slide ...` definition is a **signal**, not a
+“source”. The term “source” is reserved for the `.ln` source file and for the
+source text of a variable/binding. This supersedes the “source” vocabulary used
+in D1, D2, and D5 (and in the original `PLAN.md`), while their semantics are
+unchanged.
+
+Two modules share the term by concern:
+
+- `src/signal.rs` owns the signal recipes (`Curve`, `EnvelopeRecipe`,
+  `SlideRecipe`) and slide direction (`SlideDir`).
+- `src/signal_expr.rs` owns the signal-expression grammar
+  (`RawSignalExpr`, `parse_signal_expr`).
+
+They are kept separate so the dependency graph stays acyclic: `signal` is a
+leaf, `params` depends on `signal` (for `Curve`), and `signal_expr` depends on
+`signal` (for `SlideDir`) and `params` (for note literals). Merging them would
+create a `signal` ↔ `params` cycle unless the shared note-literal parser also
+moved out of `params`.

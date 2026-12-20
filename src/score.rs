@@ -19,7 +19,7 @@ use crate::error::{Error, Result};
 use crate::util::is_identifier;
 
 const COMMANDS: &[&str] = &["sine"];
-const SOURCE_CONSTRUCTORS: &[&str] = &["adsr", "slide"];
+const SIGNAL_CONSTRUCTORS: &[&str] = &["adsr", "slide"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Command {
@@ -42,8 +42,8 @@ pub enum Statement {
         name: String,
         value: String,
     },
-    /// `~NAME: CONSTRUCTOR ...` time-varying source declaration.
-    Source {
+    /// `~NAME: CONSTRUCTOR ...` time-varying signal declaration.
+    Signal {
         line: usize,
         name: String,
         value: String,
@@ -167,11 +167,11 @@ pub fn parse(source: &str) -> Result<Vec<Item>> {
                 }
                 if let Some(name) = head.strip_prefix('~') {
                     if !is_identifier(name) {
-                        return Err(Error::at(line, format!("invalid source name '{}'", name)));
+                        return Err(Error::at(line, format!("invalid signal name '{}'", name)));
                     }
                     match value.split_whitespace().next() {
-                        Some(token) if SOURCE_CONSTRUCTORS.contains(&token) => {
-                            items.push(Item::Statement(Statement::Source {
+                        Some(token) if SIGNAL_CONSTRUCTORS.contains(&token) => {
+                            items.push(Item::Statement(Statement::Signal {
                                 line,
                                 name: name.to_string(),
                                 value,
@@ -180,21 +180,21 @@ pub fn parse(source: &str) -> Result<Vec<Item>> {
                         Some(_) => {
                             return Err(Error::at(
                                 line,
-                                format!("unknown source constructor in '{}'", value),
+                                format!("unknown signal constructor in '{}'", value),
                             ))
                         }
                         None => {
-                            return Err(Error::at(line, "empty source declaration"));
+                            return Err(Error::at(line, "empty signal declaration"));
                         }
                     }
                     continue;
                 }
                 // A bare `NAME:` definition is reserved for future
-                // instrument/effect blocks. Slots and sources are sigiled.
+                // instrument/effect blocks. Slots and signals are sigiled.
                 return Err(Error::at(
                     line,
                     format!(
-                        "bare colon definition '{}:' is not allowed; use '&{}:' for a sequence slot or '~{}:' for a time-varying source",
+                        "bare colon definition '{}:' is not allowed; use '&{}:' for a sequence slot or '~{}:' for a time-varying signal",
                         head, head, head
                     ),
                 ));
@@ -564,7 +564,7 @@ mod tests {
     }
 
     #[test]
-    fn source_declarations_are_classified() {
+    fn signal_declarations_are_classified() {
         let items = parse(
             "&levels: 0123\n~env: adsr attack=0.01s:lin decay=0.1s:exp sustain=0.7 release=0.2s:exp\n~s: slide dur=0.1s:lin\n",
         )
@@ -576,11 +576,11 @@ mod tests {
         ));
         assert!(matches!(
             &items[1],
-            Item::Statement(Statement::Source { name, .. }) if name == "env"
+            Item::Statement(Statement::Signal { name, .. }) if name == "env"
         ));
         assert!(matches!(
             &items[2],
-            Item::Statement(Statement::Source { name, .. }) if name == "s"
+            Item::Statement(Statement::Signal { name, .. }) if name == "s"
         ));
     }
 
@@ -588,10 +588,10 @@ mod tests {
     fn spaced_unknown_constructors_are_rejected() {
         let err = parse("~x: wibble a=1\n").unwrap_err();
         assert_eq!(err.line, Some(1));
-        assert!(err.message.contains("unknown source constructor"));
+        assert!(err.message.contains("unknown signal constructor"));
         let err = parse("~x: wibble\n").unwrap_err();
         assert_eq!(err.line, Some(1));
-        assert!(err.message.contains("unknown source constructor"));
+        assert!(err.message.contains("unknown signal constructor"));
     }
 
     #[test]
@@ -624,9 +624,9 @@ mod tests {
             assert_eq!(err.line, Some(1), "source {source:?}");
         }
         let err = parse("~env: unknown a=1\n").unwrap_err();
-        assert!(err.message.contains("unknown source constructor"));
+        assert!(err.message.contains("unknown signal constructor"));
         let err = parse("~env:\n").unwrap_err();
-        assert!(err.message.contains("empty source declaration"));
+        assert!(err.message.contains("empty signal declaration"));
         // Slot bodies are validated lazily when consumed.
         assert!(parse("&a: 0123\n").is_ok());
     }

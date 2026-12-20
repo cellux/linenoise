@@ -28,6 +28,19 @@ Completed all phases in `PHASES.md`:
 - `cargo test` green (189 unit + 31 integration); `cargo clippy --all-targets`
   clean; `cargo fmt` applied.
 
+## 2026-12-20T12:54:37Z — renamed time-varying “source” to “signal”
+
+Completed P8 / D9. Time-varying definitions are now called signals throughout
+code, diagnostics, README, and the `modulation.ln` example. The recipes module
+is `src/signal.rs`; the expression grammar is `src/signal_expr.rs`; the AST
+variant is `RawSignalExpr::Signal`. `SlideDir` moved from `params.rs` into
+`signal.rs` next to `SlideRecipe`, so `signal.rs` owns all slide data types.
+“Source” now means only the `.ln` source file or the source text/line of a
+binding.
+
+Verified: `cargo test` green (189 unit + 31 integration),
+`cargo clippy --all-targets` clean, `cargo fmt` applied.
+
 ## HANDOFF
 
 No pending work.

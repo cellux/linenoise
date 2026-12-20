@@ -47,7 +47,7 @@ pub struct Builtin {
     pub name: &'static str,
     pub ty: ValueType,
     pub policy: ScopePolicy,
-    /// Whether a time-varying source may drive this parameter.
+    /// Whether a time-varying signal may drive this parameter.
     pub modulatable: bool,
     /// The default source text, or `None` when the name is unbound until set.
     pub default: Option<&'static str>,
@@ -166,7 +166,7 @@ pub fn default_source(name: &str) -> Option<&'static str> {
     get(name).and_then(|builtin| builtin.default)
 }
 
-/// Whether a time-varying source may drive `name`.
+/// Whether a time-varying signal may drive `name`.
 pub fn is_modulatable(name: &str) -> bool {
     get(name).is_some_and(|builtin| builtin.modulatable)
 }
