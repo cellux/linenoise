@@ -36,6 +36,17 @@ pub fn saturate(x: f64, d: f64) -> f64 {
     }
 }
 
+/// Apply [`saturate`] to both channels of a stereo frame, computing `a.tanh()` once.
+pub fn saturate_frame(frame: Frame, d: f64) -> Frame {
+    let a = 8.0 * d;
+    if a < 1e-6 {
+        frame
+    } else {
+        let inv = 1.0 / a.tanh();
+        [(a * frame[0]).tanh() * inv, (a * frame[1]).tanh() * inv]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

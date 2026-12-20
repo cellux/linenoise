@@ -86,6 +86,18 @@ pub fn scan_identifier(bytes: &[u8], start: usize) -> Option<usize> {
     Some(pos)
 }
 
+/// Wrap a finite value into `[0.0, 1.0)`, equivalent to `x.rem_euclid(1.0)`
+/// without calling `libm::fmod`.
+#[inline]
+pub fn wrap_unit(x: f64) -> f64 {
+    let r = x - x.floor();
+    if r >= 1.0 {
+        0.0
+    } else {
+        r
+    }
+}
+
 /// One step of SplitMix64 over a 64-bit state, returning a well-mixed value.
 pub fn splitmix64(state: u64) -> u64 {
     let mut z = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -204,5 +216,16 @@ mod tests {
         assert_eq!(exact_int(f64::NAN), None);
         assert_eq!(exact_int(f64::INFINITY), None);
         assert_eq!(exact_int(MAX_EXACT_INT + 1.0), None);
+    }
+
+    #[test]
+    fn wrap_unit_maps_into_unit_interval() {
+        assert_eq!(wrap_unit(0.0), 0.0);
+        assert_eq!(wrap_unit(1.0), 0.0);
+        assert_eq!(wrap_unit(-1.0), 0.0);
+        assert_eq!(wrap_unit(-1e-17), 0.0);
+        assert!((wrap_unit(0.25) - 0.25).abs() < 1e-12);
+        assert!((wrap_unit(-0.25) - 0.75).abs() < 1e-12);
+        assert!((wrap_unit(3.75) - 0.75).abs() < 1e-12);
     }
 }

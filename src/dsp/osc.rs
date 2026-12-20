@@ -1,7 +1,7 @@
 //! Band-limited oscillator with split detune, thru-zero FM, hard sync, PWM,
 //! and deterministic noise.
 
-use crate::util::splitmix64;
+use crate::util::{splitmix64, wrap_unit};
 
 /// Oscillator waveform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,7 +86,7 @@ pub struct Osc {
 impl Osc {
     /// Create an oscillator with initial phase in cycles and a PRNG seed state.
     pub fn new(wave: OscWave, sr: f64, initial_phase: f64, seed: u64) -> Self {
-        let phase = initial_phase.rem_euclid(1.0);
+        let phase = wrap_unit(initial_phase);
         Osc {
             wave,
             sr,
@@ -126,40 +126,54 @@ impl Osc {
                 let dt_master = sync_freq / self.sr;
                 self.master += dt_master;
                 if self.master >= 1.0 {
-                    self.master = self.master.rem_euclid(1.0);
+                    self.master = wrap_unit(self.master);
                     self.rng = self.seed;
                 }
             }
             return self.noise_sample();
         }
 
-        let f_hi = freq * 2f64.powf(detune / 2.0 / 12.0);
-        let f_lo = freq * 2f64.powf(-detune / 2.0 / 12.0);
-        let dt_hi = f_hi / self.sr;
-        let dt_lo = f_lo / self.sr;
+        let (dt_hi, dt_lo) = if detune == 0.0 {
+            let dt = freq / self.sr;
+            (dt, dt)
+        } else {
+            let ratio = 2f64.powf(detune / 24.0);
+            (freq * ratio / self.sr, freq / ratio / self.sr)
+        };
 
         // Sample the current phase first (so a fresh voice starts at the
         // configured initial phase), then advance and wrap into `[0, 1)`.
-        let p_hi = (self.phase_hi + fm * mod_mono).rem_euclid(1.0);
-        let p_lo = (self.phase_lo + fm * mod_mono).rem_euclid(1.0);
-        let out = 0.5 * (self.wave_value(p_hi, dt_hi, pw) + self.wave_value(p_lo, dt_lo, pw));
-
-        self.phase_hi = (self.phase_hi + dt_hi).rem_euclid(1.0);
-        self.phase_lo = (self.phase_lo + dt_lo).rem_euclid(1.0);
+        let fm_offset = fm * mod_mono;
+        let out = if detune == 0.0 && self.phase_hi == self.phase_lo {
+            let p = wrap_unit(self.phase_hi + fm_offset);
+            let value = self.wave_value(p, dt_hi, pw);
+            let next = wrap_unit(self.phase_hi + dt_hi);
+            self.phase_hi = next;
+            self.phase_lo = next;
+            value
+        } else {
+            let p_hi = wrap_unit(self.phase_hi + fm_offset);
+            let p_lo = wrap_unit(self.phase_lo + fm_offset);
+            let value =
+                0.5 * (self.wave_value(p_hi, dt_hi, pw) + self.wave_value(p_lo, dt_lo, pw));
+            self.phase_hi = wrap_unit(self.phase_hi + dt_hi);
+            self.phase_lo = wrap_unit(self.phase_lo + dt_lo);
+            value
+        };
 
         if sync {
             let dt_master = sync_freq / self.sr;
             self.master += dt_master;
             if self.master >= 1.0 {
-                let wrapped = self.master.rem_euclid(1.0);
+                let wrapped = wrap_unit(self.master);
                 let frac = if dt_master > 0.0 {
                     wrapped / dt_master
                 } else {
                     0.0
                 };
                 self.master = wrapped;
-                self.phase_hi = (frac * dt_hi).rem_euclid(1.0);
-                self.phase_lo = (frac * dt_lo).rem_euclid(1.0);
+                self.phase_hi = wrap_unit(frac * dt_hi);
+                self.phase_lo = wrap_unit(frac * dt_lo);
             }
         }
         out
@@ -179,7 +193,7 @@ impl Osc {
                     pw.clamp(0.01, 0.99)
                 };
                 let base = if p < pw_eff { 1.0 } else { -1.0 };
-                base + poly_blep(p, dt) - poly_blep((p - pw_eff).rem_euclid(1.0), dt)
+                base + poly_blep(p, dt) - poly_blep(wrap_unit(p - pw_eff), dt)
             }
             OscWave::Tri => {
                 // `poly_blamp` is positive near each corner: subtract at the
@@ -187,8 +201,8 @@ impl Osc {
                 // trough (`p = 0.75`, slope change `+8`) to round both corners.
                 let slope_change = 8.0 * dt;
                 let value = naive_tri(p)
-                    - poly_blamp((p - 0.25).rem_euclid(1.0), dt) * slope_change
-                    + poly_blamp((p - 0.75).rem_euclid(1.0), dt) * slope_change;
+                    - poly_blamp(wrap_unit(p - 0.25), dt) * slope_change
+                    + poly_blamp(wrap_unit(p - 0.75), dt) * slope_change;
                 value.clamp(-1.0, 1.0)
             }
             OscWave::Noise => unreachable!("noise is handled before wave_value"),

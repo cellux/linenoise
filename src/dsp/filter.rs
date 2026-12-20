@@ -1,6 +1,6 @@
 //! Zero-delay-feedback (TPT / Cytomic) state-variable filter.
 
-use crate::dsp::{saturate, Frame};
+use crate::dsp::{saturate_frame, Frame};
 
 /// Filter topology.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +54,13 @@ pub struct Svf {
     right: Stage,
     left2: Stage,
     right2: Stage,
+    last_fc: f64,
+    last_q: f64,
+    last_lp24: bool,
+    k: f64,
+    a1: f64,
+    a2: f64,
+    a3: f64,
 }
 
 impl Svf {
@@ -64,26 +71,43 @@ impl Svf {
             right: Stage::default(),
             left2: Stage::default(),
             right2: Stage::default(),
+            last_fc: -1.0,
+            last_q: -1.0,
+            last_lp24: false,
+            k: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+            a3: 0.0,
         }
     }
 
     /// Process one stereo frame. `fc` must already be clamped to a safe range.
     pub fn process(&mut self, input: Frame, fc: f64, q: f64, drive: f64, typ: FilterType) -> Frame {
-        let g = (std::f64::consts::PI * fc / self.sr).tan();
+        let is_lp24 = typ == FilterType::Lp24;
+        if fc != self.last_fc || q != self.last_q || is_lp24 != self.last_lp24 {
+            let g = (std::f64::consts::PI * fc / self.sr).tan();
+            let k = if is_lp24 { 1.0 / q.sqrt() } else { 1.0 / q };
+            let (a1, a2, a3) = coefficients(g, k);
+            self.last_fc = fc;
+            self.last_q = q;
+            self.last_lp24 = is_lp24;
+            self.k = k;
+            self.a1 = a1;
+            self.a2 = a2;
+            self.a3 = a3;
+        }
+        let (k, a1, a2, a3) = (self.k, self.a1, self.a2, self.a3);
         match typ {
             FilterType::Lp24 => {
                 // Two cascaded low-pass stages; each stage spans `q.sqrt()`.
-                let k = 1.0 / q.sqrt();
-                let (a1, a2, a3) = coefficients(g, k);
                 let (low1_l, _, _) = self.left.step(input[0], a1, a2, a3, k);
                 let (low1_r, _, _) = self.right.step(input[1], a1, a2, a3, k);
-                let (low2_l, _, _) = self.left2.step(saturate(low1_l, drive), a1, a2, a3, k);
-                let (low2_r, _, _) = self.right2.step(saturate(low1_r, drive), a1, a2, a3, k);
+                let sat = saturate_frame([low1_l, low1_r], drive);
+                let (low2_l, _, _) = self.left2.step(sat[0], a1, a2, a3, k);
+                let (low2_r, _, _) = self.right2.step(sat[1], a1, a2, a3, k);
                 [low2_l, low2_r]
             }
             _ => {
-                let k = 1.0 / q;
-                let (a1, a2, a3) = coefficients(g, k);
                 let (low, band, high) = self.left.step(input[0], a1, a2, a3, k);
                 let y_l = match typ {
                     FilterType::Lp12 => low,
@@ -98,7 +122,7 @@ impl Svf {
                     FilterType::Bp12 => band,
                     FilterType::Lp24 => unreachable!(),
                 };
-                [saturate(y_l, drive), saturate(y_r, drive)]
+                saturate_frame([y_l, y_r], drive)
             }
         }
     }

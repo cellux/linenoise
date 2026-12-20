@@ -20,3 +20,6 @@ ctrlc = "3.5"
 
 [dev-dependencies]
 tempfile = "3"
+
+[profile.dev]
+opt-level = 1

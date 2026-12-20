@@ -1,6 +1,7 @@
 //! Post-voice stereo effects.
 
 use crate::dsp::Frame;
+use crate::util::wrap_unit;
 
 const SQRT_2: f64 = std::f64::consts::SQRT_2;
 
@@ -36,6 +37,9 @@ impl DistortType {
 #[derive(Debug, Clone)]
 pub struct Distort {
     sr: f64,
+    dc_r: f64,
+    last_cutoff: f64,
+    alpha: f64,
     lp: [f64; 2],
     dc_in: [f64; 2],
     dc_out: [f64; 2],
@@ -45,6 +49,9 @@ impl Distort {
     pub fn new(sr: f64) -> Self {
         Distort {
             sr,
+            dc_r: (1.0 - std::f64::consts::TAU * 20.0 / sr).clamp(0.0, 0.9999),
+            last_cutoff: -1.0,
+            alpha: 0.0,
             lp: [0.0; 2],
             dc_in: [0.0; 2],
             dc_out: [0.0; 2],
@@ -61,7 +68,14 @@ impl Distort {
     ) -> Frame {
         let d = drive.clamp(0.0, 1.0);
         let a = 20.0 * d;
-        let alpha = 1.0 - (-std::f64::consts::TAU * cutoff / self.sr).exp();
+        let inv_tanh_a = if a < 1e-6 { 0.0 } else { 1.0 / a.tanh() };
+        if cutoff != self.last_cutoff {
+            self.last_cutoff = cutoff;
+            self.alpha = 1.0 - (-std::f64::consts::TAU * cutoff / self.sr).exp();
+        }
+        let alpha = self.alpha;
+        let r = self.dc_r;
+        let blend = (d * 20.0).min(1.0);
         let mut out = [0.0; 2];
         for channel in 0..2 {
             let x = input[channel];
@@ -70,14 +84,14 @@ impl Distort {
                     if a < 1e-6 {
                         x
                     } else {
-                        (a * (x + 0.15 * d * x * x)).tanh() / a.tanh()
+                        (a * (x + 0.15 * d * x * x)).tanh() * inv_tanh_a
                     }
                 }
                 DistortType::Soft => {
                     if a < 1e-6 {
                         x
                     } else {
-                        (a * x).tanh() / a.tanh()
+                        (a * x).tanh() * inv_tanh_a
                     }
                 }
                 DistortType::Hard => {
@@ -86,13 +100,11 @@ impl Distort {
                 }
             };
             if typ == DistortType::Asym {
-                let r = (1.0 - std::f64::consts::TAU * 20.0 / self.sr).clamp(0.0, 0.9999);
                 let dc = y - self.dc_in[channel] + r * self.dc_out[channel];
                 self.dc_in[channel] = y;
                 self.dc_out[channel] = dc;
                 // Blend smoothly from bypass at `d = 0` to full DC blocking by
                 // `d = 0.05` so `asym` stays continuous across `drive = 0`.
-                let blend = (d * 20.0).min(1.0);
                 y += blend * (dc - y);
             }
             self.lp[channel] += alpha * (y - self.lp[channel]);
@@ -169,13 +181,13 @@ impl Phaser {
         freq_min: f64,
         freq_max: f64,
     ) -> Frame {
-        self.phase = (self.phase + rate / self.sr).rem_euclid(1.0);
+        self.phase = wrap_unit(self.phase + rate / self.sr);
         let mut out = [0.0; 2];
         for channel in 0..2 {
             let p = if channel == 0 {
                 self.phase
             } else {
-                (self.phase + 0.25).rem_euclid(1.0)
+                wrap_unit(self.phase + 0.25)
             };
             let lfo = 0.5 * (1.0 + (std::f64::consts::TAU * p).sin()) * depth;
             let fc = freq_min * (freq_max / freq_min).powf(lfo);
@@ -208,7 +220,7 @@ impl Ringmod {
     }
 
     pub fn process(&mut self, input: Frame, freq: f64, mix: f64) -> Frame {
-        self.phase = (self.phase + freq / self.sr).rem_euclid(1.0);
+        self.phase = wrap_unit(self.phase + freq / self.sr);
         let carrier = (std::f64::consts::TAU * self.phase).sin();
         [
             (1.0 - mix) * input[0] + mix * input[0] * carrier,
@@ -263,6 +275,15 @@ impl Compress {
 #[derive(Debug, Clone)]
 pub struct Eq {
     sr: f64,
+    tone_alpha: f64,
+    last_freq: f64,
+    last_gain: f64,
+    last_q: f64,
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
     z1: [f64; 2],
     z2: [f64; 2],
     lp: [f64; 2],
@@ -270,8 +291,19 @@ pub struct Eq {
 
 impl Eq {
     pub fn new(sr: f64) -> Self {
+        let tone_fc = 1000.0f64.min(0.4 * sr);
+        let tone_alpha = 1.0 - (-std::f64::consts::TAU * tone_fc / sr).exp();
         Eq {
             sr,
+            tone_alpha,
+            last_freq: -1.0,
+            last_gain: f64::NAN,
+            last_q: -1.0,
+            b0: 1.0,
+            b1: 0.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
             z1: [0.0; 2],
             z2: [0.0; 2],
             lp: [0.0; 2],
@@ -279,20 +311,28 @@ impl Eq {
     }
 
     pub fn process(&mut self, input: Frame, freq: f64, gain_db: f64, q: f64, tone: f64) -> Frame {
-        let a = 10f64.powf(gain_db / 40.0);
-        let w0 = std::f64::consts::TAU * freq / self.sr;
-        let alpha = w0.sin() / (2.0 * q);
-        let cos_w0 = w0.cos();
-        let b0 = 1.0 + alpha * a;
-        let b1 = -2.0 * cos_w0;
-        let b2 = 1.0 - alpha * a;
-        let a0 = 1.0 + alpha / a;
-        let a1 = -2.0 * cos_w0;
-        let a2 = 1.0 - alpha / a;
-        let (b0, b1, b2) = (b0 / a0, b1 / a0, b2 / a0);
-        let (a1, a2) = (a1 / a0, a2 / a0);
-        let tone_fc = 1000.0f64.min(0.4 * self.sr);
-        let tone_alpha = 1.0 - (-std::f64::consts::TAU * tone_fc / self.sr).exp();
+        if freq != self.last_freq || gain_db != self.last_gain || q != self.last_q {
+            let a = 10f64.powf(gain_db / 40.0);
+            let w0 = std::f64::consts::TAU * freq / self.sr;
+            let alpha = w0.sin() / (2.0 * q);
+            let cos_w0 = w0.cos();
+            let b0 = 1.0 + alpha * a;
+            let b1 = -2.0 * cos_w0;
+            let b2 = 1.0 - alpha * a;
+            let a0 = 1.0 + alpha / a;
+            let a1 = -2.0 * cos_w0;
+            let a2 = 1.0 - alpha / a;
+            self.last_freq = freq;
+            self.last_gain = gain_db;
+            self.last_q = q;
+            self.b0 = b0 / a0;
+            self.b1 = b1 / a0;
+            self.b2 = b2 / a0;
+            self.a1 = a1 / a0;
+            self.a2 = a2 / a0;
+        }
+        let (b0, b1, b2, a1, a2) = (self.b0, self.b1, self.b2, self.a1, self.a2);
+        let tone_alpha = self.tone_alpha;
         let t = tone.clamp(-1.0, 1.0);
         let mut out = [0.0; 2];
         for channel in 0..2 {
@@ -339,7 +379,7 @@ impl DelayType {
 /// Stereo delay with an interpolated ring buffer.
 #[derive(Debug, Clone)]
 pub struct Delay {
-    sr: f64,
+    tone_alpha: f64,
     buf: [Vec<f64>; 2],
     write: usize,
     len: [f64; 2],
@@ -351,8 +391,10 @@ impl Delay {
     pub fn new(sr: f64, len: [f64; 2]) -> Self {
         let len = [len[0].max(1.0), len[1].max(1.0)];
         let capacity = len[0].max(len[1]).ceil() as usize + 2;
+        let tone_fc = 1000.0f64.min(0.4 * sr);
+        let tone_alpha = 1.0 - (-std::f64::consts::TAU * tone_fc / sr).exp();
         Delay {
-            sr,
+            tone_alpha,
             buf: [vec![0.0; capacity], vec![0.0; capacity]],
             write: 0,
             len,
@@ -362,10 +404,16 @@ impl Delay {
 
     fn read(&self, channel: usize, delay: f64) -> f64 {
         let capacity = self.buf[channel].len();
-        let read = self.write as f64 - delay;
-        let read = read.rem_euclid(capacity as f64);
+        let cap = capacity as f64;
+        let mut read = self.write as f64 - delay;
+        if read < 0.0 {
+            read += cap;
+            if read < 0.0 {
+                read = read.rem_euclid(cap);
+            }
+        }
         let base = read.floor() as usize;
-        let frac = read - read.floor();
+        let frac = read - base as f64;
         let a = self.buf[channel][base % capacity];
         let b = self.buf[channel][(base + 1) % capacity];
         a + (b - a) * frac
@@ -379,8 +427,7 @@ impl Delay {
         tone: f64,
         mix: f64,
     ) -> Frame {
-        let tone_fc = 1000.0f64.min(0.4 * self.sr);
-        let tone_alpha = 1.0 - (-std::f64::consts::TAU * tone_fc / self.sr).exp();
+        let tone_alpha = self.tone_alpha;
         let delayed = [self.read(0, self.len[0]), self.read(1, self.len[1])];
         // The cut-only tone filter sits inside the feedback path, so the
         // feedback gain never exceeds `feedback`.
@@ -440,9 +487,16 @@ impl Chorus {
 
     fn read(&self, channel: usize, delay: f64) -> f64 {
         let capacity = self.buf[channel].len();
-        let read = (self.write as f64 - delay).rem_euclid(capacity as f64);
+        let cap = capacity as f64;
+        let mut read = self.write as f64 - delay;
+        if read < 0.0 {
+            read += cap;
+            if read < 0.0 {
+                read = read.rem_euclid(cap);
+            }
+        }
         let base = read.floor() as usize;
-        let frac = read - read.floor();
+        let frac = read - base as f64;
         let a = self.buf[channel][base % capacity];
         let b = self.buf[channel][(base + 1) % capacity];
         a + (b - a) * frac
@@ -458,12 +512,19 @@ impl Chorus {
         feedback: f64,
         level: f64,
     ) -> Frame {
-        self.phase = (self.phase + rate / self.sr).rem_euclid(1.0);
+        self.phase = wrap_unit(self.phase + rate / self.sr);
+        if level == 0.0 && feedback == 0.0 {
+            let capacity = self.buf[0].len();
+            self.buf[0][self.write] = input[0];
+            self.buf[1][self.write] = input[1];
+            self.write = (self.write + 1) % capacity;
+            return input;
+        }
         let n = voices.clamp(1, 4);
         let mut wet = [0.0; 2];
         let mut avg = [0.0; 2];
         for voice in 0..n {
-            let p = (self.phase + voice as f64 / n as f64).rem_euclid(1.0);
+            let p = wrap_unit(self.phase + voice as f64 / n as f64);
             let lfo = (std::f64::consts::TAU * p).sin();
             let delay = (self.delay * (1.0 + 0.45 * depth * lfo)).max(1.0);
             let (lg, rg) = if n == 1 {

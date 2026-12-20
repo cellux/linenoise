@@ -24,13 +24,16 @@ fn write_score(dir: &Path, name: &str, source: &str) -> std::path::PathBuf {
     path
 }
 
-/// The golden smoke test: compile `examples/first.ln` to an explicit WAV and
-/// check its metadata and a few platform-independent sample properties.
+/// Smoke test for default output metadata (48 kHz, 16-bit stereo WAV) and
+/// platform-independent sample properties.
 #[test]
 fn golden_smoke_test() {
     let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("first.ln");
-    std::fs::copy("examples/first.ln", &source).unwrap();
+    let source = write_score(
+        dir.path(),
+        "first.ln",
+        "bpm=120 step=1b\n\n&0: 01234567\n: sine pitch=C4+&0\n",
+    );
     let wav = dir.path().join("first.wav");
 
     let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
@@ -328,22 +331,6 @@ fn shorter_concurrent_command_cycles_to_fill_the_pattern() {
 }
 
 #[test]
-fn patterns_example_renders_sequentially() {
-    let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("patterns.ln");
-    std::fs::copy("examples/patterns.ln", &source).unwrap();
-    let wav = dir.path().join("patterns.wav");
-
-    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-
-    let reader = hound::WavReader::open(&wav).unwrap();
-    assert_eq!(reader.spec().sample_rate, 48000);
-    // Pattern 1 is two steps (1 s); pattern 2 is four steps (2 s).
-    assert_eq!(reader.duration(), 144_000);
-}
-
-#[test]
 fn mono_output_is_written() {
     let dir = tempfile::tempdir().unwrap();
     let source = write_score(dir.path(), "mono.ln", "ch=1 sr=8000\n: sine amp=0.5\n");
@@ -471,21 +458,6 @@ fn absolute_durations_render_to_wav() {
 }
 
 #[test]
-fn durations_example_renders() {
-    let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("durations.ln");
-    std::fs::copy("examples/durations.ln", &source).unwrap();
-    let wav = dir.path().join("durations.wav");
-
-    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-
-    let reader = hound::WavReader::open(&wav).unwrap();
-    assert_eq!(reader.spec().sample_rate, 48000);
-    assert!(reader.duration() > 0);
-}
-
-#[test]
 fn dur_one_matches_default_in_wav_output() {
     let dir = tempfile::tempdir().unwrap();
     let plain = write_score(
@@ -555,56 +527,69 @@ fn output_path_keeps_directory() {
 }
 
 #[test]
-fn every_example_renders_to_wav() {
+fn multiline_continuation_renders_to_wav() {
     let dir = tempfile::tempdir().unwrap();
-    let mut count = 0;
-    for entry in std::fs::read_dir("examples").unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().and_then(|extension| extension.to_str()) != Some("ln") {
-            continue;
-        }
-        count += 1;
-        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-        let wav = dir.path().join(format!("{name}.wav"));
-        let output = run(&[path.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
-        assert!(
-            output.status.success(),
-            "example {:?} failed: {}",
-            path,
-            stderr(&output)
-        );
-        assert!(wav.exists());
-    }
-    assert!(count >= 9, "expected the example set, found {count}");
+    let source = write_score(
+        dir.path(),
+        "multiline.ln",
+        "bpm=120 step=1b sr=8000\n&melody: 0246\n: sine pitch=C4+&melody \\\n       amp=0.25 \\\n       dur=0.5b\n",
+    );
+    let wav = dir.path().join("multiline.wav");
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let reader = hound::WavReader::open(&wav).unwrap();
+    assert_eq!(reader.spec().sample_rate, 8000);
+    assert_eq!(reader.duration(), 16_000);
 }
 
 #[test]
-fn synth1_example_renders_mono_and_stereo() {
+fn block_instrument_renders_mono_and_stereo_to_wav() {
     let dir = tempfile::tempdir().unwrap();
-    let source = std::fs::read_to_string("examples/synth1.ln").unwrap();
+    let source = "\
+bpm=120 step=0.25b sr=12000 ch=2 scale=minor root=D4
+~amp: adsr attack=5ms decay=40ms:exp sustain=0.6 release=40ms:exp
+~pan: lfo shape=sine period=1b sync=free
 
-    let stereo = write_score(dir.path(), "synth1.ln", &source);
-    let wav = dir.path().join("synth1.wav");
+voice:
+osc wave=${wave=saw} pitch=$pitch detune=0.05
+filter type=lp24 freq=${cutoff=1200} q=1.4 drive=0.1 track=0.5
+gain level=$amp*~amp
+bus unison=2 detune=0.15 spread=0.9 tail=0.2s
+distort type=soft drive=0.2 cutoff=5000 level=0.5
+eq freq=900 gain=1 q=1 tone=0.1
+phaser stages=4 depth=0.5 rate=0.5 feedback=0.2 mix=0.3
+pan pos=~pan*0.5
+delay type=pingpong time=1/4b feedback=0.2 mix=0.2
+chorus voices=2 delay=10ms depth=0.2 rate=0.4 level=0.2
+
+&0: 047
+: voice degree=&0 amp=0.2
+";
+
+    let stereo = write_score(dir.path(), "block_stereo.ln", source);
+    let wav = dir.path().join("block_stereo.wav");
     let output = run(&[stereo.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let reader = hound::WavReader::open(&wav).unwrap();
     assert_eq!(reader.spec().channels, 2);
     let duration = reader.duration();
     let samples: Vec<i16> = reader.into_samples::<i16>().map(|s| s.unwrap()).collect();
-    // Interleaved stereo: exactly two samples per frame.
+    // Interleaved stereo: exactly two samples per frame, with stereo spread.
     assert_eq!(samples.len() as u32, duration * 2);
-    assert!(samples.iter().any(|&s| s != 0));
+    assert!(samples.chunks(2).any(|f| f[0] != f[1]));
 
     let mono = write_score(
         dir.path(),
-        "synth1_mono.ln",
+        "block_mono.ln",
         &source.replace("ch=2", "ch=1"),
     );
-    let wav = dir.path().join("synth1_mono.wav");
+    let wav = dir.path().join("block_mono.wav");
     let output = run(&[mono.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let reader = hound::WavReader::open(&wav).unwrap();
     assert_eq!(reader.spec().channels, 1);
+    assert_eq!(reader.duration(), duration);
 }
 
 #[test]

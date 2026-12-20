@@ -33,10 +33,12 @@ impl Curve {
     /// `Exp` is `(1 - e^(-5t)) / (1 - e^(-5))`, which reaches exact endpoints
     /// including zero and needs no nonzero endpoint.
     pub fn eval(self, t: f64) -> f64 {
+        // `1.0 - (-5.0_f64).exp()`
+        const EXP_DENOM: f64 = 0.9932620530009145;
         let t = t.clamp(0.0, 1.0);
         match self {
             Curve::Lin => t,
-            Curve::Exp => (1.0 - (-5.0f64 * t).exp()) / (1.0 - (-5.0f64).exp()),
+            Curve::Exp => (1.0 - (-5.0f64 * t).exp()) / EXP_DENOM,
         }
     }
 }
@@ -209,11 +211,13 @@ impl LfoRecipe {
     /// Evaluate the waveform at `total_cycles` (phase offset already included).
     pub fn value(&self, total_cycles: f64) -> f64 {
         match self.shape {
-            LfoShape::Sine => (std::f64::consts::TAU * total_cycles.rem_euclid(1.0)).sin(),
-            LfoShape::Tri => tri(total_cycles.rem_euclid(1.0)),
-            LfoShape::Saw => 2.0 * total_cycles.rem_euclid(1.0) - 1.0,
+            LfoShape::Sine => {
+                (std::f64::consts::TAU * crate::util::wrap_unit(total_cycles)).sin()
+            }
+            LfoShape::Tri => tri(crate::util::wrap_unit(total_cycles)),
+            LfoShape::Saw => 2.0 * crate::util::wrap_unit(total_cycles) - 1.0,
             LfoShape::Square => {
-                if total_cycles.rem_euclid(1.0) < 0.5 {
+                if crate::util::wrap_unit(total_cycles) < 0.5 {
                     1.0
                 } else {
                     -1.0

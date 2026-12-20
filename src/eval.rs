@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::builtin;
 use crate::dsp::filter::{FilterType, Svf};
@@ -343,7 +344,7 @@ struct CommandRecipe {
     bpm: f64,
     sample_rate: f64,
     /// The compiled instrument block, when the command invokes one.
-    dsp: Option<Rc<BlockTemplate>>,
+    dsp: Option<Arc<BlockTemplate>>,
     /// Sequence slots referenced by the block's DSP expressions.
     dsp_slots: HashMap<String, SlotSeq>,
 }
@@ -455,20 +456,33 @@ impl SignalTrack {
                 recipe.value(recipe.phase + base * recipe.freq)
             }
             SignalTrack::VoicePitch => {
-                let pitch = refs
-                    .pitch
-                    .ok_or_else(|| Error::at(line, "voice pitch is not available in this context"))?
-                    .eval(sample, elapsed, score_seconds, refs, line)?;
+                let pitch = match refs.pitch {
+                    Some(SignalTrack::Const(value)) => *value,
+                    Some(track) => track.eval(sample, elapsed, score_seconds, refs, line)?,
+                    None => {
+                        return Err(Error::at(
+                            line,
+                            "voice pitch is not available in this context",
+                        ))
+                    }
+                };
                 let transpose = match refs.transpose {
+                    Some(SignalTrack::Const(value)) => *value,
                     Some(track) => track.eval(sample, elapsed, score_seconds, refs, line)?,
                     None => 0.0,
                 };
                 pitch + transpose + refs.pitch_offset
             }
-            SignalTrack::VoiceAmp => refs
-                .amp
-                .ok_or_else(|| Error::at(line, "voice amp is not available in this context"))?
-                .eval(sample, elapsed, score_seconds, refs, line)?,
+            SignalTrack::VoiceAmp => match refs.amp {
+                Some(SignalTrack::Const(value)) => *value,
+                Some(track) => track.eval(sample, elapsed, score_seconds, refs, line)?,
+                None => {
+                    return Err(Error::at(
+                        line,
+                        "voice amp is not available in this context",
+                    ))
+                }
+            },
             SignalTrack::Neg(e) => -e.eval(sample, elapsed, score_seconds, refs, line)?,
             SignalTrack::Add(a, b) => {
                 a.eval(sample, elapsed, score_seconds, refs, line)?
@@ -886,7 +900,7 @@ impl CommandRecipe {
     /// parameter against the voice's note group.
     fn build_program(
         &self,
-        template: &Rc<BlockTemplate>,
+        template: &Arc<BlockTemplate>,
         group: &[usize],
         notes: &[NoteValues],
         gate_seconds: f64,
@@ -934,7 +948,11 @@ impl CommandRecipe {
                     ));
                 }
             }
-            return Ok(SignalTrack::Scalar(points));
+            return Ok(match points.as_slice() {
+                [] => SignalTrack::Const(0.0),
+                &[(_, value)] => SignalTrack::Const(value),
+                _ => SignalTrack::Scalar(points),
+            });
         }
         let is_rest = |index: usize| self.pitch.has_rest_at(index, &self.pitch_map);
         match &self.pitch {
@@ -1007,7 +1025,11 @@ impl CommandRecipe {
                         points.push((notes[index].onset_sample, value));
                     }
                 }
-                SignalTrack::Scalar(points)
+                match points.as_slice() {
+                    [] => SignalTrack::Const(0.0),
+                    &[(_, value)] => SignalTrack::Const(value),
+                    _ => SignalTrack::Scalar(points),
+                }
             }
             ResolvedSignal::Env(recipe) => SignalTrack::Env(*recipe),
             ResolvedSignal::Lfo(recipe) => SignalTrack::Lfo(*recipe),
@@ -1038,30 +1060,52 @@ impl CommandRecipe {
                     &targets,
                 )?
             }
-            ResolvedSignal::Neg(e) => SignalTrack::Neg(Box::new(self.build_track(
-                e,
-                group,
-                notes,
-                gate_seconds,
-                slot_map,
-                is_rest,
-            )?)),
-            ResolvedSignal::Add(a, b) => SignalTrack::Add(
-                Box::new(self.build_track(a, group, notes, gate_seconds, slot_map, is_rest)?),
-                Box::new(self.build_track(b, group, notes, gate_seconds, slot_map, is_rest)?),
-            ),
-            ResolvedSignal::Sub(a, b) => SignalTrack::Sub(
-                Box::new(self.build_track(a, group, notes, gate_seconds, slot_map, is_rest)?),
-                Box::new(self.build_track(b, group, notes, gate_seconds, slot_map, is_rest)?),
-            ),
-            ResolvedSignal::Mul(a, b) => SignalTrack::Mul(
-                Box::new(self.build_track(a, group, notes, gate_seconds, slot_map, is_rest)?),
-                Box::new(self.build_track(b, group, notes, gate_seconds, slot_map, is_rest)?),
-            ),
-            ResolvedSignal::Div(a, b) => SignalTrack::Div(
-                Box::new(self.build_track(a, group, notes, gate_seconds, slot_map, is_rest)?),
-                Box::new(self.build_track(b, group, notes, gate_seconds, slot_map, is_rest)?),
-            ),
+            ResolvedSignal::Neg(e) => {
+                match self.build_track(e, group, notes, gate_seconds, slot_map, is_rest)? {
+                    SignalTrack::Const(v) => SignalTrack::Const(-v),
+                    inner => SignalTrack::Neg(Box::new(inner)),
+                }
+            }
+            ResolvedSignal::Add(a, b) => {
+                let a = self.build_track(a, group, notes, gate_seconds, slot_map, is_rest)?;
+                let b = self.build_track(b, group, notes, gate_seconds, slot_map, is_rest)?;
+                match (a, b) {
+                    (SignalTrack::Const(x), SignalTrack::Const(y)) => SignalTrack::Const(x + y),
+                    (x, SignalTrack::Const(0.0)) => x,
+                    (SignalTrack::Const(0.0), y) => y,
+                    (a, b) => SignalTrack::Add(Box::new(a), Box::new(b)),
+                }
+            }
+            ResolvedSignal::Sub(a, b) => {
+                let a = self.build_track(a, group, notes, gate_seconds, slot_map, is_rest)?;
+                let b = self.build_track(b, group, notes, gate_seconds, slot_map, is_rest)?;
+                match (a, b) {
+                    (SignalTrack::Const(x), SignalTrack::Const(y)) => SignalTrack::Const(x - y),
+                    (x, SignalTrack::Const(0.0)) => x,
+                    (a, b) => SignalTrack::Sub(Box::new(a), Box::new(b)),
+                }
+            }
+            ResolvedSignal::Mul(a, b) => {
+                let a = self.build_track(a, group, notes, gate_seconds, slot_map, is_rest)?;
+                let b = self.build_track(b, group, notes, gate_seconds, slot_map, is_rest)?;
+                match (a, b) {
+                    (SignalTrack::Const(x), SignalTrack::Const(y)) => SignalTrack::Const(x * y),
+                    (x, SignalTrack::Const(1.0)) => x,
+                    (SignalTrack::Const(1.0), y) => y,
+                    (a, b) => SignalTrack::Mul(Box::new(a), Box::new(b)),
+                }
+            }
+            ResolvedSignal::Div(a, b) => {
+                let a = self.build_track(a, group, notes, gate_seconds, slot_map, is_rest)?;
+                let b = self.build_track(b, group, notes, gate_seconds, slot_map, is_rest)?;
+                match (a, b) {
+                    (SignalTrack::Const(x), SignalTrack::Const(y)) if y != 0.0 => {
+                        SignalTrack::Const(x / y)
+                    }
+                    (x, SignalTrack::Const(1.0)) => x,
+                    (a, b) => SignalTrack::Div(Box::new(a), Box::new(b)),
+                }
+            }
         })
     }
 }
@@ -1320,7 +1364,7 @@ enum NodeState {
 /// One voice's instantiated block program.
 #[derive(Debug)]
 struct VoiceProgram {
-    template: Rc<BlockTemplate>,
+    template: Arc<BlockTemplate>,
     mods: Vec<SignalTrack>,
     voice_index: u64,
 }
@@ -1329,7 +1373,7 @@ struct VoiceProgram {
 #[derive(Debug)]
 struct CommandMeta {
     bus: bool,
-    template: Option<Rc<BlockTemplate>>,
+    template: Option<Arc<BlockTemplate>>,
     post_mods: Vec<SignalTrack>,
     /// Sample index where the command's voices and logical time end.
     active_end: usize,
@@ -1427,14 +1471,18 @@ struct NodeCtx<'a> {
 }
 
 impl NodeCtx<'_> {
+    #[inline]
     fn eval_mod(&self, mods: &[SignalTrack], index: usize, line: usize) -> Result<f64> {
-        let value = mods[index].eval(
-            self.sample,
-            self.elapsed,
-            self.score_seconds,
-            self.refs,
-            line,
-        )?;
+        let value = match &mods[index] {
+            SignalTrack::Const(value) => *value,
+            track => track.eval(
+                self.sample,
+                self.elapsed,
+                self.score_seconds,
+                self.refs,
+                line,
+            )?,
+        };
         if !value.is_finite() {
             return Err(Error::at(
                 line,
@@ -1444,19 +1492,21 @@ impl NodeCtx<'_> {
         Ok(value)
     }
 
+    #[inline]
     fn voice_pitch(&self, line: usize) -> Result<f64> {
-        let pitch = self
-            .refs
-            .pitch
-            .ok_or_else(|| Error::at(line, "filter key tracking needs a voice pitch"))?
-            .eval(
+        let pitch = match self.refs.pitch {
+            Some(SignalTrack::Const(value)) => *value,
+            Some(track) => track.eval(
                 self.sample,
                 self.elapsed,
                 self.score_seconds,
                 self.refs,
                 line,
-            )?;
+            )?,
+            None => return Err(Error::at(line, "filter key tracking needs a voice pitch")),
+        };
         let transpose = match self.refs.transpose {
+            Some(SignalTrack::Const(value)) => *value,
             Some(track) => track.eval(
                 self.sample,
                 self.elapsed,
@@ -1566,9 +1616,13 @@ fn apply_node(
                 None => 0.0,
             };
             let sync = ctx.eval_mod(mods, node.mod_index(6).unwrap(), line)? != 0.0;
-            let sync_pitch = ctx.eval_mod(mods, node.mod_index(7).unwrap(), line)?;
             let freq = params::midi_to_freq(pitch.clamp(0.0, 127.0));
-            let sync_freq = params::midi_to_freq(sync_pitch.clamp(0.0, 127.0));
+            let sync_freq = if sync {
+                let sync_pitch = ctx.eval_mod(mods, node.mod_index(7).unwrap(), line)?;
+                params::midi_to_freq(sync_pitch.clamp(0.0, 127.0))
+            } else {
+                0.0
+            };
             let NodeState::Osc(osc) = state else {
                 return Err(Error::at(line, "oscillator state mismatch"));
             };
@@ -3428,7 +3482,7 @@ impl Evaluator {
             }
             recipe.dsp_slots =
                 self.resolve_slots(&command.prefix, &refs, SeqKind::Numeric, line)?;
-            recipe.dsp = Some(Rc::new(template));
+            recipe.dsp = Some(Arc::new(template));
         }
         let values = recipe.materialize(recipe.note_count())?;
         Ok(PreparedCommand { recipe, values })
@@ -3943,25 +3997,62 @@ impl Evaluator {
         self.commit_pattern()?;
 
         let sr = sample_rate as f64;
-        let mut mix: Vec<Frame> = Vec::new();
+        let mut starts: Vec<Option<usize>> = Vec::with_capacity(self.patterns.len());
         let mut score_time = 0.0f64;
-        for pattern in &mut self.patterns {
+        for pattern in &self.patterns {
             let start = (score_time * sr).round();
             if start.is_finite() && start >= 0.0 {
-                let start = start as usize;
-                let buffer = synthesize_pattern(pattern, sr, start)?;
-                if !buffer.is_empty() {
-                    let end = start.saturating_add(buffer.len());
-                    if mix.len() < end {
-                        mix.resize(end, [0.0; 2]);
-                    }
-                    for (offset, frame) in buffer.iter().enumerate() {
-                        mix[start + offset][0] += frame[0];
-                        mix[start + offset][1] += frame[1];
-                    }
-                }
+                starts.push(Some(start as usize));
+            } else {
+                starts.push(None);
             }
             score_time += pattern.logical_duration;
+        }
+
+        let buffers: Vec<Option<(usize, Vec<Frame>)>> = if self.patterns.len() <= 1 {
+            self.patterns
+                .iter_mut()
+                .zip(starts)
+                .map(|(pattern, start)| match start {
+                    Some(start) => Ok(Some((start, synthesize_pattern(pattern, sr, start)?))),
+                    None => Ok(None),
+                })
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = self
+                    .patterns
+                    .iter_mut()
+                    .zip(starts)
+                    .map(|(pattern, start)| {
+                        scope.spawn(move || match start {
+                            Some(start) => {
+                                Ok(Some((start, synthesize_pattern(pattern, sr, start)?)))
+                            }
+                            None => Ok(None),
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().expect("pattern synthesis thread panicked"))
+                    .collect::<Result<Vec<_>>>()
+            })?
+        };
+
+        let mut mix: Vec<Frame> = Vec::new();
+        for item in buffers.into_iter().flatten() {
+            let (start, buffer) = item;
+            if !buffer.is_empty() {
+                let end = start.saturating_add(buffer.len());
+                if mix.len() < end {
+                    mix.resize(end, [0.0; 2]);
+                }
+                for (offset, frame) in buffer.iter().enumerate() {
+                    mix[start + offset][0] += frame[0];
+                    mix[start + offset][1] += frame[1];
+                }
+            }
         }
 
         for (index, frame) in mix.iter().enumerate() {
@@ -5116,17 +5207,126 @@ mod tests {
     }
 
     #[test]
-    fn synth1_example_renders_in_mono_and_stereo() {
-        let source = std::fs::read_to_string("examples/synth1.ln").unwrap();
-        let stereo = render(&source).unwrap();
+    fn block_braced_defaults_and_mono_stereo_downmix() {
+        let source = "\
+sr=8000 ch=2 bpm=120 step=0.25b
+blk:
+osc wave=${wave=saw} pitch=$pitch+${semi=0} detune=${detune=0}
+filter type=${ftype=lp24} freq=${cutoff=1200} q=${q=1.2} drive=${drive=0.1}
+gain level=$amp
+bus unison=${unison=1} detune=${u.detune=0} spread=${u.spread=0} phase=${u.phase=0} transpose=${u.transpose=0} tail=${tail=0.1s}
+pan pos=${pan=0}
+
+&0: 047
+: blk degree=&0 root=D4 amp=0.2 unison=3 u.detune=0.15 u.spread=0.9 u.phase=0.4 u.transpose=0.05 pan=-0.2
+";
+        let stereo = render(source).unwrap();
         assert_eq!(stereo.channels, 2);
         assert!(stereo
             .samples
             .iter()
             .all(|s| s.is_finite() && (-1.0..=1.0).contains(s)));
+        assert!(stereo.samples.chunks(2).any(|f| f[0] != f[1]));
+
         let mono = render(&source.replace("ch=2", "ch=1")).unwrap();
         assert_eq!(mono.channels, 1);
         assert_eq!(mono.samples.len(), stereo.samples.len() / 2);
+        for (m, s) in mono.samples.iter().zip(stereo.samples.chunks(2)) {
+            assert!((m - 0.5 * (s[0] + s[1])).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn block_stack_routing_dual_osc_sub_and_ring_mod() {
+        // Exercises `dup`, `swap`, `over`, `rot`, `mul`, `mix`, `add`, `sub`,
+        // and `drop` in a dual-oscillator + sub + ring-modulation graph.
+        let source = "\
+sr=8000 ch=2 bpm=120 step=0.25b
+~mod: env attack=4ms decay=80ms:exp
+synth:
+osc wave=saw pitch=$pitch+7 pw=0.5 sync=1 sync.pitch=$pitch
+dup
+dup
+osc wave=pulse pitch=$pitch pw=0.5-~mod*0.25 detune=0.06 fm=~mod*0.5
+swap
+osc wave=pulse pitch=$pitch-12 pw=0.5 detune=0.04 fm=0
+mix balance=0.35
+over
+over
+mul
+rot
+swap
+mix balance=0.25
+mix balance=0.5
+dup
+dup
+add
+swap
+sub
+dup
+drop
+gain level=$amp
+bus tail=0s
+
+: synth pitch=D4 amp=0.2
+";
+        let out = render(source).unwrap();
+        assert!(out
+            .samples
+            .iter()
+            .all(|s| s.is_finite() && (-1.0..=1.0).contains(s)));
+        assert!(out.samples.iter().any(|&s| s != 0.0));
+    }
+
+    #[test]
+    fn block_osc_noise_sync_and_post_bus_fx_building_blocks() {
+        // Exercises hard-synced noise, bp12/hp12 filters, distort (asym/hard),
+        // crush, phaser, pingpong delay with fractional beat time and spread,
+        // and LFO-modulated pan across concurrent commands and sequential patterns.
+        let source = "\
+sr=12000 ch=2 bpm=120 step=0.25b scale=minor root=D4
+~p.env: env attack=2ms decay=60ms:exp
+~pad.amp: adsr attack=20ms decay=40ms:exp sustain=0.6 release=40ms:exp
+~pad.flt: adsr attack=10ms decay=50ms:exp sustain=0.3 release=30ms:exp
+~sweep: lfo shape=sine period=2b sync=free
+~vib: lfo shape=tri rate=5hz sync=key
+~panlfo: lfo shape=sine period=1b sync=free
+
+perc:
+osc wave=tri pitch=$pitch+~p.env*7
+osc wave=noise sync=1 sync.pitch=$pitch seed=47
+mix balance=0.45
+filter type=bp12 freq=1100+~p.env*1200 q=2 track=0.5
+gain level=$amp*~p.env
+bus tail=0.2s
+distort type=asym drive=0.25 cutoff=3000 level=0.5
+pan pos=~panlfo*0.8
+delay type=pingpong time=3/8b spread=5ms feedback=0.25 tone=-0.2 mix=0.25
+
+fx:
+osc wave=noise seed=73
+filter type=hp12 freq=1200+~sweep*400 q=1.5
+gain level=$amp*~pad.amp
+bus tail=0.2s
+distort type=hard drive=0.2 cutoff=5000 level=0.4
+crush rate=4000 bits=6 mix=0.5
+phaser stages=4 depth=0.7 rate=0.6 feedback=0.35 mix=0.45
+eq freq=900 gain=2 q=1 tone=0.15
+chorus voices=2 delay=10ms depth=0.25 rate=0.4 feedback=0.1 level=0.25
+
+&p: 0.42
+: perc degree=&p amp=0.2
+: fx degree=&p amp=0.15 cutoff=600+~pad.flt*800 transpose=~vib*0.15
+
+: perc degree=&p amp=0.2
+";
+        let out = render(source).unwrap();
+        assert_eq!(out.channels, 2);
+        assert!(out
+            .samples
+            .iter()
+            .all(|s| s.is_finite() && (-1.0..=1.0).contains(s)));
+        assert!(out.samples.chunks(2).any(|f| f[0] != f[1]));
     }
 
     #[test]
