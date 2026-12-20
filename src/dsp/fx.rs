@@ -245,6 +245,7 @@ impl Compress {
         Compress { env: 1.0 }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn process(
         &mut self,
         input: Frame,
@@ -253,8 +254,15 @@ impl Compress {
         attack_coeff: f64,
         release_coeff: f64,
         level: f64,
+        sidechain: Option<f64>,
     ) -> Frame {
-        let peak = input[0].abs().max(input[1].abs()).max(1e-12);
+        // Without a sidechain the detector reads the input peak; with one it
+        // reads the mono downmix of the sidechain signal (clamped away from
+        // zero so `log10` stays finite).
+        let peak = match sidechain {
+            Some(value) => value.abs().max(1e-12),
+            None => input[0].abs().max(input[1].abs()).max(1e-12),
+        };
         let over = 20.0 * peak.log10() - threshold_db;
         let target = if over > 0.0 && ratio > 1.0 {
             10f64.powf(-over * (1.0 - 1.0 / ratio) / 20.0)
@@ -627,9 +635,9 @@ mod tests {
         let mut c = Compress::new();
         let attack: f64 = (-1.0f64 / (0.001 * 48000.0)).exp();
         for _ in 0..2000 {
-            let _ = c.process([1.0, 1.0], -20.0, 8.0, attack, attack, 1.0);
+            let _ = c.process([1.0, 1.0], -20.0, 8.0, attack, attack, 1.0, None);
         }
-        let y = c.process([1.0, 1.0], -20.0, 8.0, attack, attack, 1.0);
+        let y = c.process([1.0, 1.0], -20.0, 8.0, attack, attack, 1.0, None);
         assert!(y[0] < 0.5, "compressor did not reduce: {}", y[0]);
     }
 

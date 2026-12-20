@@ -24,6 +24,7 @@ const SIGNAL_CONSTRUCTORS: &[&str] = &["env", "adsr", "slide", "lfo"];
 pub const RESERVED_WORDS: &[&str] = &[
     "sine", "bus", "dup", "drop", "swap", "over", "rot", "add", "sub", "mul", "mix", "gain", "osc",
     "filter", "distort", "crush", "phaser", "ringmod", "compress", "eq", "pan", "delay", "chorus",
+    "lfo", "slew", "sh", "follow", "send",
 ];
 
 /// Score/timing builtins that may not be bound on block-local assignment lines
@@ -41,6 +42,22 @@ pub struct Block {
     pub body: Vec<BlockLine>,
 }
 
+/// How a trailing tap suffix captures the top of the stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TapMode {
+    /// `>name`: leaves the frame on the stack.
+    Peek,
+    /// `>>name`: pops the frame.
+    Pop,
+}
+
+/// A trailing `>name` / `>>name` tap suffix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TapSuffix {
+    pub mode: TapMode,
+    pub name: String,
+}
+
 /// One line of a block body.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BlockLine {
@@ -49,11 +66,31 @@ pub enum BlockLine {
         line: usize,
         assignments: Vec<(String, String)>,
     },
-    /// `WORD [NAME=VALUE ...]`, invoking a built-in DSP word or sub-block.
+    /// `WORD [NAME=VALUE ...] [>T | >>T]`, invoking a built-in DSP word or
+    /// sub-block.
     Word {
         line: usize,
         word: String,
         params: Vec<(String, String)>,
+        tap: Option<TapSuffix>,
+    },
+    /// `($... | ~...) [>T | >>T]`: push a tapped signal or control expression.
+    SignalPush {
+        line: usize,
+        expr: String,
+        tap: Option<TapSuffix>,
+    },
+    /// `<NAME [>T | >>T]`: push the previous sample of a tap in this section.
+    FeedbackPush {
+        line: usize,
+        name: String,
+        tap: Option<TapSuffix>,
+    },
+    /// `@NAME [>T | >>T]`: push a score-level bus's stereo audio.
+    BusRead {
+        line: usize,
+        name: String,
+        tap: Option<TapSuffix>,
     },
 }
 
@@ -63,6 +100,22 @@ pub struct Command {
     pub prefix: String,
     pub name: String,
     pub params: Vec<(String, String)>,
+    /// `>>@NAME`: exclusive primary destination (defaults to `@master`).
+    pub route: Option<String>,
+    /// `>@NAME` / `>@NAME*EXPR` parallel sends, in source order.
+    pub sends: Vec<(String, Option<String>)>,
+}
+
+/// A top-level `@NAME:` score-level mix bus strip.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BusBlock {
+    pub line: usize,
+    pub name: String,
+    /// Raw `tail=VALUE` header token, parsed as a duration by the evaluator.
+    pub tail: Option<String>,
+    /// `>>@TARGET` exclusive output target.
+    pub route: Option<String>,
+    pub body: Vec<BlockLine>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -88,6 +141,8 @@ pub enum Statement {
     Command(Command),
     /// A bare `NAME:` stack-block definition.
     Block(Block),
+    /// A top-level `@NAME:` score-level mix bus definition.
+    Bus(BusBlock),
 }
 
 /// One item in the parsed source stream.
@@ -159,6 +214,11 @@ fn strip_continuation(line: &str) -> Option<&str> {
 /// trims to exactly `/` or `.` becomes a selection marker; parsing stops at the
 /// first end marker, so trailing source is never validated.
 pub fn parse(source: &str) -> Result<Vec<Item>> {
+    if source.contains('\u{1}') {
+        return Err(Error::new(
+            "source may not contain the internal sentinel byte U+0001",
+        ));
+    }
     let lines = fold_lines(source)?;
     let mut items = Vec::new();
     let mut index = 0;
@@ -185,6 +245,12 @@ pub fn parse(source: &str) -> Result<Vec<Item>> {
         if trimmed == "." {
             items.push(Item::SelectionEnd);
             break;
+        }
+        if trimmed.starts_with('@') {
+            let (bus, next) = parse_bus(&lines, index, trimmed, line)?;
+            items.push(Item::Statement(Statement::Bus(bus)));
+            index = next;
+            continue;
         }
         if let Some(body) = trimmed.strip_prefix(':') {
             items.push(Item::Statement(Statement::Command(parse_command(
@@ -310,7 +376,6 @@ fn parse_block(
         || first == "."
         || first.starts_with(':')
         || first.starts_with('&')
-        || first.starts_with('~')
         || is_bare_colon(first).is_some()
     {
         return Err(empty());
@@ -343,12 +408,120 @@ fn parse_block(
     ))
 }
 
+/// Parse a top-level `@NAME:` bus header and its body lines.
+fn parse_bus(
+    lines: &[(String, usize)],
+    header_index: usize,
+    trimmed: &str,
+    header_line: usize,
+) -> Result<(BusBlock, usize)> {
+    let rest = &trimmed[1..];
+    let colon = rest
+        .find(':')
+        .ok_or_else(|| Error::at(header_line, "a bus definition must be written '@NAME:'"))?;
+    let name = &rest[..colon];
+    if !is_identifier(name) {
+        return Err(Error::at(
+            header_line,
+            format!("invalid bus name '@{}'", name),
+        ));
+    }
+    let mut tail = None;
+    let mut route = None;
+    for token in rest[colon + 1..].split_whitespace() {
+        if let Some(value) = token.strip_prefix("tail=") {
+            if value.is_empty() {
+                return Err(Error::at(header_line, "empty 'tail' value"));
+            }
+            if tail.is_some() {
+                return Err(Error::at(header_line, "duplicate 'tail' parameter"));
+            }
+            tail = Some(value.to_string());
+        } else if let Some(target) = token.strip_prefix(">>@") {
+            if !is_identifier(target) {
+                return Err(Error::at(
+                    header_line,
+                    format!("invalid bus route '{}'", token),
+                ));
+            }
+            if route.is_some() {
+                return Err(Error::at(
+                    header_line,
+                    "a bus may have at most one '>>@bus' route",
+                ));
+            }
+            route = Some(target.to_string());
+        } else {
+            return Err(Error::at(
+                header_line,
+                format!("unexpected bus header token '{}'", token),
+            ));
+        }
+    }
+    if name == "master" && route.is_some() {
+        return Err(Error::at(
+            header_line,
+            "'@master' cannot route to another bus",
+        ));
+    }
+    let empty = || Error::at(header_line, "empty bus definition");
+    let mut index = header_index + 1;
+    while index < lines.len() {
+        let trimmed = lines[index].0.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            index += 1;
+            continue;
+        }
+        break;
+    }
+    if index >= lines.len() {
+        return Err(empty());
+    }
+    let first = lines[index].0.trim();
+    if first == "/"
+        || first == "."
+        || first.starts_with(':')
+        || first.starts_with('&')
+        || is_bare_colon(first).is_some()
+    {
+        return Err(empty());
+    }
+    let mut body = Vec::new();
+    while index < lines.len() {
+        let (raw, line) = &lines[index];
+        let line = *line;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        if trimmed.starts_with('#') {
+            index += 1;
+            continue;
+        }
+        if trimmed == "/" || trimmed == "." {
+            break;
+        }
+        body.push(parse_block_line(trimmed, line)?);
+        index += 1;
+    }
+    Ok((
+        BusBlock {
+            line: header_line,
+            name: name.to_string(),
+            tail,
+            route,
+            body,
+        },
+        index,
+    ))
+}
+
 /// Parse one non-blank, non-comment block body line.
 fn parse_block_line(trimmed: &str, line: usize) -> Result<BlockLine> {
-    if trimmed.starts_with(':') || trimmed.starts_with('&') || trimmed.starts_with('~') {
+    if trimmed.starts_with(':') || trimmed.starts_with('&') {
         return Err(Error::at(
             line,
-            "commands, slots, and signals are not allowed inside a block",
+            "commands and slots are not allowed inside a block",
         ));
     }
     if is_bare_colon(trimmed).is_some() {
@@ -357,8 +530,68 @@ fn parse_block_line(trimmed: &str, line: usize) -> Result<BlockLine> {
             "colon definitions are not allowed inside a block",
         ));
     }
-    let mut tokens = trimmed.split_whitespace();
-    let first = tokens.next().expect("a non-empty line has a token");
+    let mut tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    let first = tokens[0];
+    // `$...` / `~...` signal pushes, `<name` feedback pushes, and `@name` bus
+    // reads are classified before `NAME=VALUE` so braced defaults such as
+    // `${x=0.5}` are not mistaken for assignments.
+    if first.starts_with('$') || first.starts_with('~') {
+        let tap = strip_tap(&mut tokens, line)?;
+        if tokens.len() != 1 {
+            return Err(Error::at(
+                line,
+                "a signal push line takes one expression and an optional tap suffix",
+            ));
+        }
+        return Ok(BlockLine::SignalPush {
+            line,
+            expr: tokens[0].to_string(),
+            tap,
+        });
+    }
+    if let Some(rest) = first.strip_prefix('<') {
+        let tap = strip_tap(&mut tokens, line)?;
+        if tokens.len() != 1 {
+            return Err(Error::at(
+                line,
+                "a feedback push line takes one name and an optional tap suffix",
+            ));
+        }
+        if !is_identifier(rest) {
+            return Err(Error::at(
+                line,
+                format!("invalid feedback name '<{}'", rest),
+            ));
+        }
+        return Ok(BlockLine::FeedbackPush {
+            line,
+            name: rest.to_string(),
+            tap,
+        });
+    }
+    if let Some(rest) = first.strip_prefix('@') {
+        let tap = strip_tap(&mut tokens, line)?;
+        if tokens.len() != 1 {
+            return Err(Error::at(
+                line,
+                "a bus read line takes one name and an optional tap suffix",
+            ));
+        }
+        if !is_identifier(rest) {
+            return Err(Error::at(line, format!("invalid bus name '@{}'", rest)));
+        }
+        return Ok(BlockLine::BusRead {
+            line,
+            name: rest.to_string(),
+            tap,
+        });
+    }
+    if first.starts_with('>') {
+        return Err(Error::at(
+            line,
+            "a tap suffix must follow a word, expression, or name",
+        ));
+    }
     if first.contains('=') {
         let Statement::Settings { assignments, .. } = parse_settings(trimmed, line)? else {
             unreachable!("parse_settings always yields settings")
@@ -368,12 +601,14 @@ fn parse_block_line(trimmed: &str, line: usize) -> Result<BlockLine> {
         }
         return Ok(BlockLine::Assign { line, assignments });
     }
+    let tap = strip_tap(&mut tokens, line)?;
+    let first = tokens[0];
     if !is_identifier(first) {
         return Err(Error::at(line, format!("invalid block word '{}'", first)));
     }
     let mut params = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
-    for token in tokens {
+    for token in tokens.iter().skip(1) {
         let (name, value) = token
             .split_once('=')
             .ok_or_else(|| Error::at(line, format!("expected NAME=VALUE, found '{}'", token)))?;
@@ -393,6 +628,54 @@ fn parse_block_line(trimmed: &str, line: usize) -> Result<BlockLine> {
         line,
         word: first.to_string(),
         params,
+        tap,
+    })
+}
+
+/// Pop a trailing `>NAME` / `>>NAME` tap suffix from `tokens`.
+///
+/// A suffix must be the final token, at most one is allowed, and a standalone
+/// suffix with no preceding word is a parse error.
+fn strip_tap(tokens: &mut Vec<&str>, line: usize) -> Result<Option<TapSuffix>> {
+    let Some(last) = tokens.last() else {
+        return Ok(None);
+    };
+    if !last.starts_with('>') {
+        return Ok(None);
+    }
+    let suffix = parse_tap_suffix(last, line)?;
+    tokens.pop();
+    if tokens.is_empty() {
+        return Err(Error::at(
+            line,
+            "a tap suffix must follow a word, expression, or name",
+        ));
+    }
+    if tokens.iter().any(|token| token.starts_with('>')) {
+        return Err(Error::at(
+            line,
+            "at most one tap suffix is allowed per line",
+        ));
+    }
+    Ok(Some(suffix))
+}
+
+/// Parse one `>NAME` / `>>NAME` tap suffix token.
+fn parse_tap_suffix(token: &str, line: usize) -> Result<TapSuffix> {
+    let (mode, name) = if let Some(rest) = token.strip_prefix(">>") {
+        (TapMode::Pop, rest)
+    } else if let Some(rest) = token.strip_prefix('>') {
+        (TapMode::Peek, rest)
+    } else {
+        return Err(Error::at(line, format!("invalid tap suffix '{}'", token)));
+    };
+    if !is_identifier(name) {
+        return Err(Error::at(line, format!("invalid tap name '{}'", name)));
+    }
+    check_block_binding(name, line)?;
+    Ok(TapSuffix {
+        mode,
+        name: name.to_string(),
     })
 }
 
@@ -456,7 +739,44 @@ fn parse_command(body: &str, line: usize) -> Result<Command> {
     }
 
     let mut params = Vec::new();
+    let mut route: Option<String> = None;
+    let mut sends: Vec<(String, Option<String>)> = Vec::new();
     for part in parts {
+        // Routing suffixes are recognized before `NAME=VALUE` so
+        // `>@dub*${lvl=0.5}` is a send, not a malformed parameter.
+        if let Some(rest) = part.strip_prefix(">>") {
+            let target = rest.strip_prefix('@').filter(|name| is_identifier(name));
+            let Some(target) = target else {
+                return Err(Error::at(line, format!("invalid route '{}'", part)));
+            };
+            if route.is_some() {
+                return Err(Error::at(
+                    line,
+                    "command may have at most one '>>@bus' route",
+                ));
+            }
+            route = Some(target.to_string());
+            continue;
+        }
+        if let Some(rest) = part.strip_prefix('>') {
+            let rest = rest
+                .strip_prefix('@')
+                .ok_or_else(|| Error::at(line, format!("invalid send '{}'", part)))?;
+            let (target, gain) = match rest.split_once('*') {
+                Some((target, expr)) => {
+                    if expr.is_empty() {
+                        return Err(Error::at(line, format!("empty send gain in '{}'", part)));
+                    }
+                    (target, Some(expr.to_string()))
+                }
+                None => (rest, None),
+            };
+            if !is_identifier(target) {
+                return Err(Error::at(line, format!("invalid send '{}'", part)));
+            }
+            sends.push((target.to_string(), gain));
+            continue;
+        }
         let equals = part
             .find('=')
             .ok_or_else(|| Error::at(line, format!("expected NAME=VALUE, found '{}'", part)))?;
@@ -473,6 +793,8 @@ fn parse_command(body: &str, line: usize) -> Result<Command> {
         prefix,
         name: name.to_string(),
         params,
+        route,
+        sends,
     })
 }
 
@@ -492,6 +814,8 @@ mod tests {
                     prefix: String::new(),
                     name: "sine".to_string(),
                     params: Vec::new(),
+                    route: None,
+                    sends: Vec::new(),
                 })),
                 Item::SelectionEnd,
             ]
@@ -581,6 +905,8 @@ mod tests {
                     prefix: String::new(),
                     name: "sine".to_string(),
                     params: Vec::new(),
+                    route: None,
+                    sends: Vec::new(),
                 })),
                 Item::Separator,
                 Item::Statement(Statement::Command(Command {
@@ -588,6 +914,8 @@ mod tests {
                     prefix: String::new(),
                     name: "sine".to_string(),
                     params: Vec::new(),
+                    route: None,
+                    sends: Vec::new(),
                 })),
             ]
         );
@@ -612,6 +940,8 @@ mod tests {
                     prefix: String::new(),
                     name: "sine".to_string(),
                     params: Vec::new(),
+                    route: None,
+                    sends: Vec::new(),
                 })),
                 Item::Separator,
                 Item::Statement(Statement::Command(Command {
@@ -619,6 +949,8 @@ mod tests {
                     prefix: String::new(),
                     name: "sine".to_string(),
                     params: Vec::new(),
+                    route: None,
+                    sends: Vec::new(),
                 })),
                 Item::Separator,
             ]
@@ -857,16 +1189,19 @@ mod tests {
                     line: 4,
                     word: "osc".to_string(),
                     params: vec![("wave".to_string(), "saw".to_string())],
+                    tap: None,
                 },
                 BlockLine::Word {
                     line: 5,
                     word: "dup".to_string(),
                     params: Vec::new(),
+                    tap: None,
                 },
                 BlockLine::Word {
                     line: 6,
                     word: "gain".to_string(),
                     params: vec![("level".to_string(), "$amp".to_string())],
+                    tap: None,
                 },
             ]
         );

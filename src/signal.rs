@@ -173,6 +173,34 @@ impl LfoShape {
             _ => Err(Error::at(line, format!("unknown lfo shape '{}'", name))),
         }
     }
+
+    /// Evaluate the bipolar waveform at `total_cycles` for `seed`.
+    ///
+    /// Shared by the stateless [`LfoRecipe`] and the stateful `dsp::cv::Lfo`
+    /// block word so both use identical formulas.
+    pub fn value(self, seed: i64, total_cycles: f64) -> f64 {
+        match self {
+            LfoShape::Sine => (std::f64::consts::TAU * crate::util::wrap_unit(total_cycles)).sin(),
+            LfoShape::Tri => tri(crate::util::wrap_unit(total_cycles)),
+            LfoShape::Saw => 2.0 * crate::util::wrap_unit(total_cycles) - 1.0,
+            LfoShape::Square => {
+                if crate::util::wrap_unit(total_cycles) < 0.5 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            }
+            LfoShape::RandStep => crate::util::hash_unit_bipolar(seed, total_cycles.floor() as i64),
+            LfoShape::RandSmooth => {
+                let cycle = total_cycles.floor();
+                let frac = total_cycles - cycle;
+                let a = crate::util::hash_unit_bipolar(seed, cycle as i64);
+                let b = crate::util::hash_unit_bipolar(seed, cycle as i64 + 1);
+                let blend = 0.5 - 0.5 * (std::f64::consts::PI * frac).cos();
+                a + (b - a) * blend
+            }
+        }
+    }
 }
 
 /// How an LFO advances its cycle count.
@@ -210,31 +238,7 @@ pub struct LfoRecipe {
 impl LfoRecipe {
     /// Evaluate the waveform at `total_cycles` (phase offset already included).
     pub fn value(&self, total_cycles: f64) -> f64 {
-        match self.shape {
-            LfoShape::Sine => {
-                (std::f64::consts::TAU * crate::util::wrap_unit(total_cycles)).sin()
-            }
-            LfoShape::Tri => tri(crate::util::wrap_unit(total_cycles)),
-            LfoShape::Saw => 2.0 * crate::util::wrap_unit(total_cycles) - 1.0,
-            LfoShape::Square => {
-                if crate::util::wrap_unit(total_cycles) < 0.5 {
-                    1.0
-                } else {
-                    -1.0
-                }
-            }
-            LfoShape::RandStep => {
-                crate::util::hash_unit_bipolar(self.seed, total_cycles.floor() as i64)
-            }
-            LfoShape::RandSmooth => {
-                let cycle = total_cycles.floor();
-                let frac = total_cycles - cycle;
-                let a = crate::util::hash_unit_bipolar(self.seed, cycle as i64);
-                let b = crate::util::hash_unit_bipolar(self.seed, cycle as i64 + 1);
-                let blend = 0.5 - 0.5 * (std::f64::consts::PI * frac).cos();
-                a + (b - a) * blend
-            }
-        }
+        self.shape.value(self.seed, total_cycles)
     }
 }
 

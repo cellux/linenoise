@@ -579,11 +579,7 @@ chorus voices=2 delay=10ms depth=0.2 rate=0.4 level=0.2
     assert_eq!(samples.len() as u32, duration * 2);
     assert!(samples.chunks(2).any(|f| f[0] != f[1]));
 
-    let mono = write_score(
-        dir.path(),
-        "block_mono.ln",
-        &source.replace("ch=2", "ch=1"),
-    );
+    let mono = write_score(dir.path(), "block_mono.ln", &source.replace("ch=2", "ch=1"));
     let wav = dir.path().join("block_mono.wav");
     let output = run(&[mono.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
@@ -706,4 +702,77 @@ fn general_signal_expressions_render_to_wav() {
     assert_eq!(reader.spec().sample_rate, 8000);
     // Four 0.5 s steps = 2 s, plus a 0.5 s release tail = 2.5 s.
     assert_eq!(reader.duration(), 20_000);
+}
+
+#[test]
+fn taps_and_feedback_render_to_wav() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_score(
+        dir.path(),
+        "taps.ln",
+        "bpm=120 step=1b sr=8000\nblk:\nosc pitch=$pitch >x\ngain level=$amp\nfilter freq=800+$x*400\n\n: blk pitch=C4 amp=0.3\n",
+    );
+    let wav = dir.path().join("taps.wav");
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let reader = hound::WavReader::open(&wav).unwrap();
+    assert_eq!(reader.spec().sample_rate, 8000);
+    assert!(reader.duration() > 0);
+}
+
+#[test]
+fn cv_words_render_to_wav() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_score(
+        dir.path(),
+        "cv.ln",
+        "bpm=120 step=1b sr=8000\nblk:\nlfo shape=square rate=3 >>t\nosc pitch=$pitch\n$t\nsh threshold=0\nslew rise=1ms fall=5ms\nfollow attack=1ms release=10ms\ngain level=$amp\n\n: blk pitch=C4 amp=0.3\n",
+    );
+    let wav = dir.path().join("cv.wav");
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(hound::WavReader::open(&wav).unwrap().duration() > 0);
+}
+
+#[test]
+fn bus_routing_and_master_render_to_wav() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_score(
+        dir.path(),
+        "buses.ln",
+        "bpm=120 step=1b sr=8000\n@drums: >>@sub\ndelay time=1/8b feedback=0.2 mix=0.4\n\n@sub:\ngain level=0.8\n\n: sine pitch=C4 amp=0.3 >>@drums >@sub*0.2\n\n@master:\ngain level=0.9\n",
+    );
+    let wav = dir.path().join("buses.wav");
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(hound::WavReader::open(&wav).unwrap().duration() > 0);
+}
+
+#[test]
+fn sidechain_routing_renders_to_wav() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_score(
+        dir.path(),
+        "sidechain.ln",
+        "bpm=120 step=1b sr=8000\n@bass:\n@kick >>s\ncompress threshold=-20 ratio=6 attack=1ms release=50ms sidechain=$s\ngain level=0.5\n\n: sine pitch=C2 amp=0.5 >>@kick\n: sine pitch=C3 amp=0.4 >>@bass\n",
+    );
+    let wav = dir.path().join("sidechain.wav");
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(hound::WavReader::open(&wav).unwrap().duration() > 0);
+}
+
+#[test]
+fn undefined_bus_is_reported_with_a_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_score(
+        dir.path(),
+        "typo.ln",
+        "bpm=120 step=1b sr=8000\n: sine pitch=C4 amp=0.3 >>@drusm\n",
+    );
+    let output = run(&[source.to_str().unwrap()]);
+    assert!(!output.status.success());
+    let message = stderr(&output);
+    assert!(message.contains("undefined bus"), "stderr: {message}");
 }

@@ -1,0 +1,154 @@
+# modular.ln -- a 12-second modular dub/synthwave track showcasing intra-block
+# taps, 1-sample feedback, stateful LFOs, CV utilities, and score-level buses.
+#
+# Demonstrates:
+#   - intra-block taps (`>name` peek, `>>name` pop) and `$name` in DSP params
+#   - standalone signal pushes (`$name`, `~name`) and 1-sample feedback (`<name`)
+#   - stateful `lfo` block word with envelope-modulated `rate`
+#   - CV utilities: `slew`, triggered `sh` (sample-and-hold), and `follow`
+#   - score-level buses (`@drums:`, `@bass:`, `@pad:`, `@dub:`, `@master:`)
+#   - exclusive routing (`>>@bus`), parallel sends (`>@bus*EXPR`), and in-block
+#     `send to=@bus level=...` with LFO-modulated send depth
+#   - sidechaining both an audible bus (`@drums` -> `compress sidechain=`) and a
+#     silent ghost-trigger bus (`@ghost` -> `follow` -> `gain` / `filter`)
+
+bpm=118 step=0.25b ch=2 scale=minor root=D4
+
+# --- Envelopes & LFOs -------------------------------------------------------
+
+~k.pitch: env decay=52ms:exp
+~k.amp:   env attack=2ms decay=155ms:exp
+~h.amp:   env attack=1ms decay=36ms:exp
+~b.env:   adsr attack=4ms decay=120ms:exp sustain=0.6 release=60ms:exp
+~p.env:   adsr attack=6ms decay=170ms:exp sustain=0.35 release=160ms:exp
+~l.env:   adsr attack=12ms decay=210ms:exp sustain=0.55 release=220ms:exp
+~pad.env: adsr attack=180ms decay=300ms:exp sustain=0.75 release=400ms:exp
+~sendlfo: lfo shape=sine period=4b sync=free
+
+# --- Instrument blocks ------------------------------------------------------
+
+# Punchy kick and crisp hat routed into `@drums`.
+kick:
+osc wave=sine pitch=33+~k.pitch*27
+gain level=$amp*~k.amp
+bus tail=0s
+distort type=soft drive=0.24 cutoff=2200 level=0.5
+
+hat:
+osc wave=noise seed=19
+filter type=hp12 freq=7200 q=1.0
+gain level=$amp*~h.amp
+bus tail=0s
+pan pos=0.25
+
+# Acid/modular bass: self-FM via 1-sample feedback (`<fb`) + audio-rate filter
+# modulation tapped from the oscillator (`>osc`).
+mod_bass:
+<fb
+osc wave=saw pitch=$pitch fm=0.18 >fb
+filter type=lp24 freq=240+~b.env*900+$fb*120 q=1.8 drive=0.15
+gain level=$amp*~b.env
+
+# Plucked arp: 1-sample differentiator (`>x` / `<x` / `sub`) + `slew` + `sh`
+# (sample-and-hold noise clocked by a square LFO) modulating filter cutoff,
+# with an LFO-modulated post-bus `send` into `@dub`.
+pluck:
+osc wave=noise seed=41
+lfo shape=square rate=7.8
+sh threshold=0 >>stepped
+osc wave=saw pitch=$pitch >x
+<x
+sub
+slew rise=0s fall=18ms
+$x
+mix balance=0.65
+filter type=lp24 freq=700+~p.env*2200+$stepped*550 q=1.3 drive=0.1
+gain level=$amp*~p.env
+bus tail=0.4s
+pan pos=-0.22
+send to=@dub level=0.22+~sendlfo*0.12
+
+# Expressive lead: stateful `lfo` whose vibrato `rate` speeds up with `~l.env`,
+# plus `~l.env` smoothed through `slew` into `gain level=$e` (preserving release).
+lead:
+lfo shape=tri rate=2.2+~l.env*5.5 >>vib
+~l.env
+slew rise=8ms fall=30ms >>env_slew
+osc wave=pulse pitch=$pitch+$vib*0.18 pw=0.42 detune=0.05 >raw
+filter type=lp24 freq=900+$env_slew*2600+$raw*160 q=1.3 drive=0.1 track=0.45
+gain level=$amp*$env_slew
+bus tail=0.5s
+pan pos=0.24
+
+# Lush unison pad routed to `@pad` for silent ghost-kick pumping.
+pad:
+osc wave=saw pitch=$pitch detune=0.06
+filter type=lp24 freq=600+~pad.env*900 q=1.1 drive=0.08
+gain level=$amp*~pad.env
+bus unison=3 detune=0.14 spread=0.9 phase=0.33 tail=0.8s
+chorus voices=2 delay=11ms depth=0.25 rate=0.4 level=0.22
+
+# --- Score-level buses ------------------------------------------------------
+
+@drums: tail=0.4s
+compress threshold=-10 ratio=3.5 attack=2ms release=80ms level=1.0
+eq freq=80 gain=1.5 q=1 tone=0.1
+send to=@dub level=0.08
+
+@bass:
+@drums >>sc
+compress threshold=-22 ratio=6 attack=2ms release=130ms sidechain=$sc level=0.95
+
+# Uses a silent undefined bus `@ghost` (fed below, never routed to `@master`)
+# through `follow` to pump both gain and filter cutoff.
+@pad:
+@ghost
+follow attack=2ms release=140ms >>duck
+filter type=lp12 freq=2400*(1-$duck*0.55) q=0.9
+gain level=1-$duck*0.65
+
+@dub: tail=2s
+delay type=pingpong time=3/8b feedback=0.38 tone=-0.25 mix=1.0
+chorus voices=2 delay=12ms depth=0.22 rate=0.35 level=0.2
+gain level=0.45
+
+@master:
+compress threshold=-6 ratio=2.2 attack=8ms release=140ms level=0.95
+
+# --- Patterns (32 steps at 0.25b = 2 bars = 4.0 s each) ---------------------
+
+&k.four: 0...0...0...0...
+&k.sync: 0...0...0...0...0...0...0..00.0.
+&g.trig: z...z...z...z...
+&h.hit:  0000000000000000
+&h.vel:  63c363c363c364g4
+&bass:   0.70.0700.70.0565.c5.5c56.d6.643
+&arp:    0.2.4.7.9.7.4.2.0.2.4.7.5.4.2.0.
+&lead.a: 7..6.4..2.4.7...9..7.6..4.2.0...
+&lead.b: 7.9.b.9.7..6.4..5.7.9.7.6.4.7...
+&pad.lo: 0056
+
+# Section 1: Intro (0-4 s) -- kick, hats, ghost-pumped pad, and S&H pluck.
+: kick  pitch=&k.four amp=0.45 >>@drums
+: hat   pitch=&h.hit  amp=&h.vel*0.16 >>@drums
+: sine  pitch=C1 amp=&g.trig dur=0.08s >>@ghost
+: pad   degree=&pad.lo root=D3 step=2b dur=1.9b amp=0.14 >>@pad >@dub*0.2
+: pluck degree=&arp root=D4 dur=0.32b amp=0.18
+
+# Section 2: Groove (4-8 s) -- add sidechain-ducked `mod_bass` and `lead`.
+: kick     pitch=&k.four amp=0.48 >>@drums
+: hat      pitch=&h.hit  amp=&h.vel*0.18 >>@drums
+: sine     pitch=C1 amp=&g.trig dur=0.08s >>@ghost
+: mod_bass degree=&bass   root=D2 dur=0.22b amp=0.24 >>@bass
+: pad      degree=&pad.lo root=D3 step=2b dur=1.9b amp=0.13 >>@pad >@dub*0.2
+: pluck    degree=&arp    root=D4 dur=0.28b amp=0.14
+: lead     degree=&lead.a root=D4 dur=0.38b amp=0.16 >@dub*0.3
+
+# Section 3: Finale (8-12 s) -- syncopated drums + soaring lead into dub tail.
+: kick     pitch=&k.sync amp=0.48 >>@drums
+: hat      pitch=&h.hit  amp=&h.vel*0.18 >>@drums
+: sine     pitch=C1 amp=&g.trig dur=0.08s >>@ghost
+: mod_bass degree=&bass   root=D2 dur=0.22b amp=0.24 >>@bass
+: pad      degree=&pad.lo root=D3 step=2b dur=1.9b amp=0.13 >>@pad >@dub*0.25
+: pluck    degree=&arp    root=D4 dur=0.28b amp=0.13
+: lead     degree=&lead.b root=D4 dur=0.42b amp=0.17 >@dub*0.35

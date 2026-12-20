@@ -771,6 +771,42 @@ been within `[-1e-5, 1e-5]` for `max(100ms, longest chain delay)` consecutive
 samples (or the `tail` ceiling is reached), and trailing silence is trimmed, so
 a short pluck can ring into a following pattern without being cut off.
 
+### Intra-block taps, signal pushes, and feedback
+
+A trailing `>name` / `>>name` on a block body line captures the top of the
+stack into a block-local signal `$name`. `>name` **peeks** (leaves the frame)
+and `>>name` **pops** it. The binding takes effect on the following lines only,
+so `osc pitch=$pitch >pitch` reads the incoming `$pitch` before rebinding it.
+Every tap allocates a fresh write-once slot, so re-tapping a name never
+overwrites an earlier value captured by a lazily evaluated variable.
+
+`$name` may be used in any modulatable DSP parameter, where it is the mono
+downmix `0.5 * (L + R)` of the tapped stereo frame, enabling audio-rate
+modulation without stack juggling. A bare `$name` line pushes the full stereo
+frame back onto the stack. A `$...` / `~...` line pushes a tapped signal or a
+control-signal expression (`~env`, `~lfo`, `~slide`, arithmetic).
+
+A `<name` line pushes the **previous sample** of tap `name` (silence on sample
+0), enabling one-sample feedback for self-FM, filter feedback, and
+Karplus-Strong-style loops. A `<name` must have a matching `>name` or `>>name`
+in the same block section or sub-block:
+
+```text
+pluck:
+osc pitch=$pitch >x
+<x          # the previous sample of the oscillator
+sub         # first difference
+slew rise=1ms fall=20ms
+gain level=$amp
+```
+
+Taps are local to the section that creates them. A pre-bus tap used after
+`bus` is a compile error, as is a tap used where a scalar value is required
+(`delay time=$x`, `bus unison=$x`, and so on). The stateful `lfo` block word
+plus the `slew`, `sh`, and `follow` CV words are documented in the DSP table
+below; `lfo rate` is a full signal expression in Hz, so an envelope or another
+LFO can modulate it.
+
 ### DSP words
 
 | Word | Parameters (Mod unless noted) | Notes |
@@ -781,11 +817,16 @@ a short pluck can ring into a following pattern without being cut off.
 | `crush` | `rate`, `bits`, `mix` | Sample-and-hold decimator and bit quantizer |
 | `phaser` | `stages` (Scalar: 1/2/4/6), `depth`, `rate`, `feedback`, `mix`, `freq.min`, `freq.max` (Scalar) | Quadrature stereo all-pass sweep |
 | `ringmod` | `freq`, `mix` | Built-in sine carrier |
-| `compress` | `threshold`, `ratio`, `attack`, `release` (Scalar durations), `level` | Stereo-linked peak compressor |
+| `compress` | `threshold`, `ratio`, `attack`, `release` (Scalar durations), `level`, `sidechain` | Stereo-linked peak compressor; `sidechain` reads a signal instead of the input |
 | `eq` | `freq`, `gain`, `q`, `tone` | RBJ peaking biquad plus a cut-only tilt filter |
 | `pan` | `pos` | Unity-preserving balance law |
 | `delay` | `type` (Scalar: `stereo`/`cross`/`pingpong`), `time`, `spread` (Scalar durations), `feedback`, `tone`, `mix` | Interpolated tempo delay |
 | `chorus` | `voices` (Scalar: 1..4), `delay` (Scalar duration), `depth`, `rate`, `feedback`, `level` | Multi-voice chorus / flanger |
+| `lfo` | `shape` (Scalar: `sine`/`tri`/`saw`/`square`/`rand.step`/`rand.smooth`), `rate` (Hz), `phase` (Scalar cycles or `free`), `seed` (Scalar int) | Stateful per-voice / per-bus LFO; `rate` is a full signal expression |
+| `slew` | `rise`, `fall` (Scalar durations; `fall` defaults to `rise`) | Asymmetric lag processor; exact identity at `0s`/`0s` |
+| `sh` | `threshold` | Triggered sample-and-hold: `( in trig -- out )`, latches on rising edges |
+| `follow` | `attack`, `release` (Scalar durations; defaults `5ms`/`100ms`) | Stereo-linked peak envelope follower, unipolar output |
+| `send` | `to` (Scalar `@NAME`), `level` | Post-bus / `@bus:` only: `( a -- a )`, accumulates a scaled copy into a bus |
 
 Scalar parameters are constant (no `~` signals, `&` slots, or `$pitch`/`$amp`)
 and reject out-of-domain values; modulatable parameters accept a full signal
@@ -799,3 +840,65 @@ render. Stability-critical `feedback` values reject out-of-range modulation:
 a resonant saturating key-tracked filter, an LFO vibrato and tremolo, unison
 with stereo spread, and distortion/EQ/pan/delay/chorus) and plays it across a
 multi-pattern, multi-voice score.
+
+## Score-level buses and routing
+
+A top-level `@NAME:` line defines a **score-level mix bus** that spans the whole
+score. The body is a post-bus stack program: it starts at depth 1 (the summed
+stereo input of everything routed to it), must leave one signal, and may use
+`lfo`, `slew`, `sh`, `follow`, `send`, taps, signal pushes, `@other` reads, and
+helper sub-blocks. Voice-only syntax (`bus`, `&slots`, `~env`/`~adsr`/`~slide`,
+`$pitch`/`$amp`, `filter track=`) is rejected.
+
+```text
+@drums: tail=2s >>@submix
+delay time=1/8b feedback=0.3 mix=0.4
+eq freq=8000 gain=3
+```
+
+The header accepts an optional `tail=DURATION` (default `10s`) and an optional
+`>>@TARGET` exclusive output route (default `@master`). `@master` is the final
+mix strip and may not route elsewhere. A bus may be defined at most once, and
+all defined buses are validated in topological dependency order; bus graphs must
+be acyclic.
+
+Commands route with `>>@bus` (exclusive primary destination, default
+`@master`) and send parallel copies with `>@bus` or `>@bus*EXPR`:
+
+```text
+: kick  pitch=&k amp=0.5 >>@drums
+: lead  degree=&m amp=0.2 >@dub*0.35
+: snare pitch=&s amp=0.3 >>@drums >@dub*0.25 >@sc
+```
+
+Inside a post-bus section or `@bus:` block, `send to=@bus level=EXPR` taps the
+stack at that point and accumulates a modulatable scaled copy into another bus.
+Delays and chorus tails on a bus persist seamlessly across pattern boundaries
+and are trimmed after the quiet window (capped by `tail=`).
+
+### Reading buses and sidechaining
+
+A standalone `@NAME` line (with an optional tap suffix) inside any instrument
+block — pre-bus or post-bus — or `@bus:` body pushes that bus's stereo audio at
+the current score sample onto the stack. Reading `@master` is a compile error.
+When `@NAME:` is defined, readers receive its post-processed output; an
+undefined bus is a **silent sidechain bus** whose raw feeder sum is available to
+readers but is never mixed into `@master`.
+
+```text
+@bass:
+@kick >>sc
+compress threshold=-20 ratio=6 attack=2ms release=120ms sidechain=$sc
+gain level=0.6
+
+: sine pitch=C2 amp=0.5 >>@kick
+: sine pitch=C3 amp=0.4 >>@bass
+```
+
+Sending to a bus that is neither defined nor read anywhere, or reading a bus
+that is neither defined nor sent to anywhere, is reported as `undefined bus`
+(a typo guard). A bus that is sent to and read is treated as a silent sidechain
+bus and is not added to `@master`.
+
+`examples/modular.ln` demonstrates taps, feedback, the CV words, score-level
+buses, `send`, `@master:` processing, and sidechaining.

@@ -6,6 +6,7 @@
 //! drives these machines. Stereo frames are `[f64; 2]`; a mono signal is
 //! written identically to both channels by its caller.
 
+pub mod cv;
 pub mod filter;
 pub mod fx;
 pub mod osc;

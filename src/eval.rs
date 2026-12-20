@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::builtin;
+use crate::dsp::cv::{Follow, Lfo as LfoState, Sh, Slew};
 use crate::dsp::filter::{FilterType, Svf};
 use crate::dsp::fx::{
     balance, Chorus, Compress, Crush, Delay, DelayType, Distort, DistortType, Eq, Pan, Phaser,
@@ -23,7 +24,9 @@ use crate::error::{Error, Result};
 use crate::expr::{self, Expr};
 use crate::params::{self, SeqKind, SlotSeq, StepExpr, TimedExpr, TimedValue};
 use crate::scale::{self, degree_to_midi, Scale};
-use crate::score::{self, Block, BlockLine, Command, Item, Statement};
+use crate::score::{
+    self, Block, BlockLine, BusBlock, Command, Item, Statement, TapMode, TapSuffix,
+};
 use crate::signal::{
     Curve, EnvelopeMode, EnvelopeRecipe, LfoRecipe, LfoShape, LfoSync, SlideDir, SlideRecipe,
 };
@@ -51,6 +54,11 @@ enum ResolvedSignal {
     Lfo(LfoRecipe),
     VoicePitch,
     VoiceAmp,
+    /// An intra-block signal tap, reading the mono downmix of `taps[id]`.
+    Tap {
+        post_bus: bool,
+        id: usize,
+    },
     Slide {
         recipe: SlideRecipe,
         dir: SlideDir,
@@ -77,7 +85,8 @@ impl ResolvedSignal {
             | ResolvedSignal::Env(_)
             | ResolvedSignal::Lfo(_)
             | ResolvedSignal::VoicePitch
-            | ResolvedSignal::VoiceAmp => {}
+            | ResolvedSignal::VoiceAmp
+            | ResolvedSignal::Tap { .. } => {}
             ResolvedSignal::Slot(name) => {
                 if !out.contains(name) {
                     out.push(name.clone());
@@ -116,6 +125,7 @@ impl ResolvedSignal {
             | ResolvedSignal::Lfo(_)
             | ResolvedSignal::VoicePitch
             | ResolvedSignal::VoiceAmp
+            | ResolvedSignal::Tap { .. }
             | ResolvedSignal::Slide { .. } => false,
             ResolvedSignal::Neg(e) => e.is_pure(),
             ResolvedSignal::Add(a, b)
@@ -153,6 +163,7 @@ impl ResolvedSignal {
             | ResolvedSignal::Slot(_)
             | ResolvedSignal::Lfo(_)
             | ResolvedSignal::VoicePitch
+            | ResolvedSignal::Tap { .. }
             | ResolvedSignal::Slide { .. } => {}
             ResolvedSignal::Neg(e) => e.collect_env_duration(max, gate, amp_dur),
             ResolvedSignal::Add(a, b)
@@ -198,8 +209,9 @@ impl ResolvedSignal {
             | ResolvedSignal::Lfo(_)
             | ResolvedSignal::VoicePitch
             | ResolvedSignal::VoiceAmp
+            | ResolvedSignal::Tap { .. }
             | ResolvedSignal::Slide { .. } => {
-                unreachable!("a pure subtree has no envelope, lfo, voice binding, or slide")
+                unreachable!("a pure subtree has no envelope, lfo, voice binding, tap, or slide")
             }
         }
     }
@@ -260,6 +272,7 @@ impl ResolvedSignal {
             | ResolvedSignal::Lfo(_)
             | ResolvedSignal::VoicePitch
             | ResolvedSignal::VoiceAmp
+            | ResolvedSignal::Tap { .. }
             | ResolvedSignal::Num(_)
             | ResolvedSignal::Slot(_) => {}
         }
@@ -347,6 +360,10 @@ struct CommandRecipe {
     dsp: Option<Arc<BlockTemplate>>,
     /// Sequence slots referenced by the block's DSP expressions.
     dsp_slots: HashMap<String, SlotSeq>,
+    /// `>>@NAME` exclusive primary destination (defaults to `@master`).
+    route: Option<String>,
+    /// `>@NAME*EXPR` parallel sends with resolved scalar gains.
+    sends: Vec<(String, f64)>,
 }
 
 /// One materialized note event.
@@ -391,6 +408,8 @@ enum SignalTrack {
     VoicePitch,
     /// The current voice's amp track.
     VoiceAmp,
+    /// An intra-block tap: the mono downmix `0.5 * (L + R)` of `taps[id]`.
+    Tap(usize),
     Neg(Box<SignalTrack>),
     Add(Box<SignalTrack>, Box<SignalTrack>),
     Sub(Box<SignalTrack>, Box<SignalTrack>),
@@ -442,6 +461,7 @@ impl SignalTrack {
         score_seconds: f64,
         refs: &VoiceRefs,
         line: usize,
+        taps: &[Frame],
     ) -> Result<f64> {
         Ok(match self {
             SignalTrack::Const(value) => *value,
@@ -455,10 +475,14 @@ impl SignalTrack {
                 };
                 recipe.value(recipe.phase + base * recipe.freq)
             }
+            SignalTrack::Tap(id) => taps
+                .get(*id)
+                .map(|frame| 0.5 * (frame[0] + frame[1]))
+                .unwrap_or(0.0),
             SignalTrack::VoicePitch => {
                 let pitch = match refs.pitch {
                     Some(SignalTrack::Const(value)) => *value,
-                    Some(track) => track.eval(sample, elapsed, score_seconds, refs, line)?,
+                    Some(track) => track.eval(sample, elapsed, score_seconds, refs, line, taps)?,
                     None => {
                         return Err(Error::at(
                             line,
@@ -468,14 +492,14 @@ impl SignalTrack {
                 };
                 let transpose = match refs.transpose {
                     Some(SignalTrack::Const(value)) => *value,
-                    Some(track) => track.eval(sample, elapsed, score_seconds, refs, line)?,
+                    Some(track) => track.eval(sample, elapsed, score_seconds, refs, line, taps)?,
                     None => 0.0,
                 };
                 pitch + transpose + refs.pitch_offset
             }
             SignalTrack::VoiceAmp => match refs.amp {
                 Some(SignalTrack::Const(value)) => *value,
-                Some(track) => track.eval(sample, elapsed, score_seconds, refs, line)?,
+                Some(track) => track.eval(sample, elapsed, score_seconds, refs, line, taps)?,
                 None => {
                     return Err(Error::at(
                         line,
@@ -483,25 +507,25 @@ impl SignalTrack {
                     ))
                 }
             },
-            SignalTrack::Neg(e) => -e.eval(sample, elapsed, score_seconds, refs, line)?,
+            SignalTrack::Neg(e) => -e.eval(sample, elapsed, score_seconds, refs, line, taps)?,
             SignalTrack::Add(a, b) => {
-                a.eval(sample, elapsed, score_seconds, refs, line)?
-                    + b.eval(sample, elapsed, score_seconds, refs, line)?
+                a.eval(sample, elapsed, score_seconds, refs, line, taps)?
+                    + b.eval(sample, elapsed, score_seconds, refs, line, taps)?
             }
             SignalTrack::Sub(a, b) => {
-                a.eval(sample, elapsed, score_seconds, refs, line)?
-                    - b.eval(sample, elapsed, score_seconds, refs, line)?
+                a.eval(sample, elapsed, score_seconds, refs, line, taps)?
+                    - b.eval(sample, elapsed, score_seconds, refs, line, taps)?
             }
             SignalTrack::Mul(a, b) => {
-                a.eval(sample, elapsed, score_seconds, refs, line)?
-                    * b.eval(sample, elapsed, score_seconds, refs, line)?
+                a.eval(sample, elapsed, score_seconds, refs, line, taps)?
+                    * b.eval(sample, elapsed, score_seconds, refs, line, taps)?
             }
             SignalTrack::Div(a, b) => {
-                let denominator = b.eval(sample, elapsed, score_seconds, refs, line)?;
+                let denominator = b.eval(sample, elapsed, score_seconds, refs, line, taps)?;
                 if denominator == 0.0 {
                     return Err(Error::at(line, "division by zero"));
                 }
-                a.eval(sample, elapsed, score_seconds, refs, line)? / denominator
+                a.eval(sample, elapsed, score_seconds, refs, line, taps)? / denominator
             }
         })
     }
@@ -625,6 +649,8 @@ struct Evaluator {
     slots: HashMap<String, String>,
     signals: HashMap<String, SignalDecl>,
     blocks: HashMap<String, Block>,
+    /// Score-level `@NAME:` bus definitions, in source order.
+    buses: Vec<BusBlock>,
     /// All global bindings, keyed by name and mutated as the score is read.
     globals: HashMap<String, GlobalBinding>,
     sample_rate: u32,
@@ -644,6 +670,11 @@ struct Evaluator {
     /// Selected patterns, in source order. A later `/` clears this to move the
     /// selection goalpost while leaving the mutable score state intact.
     patterns: Vec<Pattern>,
+    /// Every bus ever sent to by any prepared command or `@bus:` block,
+    /// accumulated across selection markers for typo protection.
+    ever_sent_buses: std::collections::HashSet<String>,
+    /// Every bus ever read by any prepared command or `@bus:` block.
+    ever_read_buses: std::collections::HashSet<String>,
 }
 
 impl CommandRecipe {
@@ -861,11 +892,14 @@ impl CommandRecipe {
                 for node in &dsp.pre_bus.nodes {
                     if node.kind == DspKind::Gain {
                         if let Some(index) = node.mod_index(0) {
-                            if let Some(value) =
-                                dsp.pre_bus.mods[index].max_env_duration_with_amp(gate, amp_dur)
-                            {
-                                max_dur = Some(max_dur.map_or(value, |prev| prev.max(value)));
-                            }
+                            collect_env_duration_with_taps(
+                                &dsp.pre_bus.mods[index],
+                                gate,
+                                amp_dur,
+                                &dsp.pre_bus.tap_env_sources,
+                                &dsp.pre_bus.mods,
+                                &mut max_dur,
+                            );
                         }
                     }
                 }
@@ -1035,6 +1069,7 @@ impl CommandRecipe {
             ResolvedSignal::Lfo(recipe) => SignalTrack::Lfo(*recipe),
             ResolvedSignal::VoicePitch => SignalTrack::VoicePitch,
             ResolvedSignal::VoiceAmp => SignalTrack::VoiceAmp,
+            ResolvedSignal::Tap { id, .. } => SignalTrack::Tap(*id),
             ResolvedSignal::Slide {
                 recipe,
                 dir,
@@ -1258,6 +1293,30 @@ enum DspKind {
     Pan,
     Delay,
     Chorus,
+    /// Stateful block-word LFO: `( -- sig )`.
+    Lfo,
+    /// Asymmetric slew limiter: `( a -- out )`.
+    Slew,
+    /// Triggered sample-and-hold: `( in trig -- out )`.
+    Sh,
+    /// Stereo-linked peak envelope follower: `( a -- env )`.
+    Follow,
+    /// `( a -- a )`: scale the top frame and accumulate it into a send bus.
+    Send {
+        target: usize,
+        level: usize,
+    },
+    /// Push `taps[id]` (the full stereo frame) onto the stack.
+    ReadTap(usize),
+    /// Write the top frame to `taps[id]`, optionally popping it.
+    WriteTap {
+        id: usize,
+        pop: bool,
+    },
+    /// Evaluate `mods[index]` to a scalar and push `[v, v]`.
+    PushSignal(usize),
+    /// Push the score-level bus `bus_reads[index]` at the current sample.
+    ReadBus(usize),
 }
 
 /// One compiled parameter reference.
@@ -1309,6 +1368,18 @@ impl DspNode {
 struct DspTemplate {
     nodes: Vec<DspNode>,
     mods: Vec<ResolvedSignal>,
+    /// Number of stereo tap slots owned by this section.
+    tap_count: usize,
+    /// `(feedback_slot, source_slot)` pairs copied at the end of each sample.
+    feedback_latches: Vec<(usize, usize)>,
+    /// Score-level bus names read by `@NAME` lines, indexed by
+    /// [`DspKind::ReadBus`].
+    bus_reads: Vec<String>,
+    /// `send to=@NAME` targets, indexed by [`DspKind::Send`].
+    send_targets: Vec<String>,
+    /// Compile-time only: pre-bus `mod` indices whose envelopes contributed to
+    /// each tap slot, used for voice-lifetime propagation.
+    tap_env_sources: Vec<Vec<usize>>,
 }
 
 /// Scalar `bus` unison settings.
@@ -1359,6 +1430,10 @@ enum NodeState {
     Eq(Box<Eq>),
     Delay(Box<Delay>),
     Chorus(Box<Chorus>),
+    Lfo(Box<LfoState>),
+    Slew(Box<Slew>),
+    Sh(Box<Sh>),
+    Follow(Box<Follow>),
 }
 
 /// One voice's instantiated block program.
@@ -1372,9 +1447,14 @@ struct VoiceProgram {
 /// The command-level post-bus section shared by a command's voices.
 #[derive(Debug)]
 struct CommandMeta {
+    line: usize,
     bus: bool,
     template: Option<Arc<BlockTemplate>>,
     post_mods: Vec<SignalTrack>,
+    /// `>>@NAME` primary destination (defaults to `@master`).
+    route: String,
+    /// `>@NAME*EXPR` parallel sends with resolved gains.
+    sends: Vec<(String, f64)>,
     /// Sample index where the command's voices and logical time end.
     active_end: usize,
     /// Required consecutive quiet samples before a tail may stop.
@@ -1457,7 +1537,46 @@ fn make_state(
             [node.scalar(1).max(1.0), node.scalar(2).max(1.0)],
         ))),
         DspKind::Chorus => NodeState::Chorus(Box::new(Chorus::new(sr, node.scalar(1)))),
+        DspKind::Lfo => {
+            let shape = lfo_shape_from_code(node.int(0));
+            let seed = node.int(4);
+            let free = node.int(3) != 0;
+            let node_index = node.int(5) as u64;
+            let initial = if free {
+                crate::util::hash_unit(seed, voice_index, unison_index, node_index)
+            } else {
+                node.scalar(2)
+            };
+            NodeState::Lfo(Box::new(LfoState::new(shape, sr, seed, initial)))
+        }
+        DspKind::Slew => NodeState::Slew(Box::new(Slew::new(node.scalar(0), node.scalar(1), sr))),
+        DspKind::Sh => NodeState::Sh(Box::default()),
+        DspKind::Follow => {
+            NodeState::Follow(Box::new(Follow::new(node.scalar(0), node.scalar(1), sr)))
+        }
         _ => NodeState::None,
+    }
+}
+
+fn lfo_shape_from_code(code: i64) -> LfoShape {
+    match code {
+        1 => LfoShape::Tri,
+        2 => LfoShape::Saw,
+        3 => LfoShape::Square,
+        4 => LfoShape::RandStep,
+        5 => LfoShape::RandSmooth,
+        _ => LfoShape::Sine,
+    }
+}
+
+fn lfo_shape_code(shape: LfoShape) -> i64 {
+    match shape {
+        LfoShape::Sine => 0,
+        LfoShape::Tri => 1,
+        LfoShape::Saw => 2,
+        LfoShape::Square => 3,
+        LfoShape::RandStep => 4,
+        LfoShape::RandSmooth => 5,
     }
 }
 
@@ -1468,11 +1587,19 @@ struct NodeCtx<'a> {
     score_seconds: f64,
     refs: &'a VoiceRefs<'a>,
     sr: f64,
+    /// The absolute score sample of this node, used by `@NAME` bus reads.
+    score_start: usize,
 }
 
 impl NodeCtx<'_> {
     #[inline]
-    fn eval_mod(&self, mods: &[SignalTrack], index: usize, line: usize) -> Result<f64> {
+    fn eval_mod(
+        &self,
+        mods: &[SignalTrack],
+        index: usize,
+        line: usize,
+        taps: &[Frame],
+    ) -> Result<f64> {
         let value = match &mods[index] {
             SignalTrack::Const(value) => *value,
             track => track.eval(
@@ -1481,6 +1608,7 @@ impl NodeCtx<'_> {
                 self.score_seconds,
                 self.refs,
                 line,
+                taps,
             )?,
         };
         if !value.is_finite() {
@@ -1493,7 +1621,7 @@ impl NodeCtx<'_> {
     }
 
     #[inline]
-    fn voice_pitch(&self, line: usize) -> Result<f64> {
+    fn voice_pitch(&self, line: usize, taps: &[Frame]) -> Result<f64> {
         let pitch = match self.refs.pitch {
             Some(SignalTrack::Const(value)) => *value,
             Some(track) => track.eval(
@@ -1502,6 +1630,7 @@ impl NodeCtx<'_> {
                 self.score_seconds,
                 self.refs,
                 line,
+                taps,
             )?,
             None => return Err(Error::at(line, "filter key tracking needs a voice pitch")),
         };
@@ -1513,6 +1642,7 @@ impl NodeCtx<'_> {
                 self.score_seconds,
                 self.refs,
                 line,
+                taps,
             )?,
             None => 0.0,
         };
@@ -1527,12 +1657,16 @@ fn pop_frame(stack: &mut Vec<Frame>, line: usize) -> Result<Frame> {
 }
 
 /// Apply one compiled node, mutating the sample stack.
+#[allow(clippy::too_many_arguments)]
 fn apply_node(
     node: &DspNode,
     state: &mut NodeState,
     mods: &[SignalTrack],
     stack: &mut Vec<Frame>,
     ctx: &NodeCtx,
+    taps: &mut [Frame],
+    sends: &mut [Vec<Frame>],
+    bus_reads: &[&[Frame]],
 ) -> Result<()> {
     let line = node.line;
     match node.kind {
@@ -1581,7 +1715,7 @@ fn apply_node(
         }
         DspKind::Mix => {
             let balance = ctx
-                .eval_mod(mods, node.mod_index(0).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(0).unwrap(), line, &*taps)?
                 .clamp(0.0, 1.0);
             let b = pop_frame(stack, line)?;
             let a = pop_frame(stack, line)?;
@@ -1591,7 +1725,7 @@ fn apply_node(
             ]);
         }
         DspKind::Gain => {
-            let level = ctx.eval_mod(mods, node.mod_index(0).unwrap(), line)?;
+            let level = ctx.eval_mod(mods, node.mod_index(0).unwrap(), line, &*taps)?;
             let a = pop_frame(stack, line)?;
             stack.push([a[0] * level, a[1] * level]);
         }
@@ -1604,21 +1738,21 @@ fn apply_node(
                 }
                 None => 0.0,
             };
-            let pitch = ctx.eval_mod(mods, node.mod_index(1).unwrap(), line)?;
+            let pitch = ctx.eval_mod(mods, node.mod_index(1).unwrap(), line, &*taps)?;
             let pw = ctx
-                .eval_mod(mods, node.mod_index(2).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(2).unwrap(), line, &*taps)?
                 .clamp(0.01, 0.99);
             let detune = ctx
-                .eval_mod(mods, node.mod_index(3).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(3).unwrap(), line, &*taps)?
                 .max(0.0);
             let fm_index = match fm_param {
-                Some(index) => ctx.eval_mod(mods, index, line)?,
+                Some(index) => ctx.eval_mod(mods, index, line, &*taps)?,
                 None => 0.0,
             };
-            let sync = ctx.eval_mod(mods, node.mod_index(6).unwrap(), line)? != 0.0;
+            let sync = ctx.eval_mod(mods, node.mod_index(6).unwrap(), line, &*taps)? != 0.0;
             let freq = params::midi_to_freq(pitch.clamp(0.0, 127.0));
             let sync_freq = if sync {
-                let sync_pitch = ctx.eval_mod(mods, node.mod_index(7).unwrap(), line)?;
+                let sync_pitch = ctx.eval_mod(mods, node.mod_index(7).unwrap(), line, &*taps)?;
                 params::midi_to_freq(sync_pitch.clamp(0.0, 127.0))
             } else {
                 0.0
@@ -1630,17 +1764,17 @@ fn apply_node(
             stack.push([value, value]);
         }
         DspKind::Filter => {
-            let cutoff = ctx.eval_mod(mods, node.mod_index(1).unwrap(), line)?;
+            let cutoff = ctx.eval_mod(mods, node.mod_index(1).unwrap(), line, &*taps)?;
             let q = ctx
-                .eval_mod(mods, node.mod_index(2).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(2).unwrap(), line, &*taps)?
                 .clamp(0.5, 20.0);
             let drive = ctx
-                .eval_mod(mods, node.mod_index(3).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(3).unwrap(), line, &*taps)?
                 .clamp(0.0, 1.0);
             let tracked = if let Some(index) = node.mod_index(4) {
-                let track = ctx.eval_mod(mods, index, line)?;
+                let track = ctx.eval_mod(mods, index, line, &*taps)?;
                 if track != 0.0 {
-                    cutoff * 2f64.powf(((ctx.voice_pitch(line)? - 60.0) / 12.0) * track)
+                    cutoff * 2f64.powf(((ctx.voice_pitch(line, &*taps)? - 60.0) / 12.0) * track)
                 } else {
                     cutoff
                 }
@@ -1656,12 +1790,12 @@ fn apply_node(
             stack.push(filter.process(input, fc, q, drive, typ));
         }
         DspKind::Distort => {
-            let drive = ctx.eval_mod(mods, node.mod_index(1).unwrap(), line)?;
+            let drive = ctx.eval_mod(mods, node.mod_index(1).unwrap(), line, &*taps)?;
             let cutoff = ctx
-                .eval_mod(mods, node.mod_index(2).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(2).unwrap(), line, &*taps)?
                 .clamp(20.0, 0.45 * ctx.sr);
             let level = ctx
-                .eval_mod(mods, node.mod_index(3).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(3).unwrap(), line, &*taps)?
                 .max(0.0);
             let typ = distort_type_from_code(node.int(0));
             let input = pop_frame(stack, line)?;
@@ -1672,13 +1806,13 @@ fn apply_node(
         }
         DspKind::Crush => {
             let rate = ctx
-                .eval_mod(mods, node.mod_index(0).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(0).unwrap(), line, &*taps)?
                 .clamp(1.0, ctx.sr);
             let bits = ctx
-                .eval_mod(mods, node.mod_index(1).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(1).unwrap(), line, &*taps)?
                 .clamp(1.0, 24.0);
             let mix = ctx
-                .eval_mod(mods, node.mod_index(2).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(2).unwrap(), line, &*taps)?
                 .clamp(0.0, 1.0);
             let input = pop_frame(stack, line)?;
             let NodeState::Crush(effect) = state else {
@@ -1688,12 +1822,12 @@ fn apply_node(
         }
         DspKind::Phaser => {
             let depth = ctx
-                .eval_mod(mods, node.mod_index(1).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(1).unwrap(), line, &*taps)?
                 .clamp(0.0, 1.0);
             let rate = ctx
-                .eval_mod(mods, node.mod_index(2).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(2).unwrap(), line, &*taps)?
                 .max(0.0);
-            let feedback = ctx.eval_mod(mods, node.mod_index(3).unwrap(), line)?;
+            let feedback = ctx.eval_mod(mods, node.mod_index(3).unwrap(), line, &*taps)?;
             if !(-0.95..=0.95).contains(&feedback) {
                 return Err(Error::at(
                     line,
@@ -1701,7 +1835,7 @@ fn apply_node(
                 ));
             }
             let mix = ctx
-                .eval_mod(mods, node.mod_index(4).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(4).unwrap(), line, &*taps)?
                 .clamp(0.0, 1.0);
             let stages = node.int(0).clamp(1, 6) as usize;
             let input = pop_frame(stack, line)?;
@@ -1721,10 +1855,10 @@ fn apply_node(
         }
         DspKind::Ringmod => {
             let freq = ctx
-                .eval_mod(mods, node.mod_index(0).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(0).unwrap(), line, &*taps)?
                 .max(0.0);
             let mix = ctx
-                .eval_mod(mods, node.mod_index(1).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(1).unwrap(), line, &*taps)?
                 .clamp(0.0, 1.0);
             let input = pop_frame(stack, line)?;
             let NodeState::Ringmod(effect) = state else {
@@ -1734,14 +1868,18 @@ fn apply_node(
         }
         DspKind::Compress => {
             let threshold = ctx
-                .eval_mod(mods, node.mod_index(0).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(0).unwrap(), line, &*taps)?
                 .min(0.0);
             let ratio = ctx
-                .eval_mod(mods, node.mod_index(1).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(1).unwrap(), line, &*taps)?
                 .max(1.0);
             let level = ctx
-                .eval_mod(mods, node.mod_index(4).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(4).unwrap(), line, &*taps)?
                 .max(0.0);
+            let sidechain = match node.mod_index(5) {
+                Some(index) => Some(ctx.eval_mod(mods, index, line, &*taps)?),
+                None => None,
+            };
             let input = pop_frame(stack, line)?;
             let NodeState::Compress(effect) = state else {
                 return Err(Error::at(line, "compress state mismatch"));
@@ -1753,20 +1891,21 @@ fn apply_node(
                 node.scalar(2),
                 node.scalar(3),
                 level,
+                sidechain,
             ));
         }
         DspKind::Eq => {
             let freq = ctx
-                .eval_mod(mods, node.mod_index(0).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(0).unwrap(), line, &*taps)?
                 .clamp(20.0, 0.45 * ctx.sr);
             let gain = ctx
-                .eval_mod(mods, node.mod_index(1).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(1).unwrap(), line, &*taps)?
                 .clamp(-24.0, 24.0);
             let q = ctx
-                .eval_mod(mods, node.mod_index(2).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(2).unwrap(), line, &*taps)?
                 .clamp(0.1, 20.0);
             let tone = ctx
-                .eval_mod(mods, node.mod_index(3).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(3).unwrap(), line, &*taps)?
                 .clamp(-1.0, 1.0);
             let input = pop_frame(stack, line)?;
             let NodeState::Eq(effect) = state else {
@@ -1776,21 +1915,21 @@ fn apply_node(
         }
         DspKind::Pan => {
             let pos = ctx
-                .eval_mod(mods, node.mod_index(0).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(0).unwrap(), line, &*taps)?
                 .clamp(-1.0, 1.0);
             let input = pop_frame(stack, line)?;
             stack.push(Pan::process(input, pos));
         }
         DspKind::Delay => {
-            let feedback = ctx.eval_mod(mods, node.mod_index(3).unwrap(), line)?;
+            let feedback = ctx.eval_mod(mods, node.mod_index(3).unwrap(), line, &*taps)?;
             if !(0.0..=0.99).contains(&feedback) {
                 return Err(Error::at(line, "delay feedback must be within [0, 0.99]"));
             }
             let tone = ctx
-                .eval_mod(mods, node.mod_index(4).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(4).unwrap(), line, &*taps)?
                 .clamp(-1.0, 1.0);
             let mix = ctx
-                .eval_mod(mods, node.mod_index(5).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(5).unwrap(), line, &*taps)?
                 .clamp(0.0, 1.0);
             let typ = delay_type_from_code(node.int(0));
             let input = pop_frame(stack, line)?;
@@ -1802,12 +1941,12 @@ fn apply_node(
         DspKind::Chorus => {
             let voices = node.int(0).clamp(1, 4) as usize;
             let depth = ctx
-                .eval_mod(mods, node.mod_index(2).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(2).unwrap(), line, &*taps)?
                 .clamp(0.0, 1.0);
             let rate = ctx
-                .eval_mod(mods, node.mod_index(3).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(3).unwrap(), line, &*taps)?
                 .max(0.0);
-            let feedback = ctx.eval_mod(mods, node.mod_index(4).unwrap(), line)?;
+            let feedback = ctx.eval_mod(mods, node.mod_index(4).unwrap(), line, &*taps)?;
             if !(-0.95..=0.95).contains(&feedback) {
                 return Err(Error::at(
                     line,
@@ -1815,13 +1954,82 @@ fn apply_node(
                 ));
             }
             let level = ctx
-                .eval_mod(mods, node.mod_index(5).unwrap(), line)?
+                .eval_mod(mods, node.mod_index(5).unwrap(), line, &*taps)?
                 .clamp(0.0, 1.0);
             let input = pop_frame(stack, line)?;
             let NodeState::Chorus(effect) = state else {
                 return Err(Error::at(line, "chorus state mismatch"));
             };
             stack.push(effect.process(input, voices, depth, rate, feedback, level));
+        }
+        DspKind::Lfo => {
+            let rate = ctx.eval_mod(mods, node.mod_index(1).unwrap(), line, &*taps)?;
+            let NodeState::Lfo(lfo) = state else {
+                return Err(Error::at(line, "lfo state mismatch"));
+            };
+            let value = lfo.process(rate);
+            stack.push([value, value]);
+        }
+        DspKind::Slew => {
+            let input = pop_frame(stack, line)?;
+            let NodeState::Slew(slew) = state else {
+                return Err(Error::at(line, "slew state mismatch"));
+            };
+            stack.push(slew.process(input));
+        }
+        DspKind::Sh => {
+            let trig = pop_frame(stack, line)?;
+            let input = pop_frame(stack, line)?;
+            let threshold = ctx.eval_mod(mods, node.mod_index(0).unwrap(), line, &*taps)?;
+            let NodeState::Sh(sh) = state else {
+                return Err(Error::at(line, "sh state mismatch"));
+            };
+            stack.push(sh.process(input, trig, threshold));
+        }
+        DspKind::Follow => {
+            let input = pop_frame(stack, line)?;
+            let NodeState::Follow(follow) = state else {
+                return Err(Error::at(line, "follow state mismatch"));
+            };
+            stack.push(follow.process(input));
+        }
+        DspKind::Send { target, level } => {
+            let level = ctx.eval_mod(mods, level, line, &*taps)?;
+            let top = *stack
+                .last()
+                .ok_or_else(|| Error::at(line, "stack underflow"))?;
+            let buffer = &mut sends[target];
+            if let Some(slot) = buffer.get_mut(ctx.sample) {
+                slot[0] += top[0] * level;
+                slot[1] += top[1] * level;
+            }
+        }
+        DspKind::ReadTap(id) => {
+            let frame = taps.get(id).copied().unwrap_or([0.0, 0.0]);
+            stack.push(frame);
+        }
+        DspKind::WriteTap { id, pop } => {
+            let top = *stack
+                .last()
+                .ok_or_else(|| Error::at(line, "stack underflow"))?;
+            if let Some(slot) = taps.get_mut(id) {
+                *slot = top;
+            }
+            if pop {
+                stack.pop();
+            }
+        }
+        DspKind::PushSignal(index) => {
+            let value = ctx.eval_mod(mods, index, line, &*taps)?;
+            stack.push([value, value]);
+        }
+        DspKind::ReadBus(index) => {
+            let frame = bus_reads
+                .get(index)
+                .and_then(|buffer| buffer.get(ctx.score_start + ctx.sample))
+                .copied()
+                .unwrap_or([0.0, 0.0]);
+            stack.push(frame);
         }
     }
     Ok(())
@@ -1842,8 +2050,12 @@ fn execute_program(
     sr: f64,
     input: Option<&[Frame]>,
     out_gain: Frame,
+    taps: &mut [Frame],
+    feedback_latches: &[(usize, usize)],
+    bus_reads: &[&[Frame]],
 ) -> Result<()> {
     let mut stack: Vec<Frame> = Vec::with_capacity(4);
+    let mut sends: Vec<Vec<Frame>> = Vec::new();
     for sample in start..end.min(buffer.len()) {
         let elapsed = (sample - start) as f64 / sr;
         let score_seconds = (score_start + sample) as f64 / sr;
@@ -1853,13 +2065,23 @@ fn execute_program(
             score_seconds,
             refs,
             sr,
+            score_start,
         };
         stack.clear();
         if let Some(frames) = input {
             stack.push(frames[sample]);
         }
         for (node, state) in nodes.iter().zip(states.iter_mut()) {
-            apply_node(node, state, mods, &mut stack, &ctx)?;
+            apply_node(
+                node, state, mods, &mut stack, &ctx, taps, &mut sends, bus_reads,
+            )?;
+        }
+        for &(fb_id, src_id) in feedback_latches {
+            if let Some(src) = taps.get(src_id).copied() {
+                if let Some(slot) = taps.get_mut(fb_id) {
+                    *slot = src;
+                }
+            }
         }
         let Some(top) = stack.last() else {
             return Err(Error::at(
@@ -1894,6 +2116,7 @@ fn max_chain_delay_samples(nodes: &[DspNode]) -> usize {
 /// goes quiet or `max_end` is reached. Adds into `out` and returns the last
 /// sample index that should be kept (at least `active_end`).
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::needless_range_loop)]
 fn execute_post_bus(
     nodes: &[DspNode],
     states: &mut [NodeState],
@@ -1906,8 +2129,12 @@ fn execute_post_bus(
     quiet_samples: usize,
     score_start: usize,
     sr: f64,
+    taps: &mut [Frame],
+    feedback_latches: &[(usize, usize)],
+    bus_reads: &[&[Frame]],
+    sends: &mut [Vec<Frame>],
 ) -> Result<usize> {
-    let end = max_end.min(out.len()).min(input.len());
+    let end = max_end.min(out.len());
     let mut stack: Vec<Frame> = Vec::with_capacity(4);
     let mut quiet = 0usize;
     let mut last = active_end;
@@ -1919,20 +2146,36 @@ fn execute_post_bus(
             score_seconds,
             refs,
             sr,
+            score_start,
         };
         stack.clear();
-        stack.push(input[sample]);
+        stack.push(input.get(sample).copied().unwrap_or([0.0, 0.0]));
         for (node, state) in nodes.iter().zip(states.iter_mut()) {
-            apply_node(node, state, mods, &mut stack, &ctx)?;
+            apply_node(node, state, mods, &mut stack, &ctx, taps, sends, bus_reads)?;
+        }
+        for &(fb_id, src_id) in feedback_latches {
+            if let Some(src) = taps.get(src_id).copied() {
+                if let Some(slot) = taps.get_mut(fb_id) {
+                    *slot = src;
+                }
+            }
         }
         let top = *stack
             .last()
             .ok_or_else(|| Error::at(nodes.first().map(|n| n.line).unwrap_or(0), "empty tail"))?;
         out[sample][0] += top[0];
         out[sample][1] += top[1];
-        if top[0].abs() > 1e-5 || top[1].abs() > 1e-5 {
-            quiet = 0;
+        let main_audible = top[0].abs() > 1e-5 || top[1].abs() > 1e-5;
+        let send_audible = sends.iter().any(|buffer| {
+            buffer
+                .get(sample)
+                .is_some_and(|frame| frame[0].abs() > 1e-5 || frame[1].abs() > 1e-5)
+        });
+        if main_audible {
             last = sample + 1;
+        }
+        if main_audible || send_audible {
+            quiet = 0;
         } else {
             quiet += 1;
         }
@@ -1994,6 +2237,62 @@ fn delay_type_code(typ: DelayType) -> i64 {
     }
 }
 
+/// Collect envelope durations reachable through signal taps.
+///
+/// SSA tap slots are written strictly top-to-bottom, so resolving a tap to the
+/// sources stored at its write cannot cycle.
+fn collect_env_duration_with_taps(
+    signal: &ResolvedSignal,
+    gate: f64,
+    amp_dur: Option<f64>,
+    tap_sources: &[Vec<usize>],
+    mods: &[ResolvedSignal],
+    max: &mut Option<f64>,
+) {
+    match signal {
+        ResolvedSignal::Env(recipe) => {
+            let duration = recipe.duration(gate);
+            *max = Some(max.map_or(duration, |value| value.max(duration)));
+        }
+        ResolvedSignal::VoiceAmp => {
+            if let Some(duration) = amp_dur {
+                *max = Some(max.map_or(duration, |value| value.max(duration)));
+            }
+        }
+        ResolvedSignal::Tap { id, .. } => {
+            if let Some(sources) = tap_sources.get(*id) {
+                for &source in sources {
+                    if let Some(mod_signal) = mods.get(source) {
+                        collect_env_duration_with_taps(
+                            mod_signal,
+                            gate,
+                            amp_dur,
+                            tap_sources,
+                            mods,
+                            max,
+                        );
+                    }
+                }
+            }
+        }
+        ResolvedSignal::Neg(e) => {
+            collect_env_duration_with_taps(e, gate, amp_dur, tap_sources, mods, max)
+        }
+        ResolvedSignal::Add(a, b)
+        | ResolvedSignal::Sub(a, b)
+        | ResolvedSignal::Mul(a, b)
+        | ResolvedSignal::Div(a, b) => {
+            collect_env_duration_with_taps(a, gate, amp_dur, tap_sources, mods, max);
+            collect_env_duration_with_taps(b, gate, amp_dur, tap_sources, mods, max);
+        }
+        ResolvedSignal::Num(_)
+        | ResolvedSignal::Slot(_)
+        | ResolvedSignal::Lfo(_)
+        | ResolvedSignal::VoicePitch
+        | ResolvedSignal::Slide { .. } => {}
+    }
+}
+
 /// True when a signal uses syntax that is forbidden in post-bus parameters.
 fn uses_post_forbidden(signal: &ResolvedSignal) -> bool {
     match signal {
@@ -2002,6 +2301,7 @@ fn uses_post_forbidden(signal: &ResolvedSignal) -> bool {
         | ResolvedSignal::Slide { .. }
         | ResolvedSignal::VoicePitch
         | ResolvedSignal::VoiceAmp => true,
+        ResolvedSignal::Tap { post_bus, .. } => !post_bus,
         ResolvedSignal::Neg(e) => uses_post_forbidden(e),
         ResolvedSignal::Add(a, b)
         | ResolvedSignal::Sub(a, b)
@@ -2047,6 +2347,25 @@ struct BlockCompiler<'a> {
     in_post: bool,
     unison: UnisonParams,
     line: usize,
+    /// Number of stereo tap slots allocated in the current section.
+    tap_count: usize,
+    /// Pre-bus `mod` indices contributing to each tap slot.
+    tap_env_sources: Vec<Vec<usize>>,
+    /// `(feedback_slot, source_slot)` pairs for the current section.
+    feedback_latches: Vec<(usize, usize)>,
+    /// Per-scope `name -> write slot` map for feedback matching.
+    last_write: HashMap<String, usize>,
+    /// Per-scope `name -> (feedback_slot, first_line)` map.
+    feedback_slots: HashMap<String, (usize, usize)>,
+    /// Score-level buses read by `@NAME` lines in the current section.
+    bus_reads: Vec<String>,
+    /// `send to=@NAME` targets in the current section.
+    send_targets: Vec<String>,
+    /// Abstract compile-time stack of pre-bus `mod` sources, parallel to
+    /// `depth`, used for voice-lifetime propagation.
+    env_stack: Vec<Vec<usize>>,
+    /// True for a top-level `@NAME:` bus block (starts post-bus at depth 1).
+    is_bus_block: bool,
 }
 
 impl<'a> BlockCompiler<'a> {
@@ -2056,6 +2375,30 @@ impl<'a> BlockCompiler<'a> {
         command_scope: Option<Rc<LocalFrame>>,
         bpm: f64,
         sample_rate: f64,
+    ) -> Self {
+        Self::with_mode(eval, block, command_scope, bpm, sample_rate, false)
+    }
+
+    /// A `@NAME:` bus block: compiled under post-bus rules, starting at depth 1.
+    fn new_bus_block(eval: &'a Evaluator, block: &BusBlock, bpm: f64, sample_rate: f64) -> Self {
+        // Reuse the `Block`-shaped constructor by synthesising a header name.
+        let placeholder = Block {
+            line: block.line,
+            name: block.name.clone(),
+            body: block.body.clone(),
+        };
+        let mut compiler = Self::with_mode(eval, &placeholder, None, bpm, sample_rate, true);
+        compiler.line = block.line;
+        compiler
+    }
+
+    fn with_mode(
+        eval: &'a Evaluator,
+        block: &Block,
+        command_scope: Option<Rc<LocalFrame>>,
+        bpm: f64,
+        sample_rate: f64,
+        is_bus_block: bool,
     ) -> Self {
         // The block base scope binds `$amp` and `$pitch` to the command's
         // synthetic voice tracks, shadowing any caller bindings.
@@ -2080,12 +2423,21 @@ impl<'a> BlockCompiler<'a> {
             scope: Some(pitch),
             nodes: Vec::new(),
             mods: Vec::new(),
-            depth: 0,
+            depth: if is_bus_block { 1 } else { 0 },
             pre: DspTemplate::default(),
-            has_bus: false,
-            in_post: false,
+            has_bus: is_bus_block,
+            in_post: is_bus_block,
             unison: UnisonParams::default(),
             line: block.line,
+            tap_count: 0,
+            tap_env_sources: Vec::new(),
+            feedback_latches: Vec::new(),
+            last_write: HashMap::new(),
+            feedback_slots: HashMap::new(),
+            bus_reads: Vec::new(),
+            send_targets: Vec::new(),
+            env_stack: Vec::new(),
+            is_bus_block,
         }
     }
 
@@ -2095,8 +2447,25 @@ impl<'a> BlockCompiler<'a> {
             .expand(value, line, self.scope.as_ref(), &mut stack)
     }
 
-    fn scalar(&self, value: &str, line: usize) -> Result<f64> {
+    /// Expand a value that must not be a tap or `$pitch`/`$amp` sentinel.
+    fn expand_plain(&self, value: &str, line: usize) -> Result<String> {
         let expanded = self.expand(value, line)?;
+        self.check_no_sentinels(&expanded, line)?;
+        Ok(expanded)
+    }
+
+    fn check_no_sentinels(&self, text: &str, line: usize) -> Result<()> {
+        if text.contains('\u{1}') {
+            return Err(Error::at(
+                line,
+                "a block signal tap or $pitch/$amp cannot be used where a scalar value is required",
+            ));
+        }
+        Ok(())
+    }
+
+    fn scalar(&self, value: &str, line: usize) -> Result<f64> {
+        let expanded = self.expand_plain(value, line)?;
         self.eval.parse_scalar(&expanded, line)
     }
 
@@ -2106,7 +2475,7 @@ impl<'a> BlockCompiler<'a> {
     }
 
     fn duration(&self, value: &str, line: usize) -> Result<f64> {
-        let expanded = self.expand(value, line)?;
+        let expanded = self.expand_plain(value, line)?;
         params::parse_duration_seconds(&expanded, line, self.bpm)
     }
 
@@ -2132,6 +2501,7 @@ impl<'a> BlockCompiler<'a> {
         let signal = self
             .eval
             .resolve_signal(&raw, self.scope.as_ref(), line, self.bpm)?;
+        self.check_taps(&signal, line)?;
         if self.in_post && uses_post_forbidden(&signal) {
             return Err(Error::at(
                 line,
@@ -2183,7 +2553,170 @@ impl<'a> BlockCompiler<'a> {
                         }));
                     }
                 }
-                BlockLine::Word { line, word, params } => self.compile_word(word, params, *line)?,
+                BlockLine::Word {
+                    line,
+                    word,
+                    params,
+                    tap,
+                } => {
+                    if word == "bus" && tap.is_some() {
+                        return Err(Error::at(*line, "'bus' cannot carry a tap suffix"));
+                    }
+                    self.compile_word(word, params, *line)?;
+                    self.apply_tap(tap, *line)?;
+                }
+                BlockLine::SignalPush { line, expr, tap } => {
+                    self.compile_signal_push(expr, *line)?;
+                    self.apply_tap(tap, *line)?;
+                }
+                BlockLine::FeedbackPush { line, name, tap } => {
+                    self.compile_feedback(name, *line)?;
+                    self.apply_tap(tap, *line)?;
+                }
+                BlockLine::BusRead { line, name, tap } => {
+                    self.compile_bus_read(name, *line)?;
+                    self.apply_tap(tap, *line)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Bind a trailing tap suffix: allocate a fresh write-once slot, emit the
+    /// write, and install the tap sentinel for subsequent lines.
+    fn apply_tap(&mut self, tap: &Option<TapSuffix>, line: usize) -> Result<()> {
+        let Some(tap) = tap else {
+            return Ok(());
+        };
+        let id = self.tap_count;
+        self.tap_count += 1;
+        let pop = tap.mode == TapMode::Pop;
+        if pop {
+            self.apply_effect(1, -1, line, "tap")?;
+        } else {
+            self.apply_effect(1, 0, line, "tap")?;
+        }
+        self.push_node(DspKind::WriteTap { id, pop }, vec![], line);
+        self.last_write.insert(tap.name.clone(), id);
+        let sentinel = format!("\u{1}t{}:{};", if self.in_post { 1 } else { 0 }, id);
+        self.scope = Some(Rc::new(LocalFrame {
+            name: tap.name.clone(),
+            source: sentinel,
+            line,
+            parent: self.scope.take(),
+        }));
+        Ok(())
+    }
+
+    /// Push a `$...` / `~...` signal-expression line.
+    fn compile_signal_push(&mut self, expr: &str, line: usize) -> Result<()> {
+        let expanded = self.expand(expr, line)?;
+        let raw = signal_expr::parse_signal_expr(&expanded, false, line)?;
+        if let RawSignalExpr::Tap { post_bus, id } = raw {
+            if self.in_post && !post_bus {
+                return Err(Error::at(
+                    line,
+                    "pre-bus signal taps are not allowed after bus",
+                ));
+            }
+            if id >= self.tap_count {
+                return Err(Error::at(line, "unknown signal tap"));
+            }
+            self.apply_effect(0, 1, line, "signal push")?;
+            self.push_node(DspKind::ReadTap(id), vec![], line);
+            return Ok(());
+        }
+        let signal = self
+            .eval
+            .resolve_signal(&raw, self.scope.as_ref(), line, self.bpm)?;
+        self.check_taps(&signal, line)?;
+        if self.in_post && uses_post_forbidden(&signal) {
+            return Err(Error::at(
+                line,
+                "slots, envelopes, slides, and $pitch/$amp are not allowed after bus",
+            ));
+        }
+        let index = self.push_signal(signal);
+        self.apply_effect(0, 1, line, "signal push")?;
+        self.push_node(DspKind::PushSignal(index), vec![], line);
+        Ok(())
+    }
+
+    /// Push the previous sample of tap `name` (`<name`).
+    fn compile_feedback(&mut self, name: &str, line: usize) -> Result<()> {
+        let fb_id = match self.feedback_slots.get(name) {
+            Some(&(id, _)) => id,
+            None => {
+                let id = self.tap_count;
+                self.tap_count += 1;
+                self.feedback_slots.insert(name.to_string(), (id, line));
+                id
+            }
+        };
+        self.apply_effect(0, 1, line, "feedback push")?;
+        self.push_node(DspKind::ReadTap(fb_id), vec![], line);
+        Ok(())
+    }
+
+    /// Push the score-level bus `@name` onto the stack.
+    fn compile_bus_read(&mut self, name: &str, line: usize) -> Result<()> {
+        if name == "master" {
+            return Err(Error::at(line, "'@master' cannot be read as a signal"));
+        }
+        let index = match self.bus_reads.iter().position(|bus| bus == name) {
+            Some(index) => index,
+            None => {
+                self.bus_reads.push(name.to_string());
+                self.bus_reads.len() - 1
+            }
+        };
+        self.apply_effect(0, 1, line, "bus read")?;
+        self.push_node(DspKind::ReadBus(index), vec![], line);
+        Ok(())
+    }
+
+    /// Validate tap references and reject pre-bus taps after `bus`.
+    fn check_taps(&self, signal: &ResolvedSignal, line: usize) -> Result<()> {
+        match signal {
+            ResolvedSignal::Tap { post_bus, id } => {
+                if self.in_post && !post_bus {
+                    return Err(Error::at(
+                        line,
+                        "pre-bus signal taps are not allowed after bus",
+                    ));
+                }
+                if *id >= self.tap_count {
+                    return Err(Error::at(line, "unknown signal tap"));
+                }
+            }
+            ResolvedSignal::Neg(e) => self.check_taps(e, line)?,
+            ResolvedSignal::Add(a, b)
+            | ResolvedSignal::Sub(a, b)
+            | ResolvedSignal::Mul(a, b)
+            | ResolvedSignal::Div(a, b) => {
+                self.check_taps(a, line)?;
+                self.check_taps(b, line)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Match every feedback slot allocated in this scope against a write.
+    fn finish_scope(&mut self) -> Result<()> {
+        let slots = std::mem::take(&mut self.feedback_slots);
+        for (name, (fb_id, line)) in slots {
+            match self.last_write.get(&name) {
+                Some(&src_id) => self.feedback_latches.push((fb_id, src_id)),
+                None => {
+                    return Err(Error::at(
+                        line,
+                        format!(
+                            "feedback '<{}' has no matching '>{}' or '>>{}' in this section",
+                            name, name, name
+                        ),
+                    ))
+                }
             }
         }
         Ok(())
@@ -2210,6 +2743,8 @@ impl<'a> BlockCompiler<'a> {
                 ));
             }
             let outer_scope = self.scope.clone();
+            let outer_writes = std::mem::take(&mut self.last_write);
+            let outer_slots = std::mem::take(&mut self.feedback_slots);
             let mut child = outer_scope.clone();
             for (name, value) in params {
                 builtin::check_local_binding(name, line)?;
@@ -2222,9 +2757,11 @@ impl<'a> BlockCompiler<'a> {
             }
             self.scope = child;
             self.call_stack.push(word.to_string());
-            let result = self.compile_body(block);
+            let result = self.compile_body(block).and_then(|_| self.finish_scope());
             self.call_stack.pop();
             self.scope = outer_scope;
+            self.last_write = outer_writes;
+            self.feedback_slots = outer_slots;
             return result;
         }
         self.compile_builtin(word, params, line)
@@ -2295,6 +2832,11 @@ impl<'a> BlockCompiler<'a> {
             "pan" => self.compile_pan(params, line)?,
             "delay" => self.compile_delay(params, line)?,
             "chorus" => self.compile_chorus(params, line)?,
+            "lfo" => self.compile_lfo(params, line)?,
+            "slew" => self.compile_slew(params, line)?,
+            "sh" => self.compile_sh(params, line)?,
+            "follow" => self.compile_follow(params, line)?,
+            "send" => self.compile_send(params, line)?,
             "bus" => self.compile_bus(params, line)?,
             other => return Err(Error::at(line, format!("unknown block word '{}'", other))),
         }
@@ -2302,6 +2844,71 @@ impl<'a> BlockCompiler<'a> {
     }
 
     fn push_node(&mut self, kind: DspKind, params: Vec<ParamRef>, line: usize) {
+        match kind {
+            DspKind::Dup => {
+                let top = self.env_stack.last().cloned().unwrap_or_default();
+                self.env_stack.push(top);
+            }
+            DspKind::Drop => {
+                self.env_stack.pop();
+            }
+            DspKind::Swap => {
+                let n = self.env_stack.len();
+                if n >= 2 {
+                    self.env_stack.swap(n - 1, n - 2);
+                }
+            }
+            DspKind::Over => {
+                let n = self.env_stack.len();
+                if n >= 2 {
+                    let value = self.env_stack[n - 2].clone();
+                    self.env_stack.push(value);
+                }
+            }
+            DspKind::Rot => {
+                let n = self.env_stack.len();
+                if n >= 3 {
+                    let a = self.env_stack.remove(n - 3);
+                    self.env_stack.push(a);
+                }
+            }
+            DspKind::Add | DspKind::Sub | DspKind::Mul | DspKind::Mix | DspKind::Sh => {
+                let b = self.env_stack.pop().unwrap_or_default();
+                let a = self.env_stack.pop().unwrap_or_default();
+                let mut union = a;
+                for item in b {
+                    if !union.contains(&item) {
+                        union.push(item);
+                    }
+                }
+                self.env_stack.push(union);
+            }
+            DspKind::PushSignal(index) => self.env_stack.push(vec![index]),
+            DspKind::ReadTap(id) => {
+                let value = self.tap_env_sources.get(id).cloned().unwrap_or_default();
+                self.env_stack.push(value);
+            }
+            DspKind::WriteTap { id, pop } => {
+                let top = self.env_stack.last().cloned().unwrap_or_default();
+                if self.tap_env_sources.len() <= id {
+                    self.tap_env_sources.resize(id + 1, Vec::new());
+                }
+                self.tap_env_sources[id] = top;
+                if pop {
+                    self.env_stack.pop();
+                }
+            }
+            DspKind::Osc => {
+                if params.get(9).is_some_and(|p| matches!(p, ParamRef::Mod(_))) {
+                    self.env_stack.pop();
+                }
+                self.env_stack.push(Vec::new());
+            }
+            DspKind::Lfo | DspKind::ReadBus(_) => self.env_stack.push(Vec::new()),
+            // Unary effects, `gain`, `send`, `slew`, and `follow` preserve the
+            // top of the abstract source stack.
+            _ => {}
+        }
         self.nodes.push(DspNode { kind, params, line });
     }
 
@@ -2331,7 +2938,7 @@ impl<'a> BlockCompiler<'a> {
         )?;
         let wave = match map.get("wave") {
             Some(value) => {
-                let expanded = self.expand(value, line)?;
+                let expanded = self.expand_plain(value, line)?;
                 OscWave::parse(&expanded).ok_or_else(|| {
                     Error::at(line, format!("unknown oscillator wave '{}'", expanded))
                 })?
@@ -2349,7 +2956,7 @@ impl<'a> BlockCompiler<'a> {
         let detune = self.mod_or_default(&map, "detune", 0.0, line, false)?;
         let (phase, free) = match map.get("phase") {
             Some(value) => {
-                let expanded = self.expand(value, line)?;
+                let expanded = self.expand_plain(value, line)?;
                 if expanded == "free" {
                     (0.0, 1)
                 } else {
@@ -2403,7 +3010,7 @@ impl<'a> BlockCompiler<'a> {
         self.apply_effect(1, 0, line, "filter")?;
         let typ = match map.get("type") {
             Some(value) => {
-                let expanded = self.expand(value, line)?;
+                let expanded = self.expand_plain(value, line)?;
                 FilterType::parse(&expanded)
                     .ok_or_else(|| Error::at(line, format!("unknown filter type '{}'", expanded)))?
             }
@@ -2443,7 +3050,7 @@ impl<'a> BlockCompiler<'a> {
         self.apply_effect(1, 0, line, "distort")?;
         let typ = match map.get("type") {
             Some(value) => {
-                let expanded = self.expand(value, line)?;
+                let expanded = self.expand_plain(value, line)?;
                 DistortType::parse(&expanded).ok_or_else(|| {
                     Error::at(line, format!("unknown distortion type '{}'", expanded))
                 })?
@@ -2546,7 +3153,14 @@ impl<'a> BlockCompiler<'a> {
     fn compile_compress(&mut self, params: &[(String, String)], line: usize) -> Result<()> {
         let map = collect_params(
             params,
-            &["threshold", "ratio", "attack", "release", "level"],
+            &[
+                "threshold",
+                "ratio",
+                "attack",
+                "release",
+                "level",
+                "sidechain",
+            ],
             line,
         )?;
         self.apply_effect(1, 0, line, "compress")?;
@@ -2577,6 +3191,10 @@ impl<'a> BlockCompiler<'a> {
             (-1.0 / (release * self.sample_rate)).exp()
         };
         let level = self.mod_or_default(&map, "level", 1.0, line, false)?;
+        let sidechain = match map.get("sidechain") {
+            Some(value) => Some(self.mod_signal(value, line, false)?),
+            None => None,
+        };
         self.push_node(
             DspKind::Compress,
             vec![
@@ -2585,6 +3203,10 @@ impl<'a> BlockCompiler<'a> {
                 ParamRef::Scalar(attack_coeff),
                 ParamRef::Scalar(release_coeff),
                 ParamRef::Mod(level),
+                match sidechain {
+                    Some(index) => ParamRef::Mod(index),
+                    None => ParamRef::Omitted,
+                },
             ],
             line,
         );
@@ -2628,7 +3250,7 @@ impl<'a> BlockCompiler<'a> {
         self.apply_effect(1, 0, line, "delay")?;
         let typ = match map.get("type") {
             Some(value) => {
-                let expanded = self.expand(value, line)?;
+                let expanded = self.expand_plain(value, line)?;
                 DelayType::parse(&expanded)
                     .ok_or_else(|| Error::at(line, format!("unknown delay type '{}'", expanded)))?
             }
@@ -2712,7 +3334,157 @@ impl<'a> BlockCompiler<'a> {
         Ok(())
     }
 
+    fn compile_lfo(&mut self, params: &[(String, String)], line: usize) -> Result<()> {
+        let map = collect_params(params, &["shape", "rate", "phase", "seed"], line)?;
+        self.apply_effect(0, 1, line, "lfo")?;
+        let shape = match map.get("shape") {
+            Some(value) => {
+                let expanded = self.expand_plain(value, line)?;
+                LfoShape::parse(&expanded, line)?
+            }
+            None => LfoShape::Sine,
+        };
+        let rate = self.mod_or_default(&map, "rate", 1.0, line, false)?;
+        let (phase, free) = match map.get("phase") {
+            Some(value) => {
+                let expanded = self.expand_plain(value, line)?;
+                if expanded == "free" {
+                    (0.0, 1)
+                } else {
+                    let value = self.eval.parse_scalar(&expanded, line)?;
+                    if !value.is_finite() {
+                        return Err(Error::at(line, "lfo phase must be a finite number"));
+                    }
+                    (crate::util::wrap_unit(value), 0)
+                }
+            }
+            None => (0.0, 0),
+        };
+        let seed = match map.get("seed") {
+            Some(value) => self.integer(value, line)?,
+            None => 0,
+        };
+        let node_index = self.nodes.len() as i64;
+        self.push_node(
+            DspKind::Lfo,
+            vec![
+                ParamRef::Int(lfo_shape_code(shape)),
+                ParamRef::Mod(rate),
+                ParamRef::Scalar(phase),
+                ParamRef::Int(free),
+                ParamRef::Int(seed),
+                ParamRef::Int(node_index),
+            ],
+            line,
+        );
+        Ok(())
+    }
+
+    fn compile_slew(&mut self, params: &[(String, String)], line: usize) -> Result<()> {
+        let map = collect_params(params, &["rise", "fall"], line)?;
+        self.apply_effect(1, 0, line, "slew")?;
+        let rise = match map.get("rise") {
+            Some(value) => self.duration(value, line)?,
+            None => 0.0,
+        };
+        let fall = match map.get("fall") {
+            Some(value) => self.duration(value, line)?,
+            None => rise,
+        };
+        if !(rise.is_finite() && rise >= 0.0) {
+            return Err(Error::at(line, "slew rise must be a non-negative duration"));
+        }
+        if !(fall.is_finite() && fall >= 0.0) {
+            return Err(Error::at(line, "slew fall must be a non-negative duration"));
+        }
+        self.push_node(
+            DspKind::Slew,
+            vec![ParamRef::Scalar(rise), ParamRef::Scalar(fall)],
+            line,
+        );
+        Ok(())
+    }
+
+    fn compile_sh(&mut self, params: &[(String, String)], line: usize) -> Result<()> {
+        let map = collect_params(params, &["threshold"], line)?;
+        self.apply_effect(2, -1, line, "sh")?;
+        let threshold = self.mod_or_default(&map, "threshold", 0.0, line, false)?;
+        self.push_node(DspKind::Sh, vec![ParamRef::Mod(threshold)], line);
+        Ok(())
+    }
+
+    fn compile_follow(&mut self, params: &[(String, String)], line: usize) -> Result<()> {
+        let map = collect_params(params, &["attack", "release"], line)?;
+        self.apply_effect(1, 0, line, "follow")?;
+        let attack = match map.get("attack") {
+            Some(value) => self.duration(value, line)?,
+            None => 0.005,
+        };
+        let release = match map.get("release") {
+            Some(value) => self.duration(value, line)?,
+            None => 0.1,
+        };
+        if !(attack.is_finite() && attack >= 0.0) {
+            return Err(Error::at(
+                line,
+                "follow attack must be a non-negative duration",
+            ));
+        }
+        if !(release.is_finite() && release >= 0.0) {
+            return Err(Error::at(
+                line,
+                "follow release must be a non-negative duration",
+            ));
+        }
+        self.push_node(
+            DspKind::Follow,
+            vec![ParamRef::Scalar(attack), ParamRef::Scalar(release)],
+            line,
+        );
+        Ok(())
+    }
+
+    fn compile_send(&mut self, params: &[(String, String)], line: usize) -> Result<()> {
+        if !self.in_post {
+            return Err(Error::at(
+                line,
+                "'send' is only allowed after bus or inside a '@bus' block",
+            ));
+        }
+        let map = collect_params(params, &["to", "level"], line)?;
+        self.apply_effect(1, 0, line, "send")?;
+        let to = map
+            .get("to")
+            .ok_or_else(|| Error::at(line, "send requires a 'to' parameter"))?;
+        let expanded = self.expand_plain(to, line)?;
+        let name = expanded
+            .strip_prefix('@')
+            .ok_or_else(|| Error::at(line, "send target must have the form '@NAME'"))?;
+        if !is_identifier(name) {
+            return Err(Error::at(
+                line,
+                format!("invalid send target '{}'", expanded),
+            ));
+        }
+        let target = match self.send_targets.iter().position(|bus| bus == name) {
+            Some(index) => index,
+            None => {
+                self.send_targets.push(name.to_string());
+                self.send_targets.len() - 1
+            }
+        };
+        let level = self.mod_or_default(&map, "level", 1.0, line, false)?;
+        self.push_node(DspKind::Send { target, level }, vec![], line);
+        Ok(())
+    }
+
     fn compile_bus(&mut self, params: &[(String, String)], line: usize) -> Result<()> {
+        if self.is_bus_block {
+            return Err(Error::at(
+                line,
+                "'bus' is not allowed inside a '@bus' block",
+            ));
+        }
         let map = collect_params(
             params,
             &["unison", "detune", "spread", "phase", "transpose", "tail"],
@@ -2779,10 +3551,20 @@ impl<'a> BlockCompiler<'a> {
             phase,
             transpose,
         };
+        self.finish_scope()?;
+        self.tap_env_sources.resize(self.tap_count, Vec::new());
         self.pre = DspTemplate {
             nodes: std::mem::take(&mut self.nodes),
             mods: std::mem::take(&mut self.mods),
+            tap_count: self.tap_count,
+            feedback_latches: std::mem::take(&mut self.feedback_latches),
+            bus_reads: std::mem::take(&mut self.bus_reads),
+            send_targets: std::mem::take(&mut self.send_targets),
+            tap_env_sources: std::mem::take(&mut self.tap_env_sources),
         };
+        self.tap_count = 0;
+        self.last_write.clear();
+        self.env_stack.clear();
         self.has_bus = true;
         self.in_post = true;
         self.depth = 1;
@@ -2790,6 +3572,8 @@ impl<'a> BlockCompiler<'a> {
     }
 
     fn finish(mut self) -> Result<BlockTemplate> {
+        self.finish_scope()?;
+        self.tap_env_sources.resize(self.tap_count, Vec::new());
         if self.has_bus {
             if !self.in_post {
                 return Err(Error::at(
@@ -2806,6 +3590,11 @@ impl<'a> BlockCompiler<'a> {
             let post_bus = DspTemplate {
                 nodes: std::mem::take(&mut self.nodes),
                 mods: std::mem::take(&mut self.mods),
+                tap_count: self.tap_count,
+                feedback_latches: std::mem::take(&mut self.feedback_latches),
+                bus_reads: std::mem::take(&mut self.bus_reads),
+                send_targets: std::mem::take(&mut self.send_targets),
+                tap_env_sources: std::mem::take(&mut self.tap_env_sources),
             };
             Ok(BlockTemplate {
                 pre_bus: self.pre,
@@ -2825,6 +3614,11 @@ impl<'a> BlockCompiler<'a> {
                 pre_bus: DspTemplate {
                     nodes: std::mem::take(&mut self.nodes),
                     mods: std::mem::take(&mut self.mods),
+                    tap_count: self.tap_count,
+                    feedback_latches: std::mem::take(&mut self.feedback_latches),
+                    bus_reads: std::mem::take(&mut self.bus_reads),
+                    send_targets: std::mem::take(&mut self.send_targets),
+                    tap_env_sources: std::mem::take(&mut self.tap_env_sources),
                 },
                 post_bus: DspTemplate::default(),
                 has_bus: false,
@@ -2849,6 +3643,7 @@ impl Evaluator {
             slots: HashMap::new(),
             signals: HashMap::new(),
             blocks: HashMap::new(),
+            buses: Vec::new(),
             globals: HashMap::new(),
             sample_rate: 48000,
             channels: 2,
@@ -2860,6 +3655,31 @@ impl Evaluator {
             pending_duration: 0.0,
             pattern_open: false,
             patterns: Vec::new(),
+            ever_sent_buses: std::collections::HashSet::new(),
+            ever_read_buses: std::collections::HashSet::new(),
+        }
+    }
+
+    /// Record the buses a prepared command sends to and reads.
+    fn record_command_buses(&mut self, recipe: &CommandRecipe) {
+        if let Some(route) = &recipe.route {
+            self.ever_sent_buses.insert(route.clone());
+        }
+        for (target, _) in &recipe.sends {
+            self.ever_sent_buses.insert(target.clone());
+        }
+        if let Some(template) = &recipe.dsp {
+            for target in &template.post_bus.send_targets {
+                self.ever_sent_buses.insert(target.clone());
+            }
+            for name in template
+                .pre_bus
+                .bus_reads
+                .iter()
+                .chain(template.post_bus.bus_reads.iter())
+            {
+                self.ever_read_buses.insert(name.clone());
+            }
         }
     }
 
@@ -2935,10 +3755,28 @@ impl Evaluator {
                 self.blocks.insert(block.name.clone(), block.clone());
                 Ok(())
             }
+            Statement::Bus(bus) => {
+                if self.pattern_open {
+                    return Err(Error::at(
+                        bus.line,
+                        "bus definitions must appear before a pattern or after a blank line",
+                    ));
+                }
+                self.seen_music = true;
+                if self.buses.iter().any(|defined| defined.name == bus.name) {
+                    return Err(Error::at(
+                        bus.line,
+                        format!("bus '@{}' is already defined", bus.name),
+                    ));
+                }
+                self.buses.push(bus.clone());
+                Ok(())
+            }
             Statement::Command(command) => {
                 self.seen_music = true;
                 self.pattern_open = true;
                 let prepared = self.prepare_command(command)?;
+                self.record_command_buses(&prepared.recipe);
                 self.pending_duration = self.pending_duration.max(prepared.values.logical_duration);
                 self.pending.push(prepared);
                 Ok(())
@@ -3008,9 +3846,16 @@ impl Evaluator {
                 (0, active_end)
             };
             metas.push(CommandMeta {
+                line: command.recipe.line,
                 bus,
                 template,
                 post_mods,
+                route: command
+                    .recipe
+                    .route
+                    .clone()
+                    .unwrap_or_else(|| "master".to_string()),
+                sends: command.recipe.sends.clone(),
                 active_end,
                 quiet_samples,
                 max_end,
@@ -3065,6 +3910,68 @@ impl Evaluator {
                 line,
             },
         );
+        Ok(())
+    }
+
+    /// Reject bus references that are neither defined nor paired with a
+    /// complementary send/read anywhere in the score.
+    fn validate_buses(&self, bus_templates: &[BlockTemplate]) -> Result<()> {
+        let defined: std::collections::HashSet<&str> =
+            self.buses.iter().map(|bus| bus.name.as_str()).collect();
+        let mut sent: HashMap<String, usize> = HashMap::new();
+        let mut read: HashMap<String, usize> = HashMap::new();
+        for pattern in &self.patterns {
+            for meta in &pattern.commands {
+                if meta.route != "master" {
+                    sent.entry(meta.route.clone()).or_insert(meta.line);
+                }
+                for (target, _) in &meta.sends {
+                    sent.entry(target.clone()).or_insert(meta.line);
+                }
+                if let Some(t) = &meta.template {
+                    for target in &t.post_bus.send_targets {
+                        sent.entry(target.clone()).or_insert(meta.line);
+                    }
+                    for name in t
+                        .pre_bus
+                        .bus_reads
+                        .iter()
+                        .chain(t.post_bus.bus_reads.iter())
+                    {
+                        read.entry(name.clone()).or_insert(meta.line);
+                    }
+                }
+            }
+        }
+        for (index, bus) in self.buses.iter().enumerate() {
+            if bus.name != "master" {
+                sent.entry(bus.route.clone().unwrap_or_else(|| "master".to_string()))
+                    .or_insert(bus.line);
+            }
+            let template = &bus_templates[index];
+            for target in &template.post_bus.send_targets {
+                sent.entry(target.clone()).or_insert(bus.line);
+            }
+            for name in &template.post_bus.bus_reads {
+                read.entry(name.clone()).or_insert(bus.line);
+            }
+        }
+        for (name, line) in &sent {
+            if name != "master"
+                && !defined.contains(name.as_str())
+                && !self.ever_read_buses.contains(name)
+            {
+                return Err(Error::at(*line, format!("undefined bus '@{}'", name)));
+            }
+        }
+        for (name, line) in &read {
+            if name != "master"
+                && !defined.contains(name.as_str())
+                && !self.ever_sent_buses.contains(name)
+            {
+                return Err(Error::at(*line, format!("undefined bus '@{}'", name)));
+            }
+        }
         Ok(())
     }
 
@@ -3366,6 +4273,26 @@ impl Evaluator {
 
         let (sample_rate, _channels, _bits) = self.output_settings(line)?;
 
+        let mut sends: Vec<(String, f64)> = Vec::new();
+        for (target, gain) in &command.sends {
+            if sends.iter().any(|(name, _)| name == target) {
+                return Err(Error::at(line, format!("duplicate send to '@{}'", target)));
+            }
+            let gain = match gain {
+                Some(expr) => {
+                    let mut stack = Vec::new();
+                    let expanded = self.expand(expr, line, scope, &mut stack)?;
+                    let value = self.parse_scalar(&expanded, line)?;
+                    if !value.is_finite() {
+                        return Err(Error::at(line, "send gain must be finite"));
+                    }
+                    value
+                }
+                None => 1.0,
+            };
+            sends.push((target.clone(), gain));
+        }
+
         let (bpm, bpm_line) = self.eval_number("bpm", scope, line)?;
         if !(bpm.is_finite() && bpm > 0.0) {
             return Err(Error::at(bpm_line, "bpm must be a finite positive number"));
@@ -3458,6 +4385,8 @@ impl Evaluator {
             sample_rate: sample_rate as f64,
             dsp: None,
             dsp_slots: HashMap::new(),
+            route: command.route.clone(),
+            sends,
         };
         if command.name != "sine" {
             let block = self.blocks.get(&command.name).ok_or_else(|| {
@@ -3526,6 +4455,10 @@ impl Evaluator {
             RawSignalExpr::Signal(name) => self.resolve_named_signal(name, scope, line, bpm)?,
             RawSignalExpr::VoicePitch => ResolvedSignal::VoicePitch,
             RawSignalExpr::VoiceAmp => ResolvedSignal::VoiceAmp,
+            RawSignalExpr::Tap { post_bus, id } => ResolvedSignal::Tap {
+                post_bus: *post_bus,
+                id: *id,
+            },
             RawSignalExpr::Slide { name, dir, target } => ResolvedSignal::Slide {
                 recipe: self.resolve_slide(name, scope, line, bpm)?,
                 dir: *dir,
@@ -3564,6 +4497,7 @@ impl Evaluator {
         let decl = self.signal_decl(name, line)?;
         let mut stack = Vec::new();
         let expanded = self.expand(&decl.value, decl.line, scope, &mut stack)?;
+        reject_sentinels(&expanded, decl.line)?;
         let mut tokens = expanded.split_whitespace();
         let constructor = tokens
             .next()
@@ -3593,6 +4527,7 @@ impl Evaluator {
         let decl = self.signal_decl(name, line)?;
         let mut stack = Vec::new();
         let expanded = self.expand(&decl.value, decl.line, scope, &mut stack)?;
+        reject_sentinels(&expanded, decl.line)?;
         let mut tokens = expanded.split_whitespace();
         let constructor = tokens
             .next()
@@ -3997,6 +4932,62 @@ impl Evaluator {
         self.commit_pattern()?;
 
         let sr = sample_rate as f64;
+
+        if uses_score_buses(&self.patterns, &self.buses) {
+            let (bpm, bpm_line) = self.eval_number("bpm", None, 1)?;
+            if !(bpm.is_finite() && bpm > 0.0) {
+                return Err(Error::at(bpm_line, "bpm must be a finite positive number"));
+            }
+            let mut bus_templates = Vec::with_capacity(self.buses.len());
+            for bus in &self.buses {
+                let mut compiler = BlockCompiler::new_bus_block(&self, bus, bpm, sr);
+                if let Some(tail) = &bus.tail {
+                    let mut stack = Vec::new();
+                    let expanded = self.expand(tail, bus.line, None, &mut stack)?;
+                    let seconds = params::parse_duration_seconds(&expanded, bus.line, bpm)?;
+                    if !(seconds.is_finite() && seconds >= 0.0) {
+                        return Err(Error::at(
+                            bus.line,
+                            "bus tail must be a non-negative duration",
+                        ));
+                    }
+                    compiler.tail = seconds;
+                }
+                let placeholder = Block {
+                    line: bus.line,
+                    name: bus.name.clone(),
+                    body: bus.body.clone(),
+                };
+                compiler.compile(&placeholder)?;
+                let template = compiler.finish()?;
+                let empty_slots = HashMap::new();
+                for signal in &template.post_bus.mods {
+                    signal.validate_scalars_at(0, &empty_slots, bus.line)?;
+                }
+                if bus.name != "master" {
+                    self.ever_sent_buses
+                        .insert(bus.route.clone().unwrap_or_else(|| "master".to_string()));
+                }
+                for target in &template.post_bus.send_targets {
+                    self.ever_sent_buses.insert(target.clone());
+                }
+                for name in &template.post_bus.bus_reads {
+                    self.ever_read_buses.insert(name.clone());
+                }
+                bus_templates.push(template);
+            }
+            self.validate_buses(&bus_templates)?;
+            let patterns = std::mem::take(&mut self.patterns);
+            return render_with_buses(
+                patterns,
+                &self.buses,
+                &bus_templates,
+                sample_rate,
+                channels,
+                sr,
+            );
+        }
+
         let mut starts: Vec<Option<usize>> = Vec::with_capacity(self.patterns.len());
         let mut score_time = 0.0f64;
         for pattern in &self.patterns {
@@ -4083,6 +5074,17 @@ impl Evaluator {
             channels: self.channels,
         })
     }
+}
+
+/// Reject internal sentinel bytes in a context that requires a scalar value.
+fn reject_sentinels(text: &str, line: usize) -> Result<()> {
+    if text.contains('\u{1}') {
+        return Err(Error::at(
+            line,
+            "a block signal tap or $pitch/$amp cannot be used where a scalar value is required",
+        ));
+    }
+    Ok(())
 }
 
 /// Attach an evaluation backtrace to an expansion error.
@@ -4172,6 +5174,7 @@ fn synthesize_pattern(
                     0,
                     0.0,
                 );
+                let mut taps = vec![[0.0f64; 2]; template.pre_bus.tap_count];
                 execute_program(
                     &template.pre_bus.nodes,
                     &mut states,
@@ -4184,6 +5187,9 @@ fn synthesize_pattern(
                     sample_rate,
                     None,
                     [1.0, 1.0],
+                    &mut taps,
+                    &template.pre_bus.feedback_latches,
+                    &[],
                 )?;
             }
         }
@@ -4238,6 +5244,7 @@ fn synthesize_pattern(
                     sub as u64,
                     phase_offset,
                 );
+                let mut taps = vec![[0.0f64; 2]; template.pre_bus.tap_count];
                 execute_program(
                     &template.pre_bus.nodes,
                     &mut states,
@@ -4250,6 +5257,9 @@ fn synthesize_pattern(
                     sample_rate,
                     None,
                     gain,
+                    &mut taps,
+                    &template.pre_bus.feedback_latches,
+                    &[],
                 )?;
             }
         }
@@ -4261,6 +5271,7 @@ fn synthesize_pattern(
             .map(|node| make_state(node, sample_rate, 0, 0, 0.0))
             .collect();
         let meta = &pattern.commands[index];
+        let mut taps = vec![[0.0f64; 2]; template.post_bus.tap_count];
         let reached = execute_post_bus(
             &template.post_bus.nodes,
             &mut states,
@@ -4273,6 +5284,10 @@ fn synthesize_pattern(
             meta.quiet_samples,
             score_start_sample,
             sample_rate,
+            &mut taps,
+            &template.post_bus.feedback_latches,
+            &[],
+            &mut [],
         )?;
         floor = floor.max(reached);
     }
@@ -4307,13 +5322,14 @@ fn synthesize_sine_voice(
         let score_seconds = (score_start_sample + sample) as f64 / sample_rate;
         let pitch = voice
             .pitch
-            .eval(sample, elapsed, score_seconds, refs, voice.line)?;
-        let transpose = voice
-            .transpose
-            .eval(sample, elapsed, score_seconds, refs, voice.line)?;
+            .eval(sample, elapsed, score_seconds, refs, voice.line, &[])?;
+        let transpose =
+            voice
+                .transpose
+                .eval(sample, elapsed, score_seconds, refs, voice.line, &[])?;
         let amp = voice
             .amp
-            .eval(sample, elapsed, score_seconds, refs, voice.line)?;
+            .eval(sample, elapsed, score_seconds, refs, voice.line, &[])?;
         let midi = pitch + transpose;
         if !midi.is_finite() {
             return Err(Error::at(
@@ -4331,6 +5347,774 @@ fn synthesize_sine_voice(
         phase += freq / sample_rate;
     }
     Ok(())
+}
+
+// --- Score-level buses ---
+
+/// Build runtime tracks for a post-bus section's resolved modulatable
+/// parameters. Post-bus expressions may reference only literals, LFOs,
+/// post-bus taps, and arithmetic over them.
+fn build_post_bus_tracks(signals: &[ResolvedSignal]) -> Vec<SignalTrack> {
+    signals.iter().map(build_post_bus_track).collect()
+}
+
+fn build_post_bus_track(signal: &ResolvedSignal) -> SignalTrack {
+    match signal {
+        ResolvedSignal::Num(value) => SignalTrack::Const(*value),
+        ResolvedSignal::Lfo(recipe) => SignalTrack::Lfo(*recipe),
+        ResolvedSignal::Tap { id, .. } => SignalTrack::Tap(*id),
+        ResolvedSignal::Neg(e) => match build_post_bus_track(e) {
+            SignalTrack::Const(v) => SignalTrack::Const(-v),
+            inner => SignalTrack::Neg(Box::new(inner)),
+        },
+        ResolvedSignal::Add(a, b) => match (build_post_bus_track(a), build_post_bus_track(b)) {
+            (SignalTrack::Const(x), SignalTrack::Const(y)) => SignalTrack::Const(x + y),
+            (x, SignalTrack::Const(0.0)) => x,
+            (SignalTrack::Const(0.0), y) => y,
+            (a, b) => SignalTrack::Add(Box::new(a), Box::new(b)),
+        },
+        ResolvedSignal::Sub(a, b) => match (build_post_bus_track(a), build_post_bus_track(b)) {
+            (SignalTrack::Const(x), SignalTrack::Const(y)) => SignalTrack::Const(x - y),
+            (x, SignalTrack::Const(0.0)) => x,
+            (a, b) => SignalTrack::Sub(Box::new(a), Box::new(b)),
+        },
+        ResolvedSignal::Mul(a, b) => match (build_post_bus_track(a), build_post_bus_track(b)) {
+            (SignalTrack::Const(x), SignalTrack::Const(y)) => SignalTrack::Const(x * y),
+            (x, SignalTrack::Const(1.0)) => x,
+            (SignalTrack::Const(1.0), y) => y,
+            (a, b) => SignalTrack::Mul(Box::new(a), Box::new(b)),
+        },
+        ResolvedSignal::Div(a, b) => match (build_post_bus_track(a), build_post_bus_track(b)) {
+            (SignalTrack::Const(x), SignalTrack::Const(y)) if y != 0.0 => {
+                SignalTrack::Const(x / y)
+            }
+            (x, SignalTrack::Const(1.0)) => x,
+            (a, b) => SignalTrack::Div(Box::new(a), Box::new(b)),
+        },
+        // Slots, envelopes, slides, and voice bindings are rejected at compile
+        // time in post-bus sections; a constant keeps this total.
+        _ => SignalTrack::Const(0.0),
+    }
+}
+
+/// One command's rendered output in the bus path.
+struct CommandOutput {
+    /// Pattern-relative primary output.
+    buffer: Vec<Frame>,
+    /// Pattern-relative `send` buffers, keyed by target bus name.
+    sends: Vec<(String, Vec<Frame>)>,
+}
+
+/// True when a score uses any score-level bus feature and so needs the graph.
+fn uses_score_buses(patterns: &[Pattern], buses: &[BusBlock]) -> bool {
+    if !buses.is_empty() {
+        return true;
+    }
+    for pattern in patterns {
+        for meta in &pattern.commands {
+            if meta.route != "master" || !meta.sends.is_empty() {
+                return true;
+            }
+            if let Some(template) = &meta.template {
+                if !template.post_bus.send_targets.is_empty()
+                    || !template.pre_bus.bus_reads.is_empty()
+                    || !template.post_bus.bus_reads.is_empty()
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Trim a buffer to its last sample where either channel exceeds `1e-5`.
+fn trim_silence(buffer: &mut Vec<Frame>) {
+    let last = buffer
+        .iter()
+        .rposition(|frame| frame[0].abs() > 1e-5 || frame[1].abs() > 1e-5)
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    buffer.truncate(last);
+}
+
+/// Sum `source` into `buffer` at `start`, growing `buffer` as needed.
+fn add_into(buffer: &mut Vec<Frame>, start: usize, source: &[Frame]) {
+    if source.is_empty() {
+        return;
+    }
+    let end = start + source.len();
+    if buffer.len() < end {
+        buffer.resize(end, [0.0; 2]);
+    }
+    for (offset, frame) in source.iter().enumerate() {
+        buffer[start + offset][0] += frame[0];
+        buffer[start + offset][1] += frame[1];
+    }
+}
+
+/// Sum `source` scaled by `gain` into `buffer` at `start`, growing `buffer` as needed.
+fn add_scaled_into(buffer: &mut Vec<Frame>, start: usize, source: &[Frame], gain: f64) {
+    if source.is_empty() {
+        return;
+    }
+    let end = start + source.len();
+    if buffer.len() < end {
+        buffer.resize(end, [0.0; 2]);
+    }
+    for (offset, frame) in source.iter().enumerate() {
+        buffer[start + offset][0] += frame[0] * gain;
+        buffer[start + offset][1] += frame[1] * gain;
+    }
+}
+
+/// Resolve a template's `@bus` read names into slices of the global buffers.
+fn resolve_bus_reads<'a>(
+    names: &[String],
+    bus_buffers: &'a [Vec<Frame>],
+    bus_index: &HashMap<String, usize>,
+) -> Vec<&'a [Frame]> {
+    names
+        .iter()
+        .map(|name| {
+            bus_index
+                .get(name)
+                .map(|&index| bus_buffers[index].as_slice())
+                .unwrap_or(&[])
+        })
+        .collect()
+}
+
+/// Render every voice of one command into `out` (pattern-relative).
+fn render_command_voices(
+    pattern: &Pattern,
+    index: usize,
+    sample_rate: f64,
+    score_start_sample: usize,
+    out: &mut [Frame],
+    bus_reads: &[&[Frame]],
+) -> Result<()> {
+    let is_bus = pattern.commands[index].bus;
+    let template = pattern.commands[index].template.clone();
+    let unison = template.as_ref().map(|t| t.unison).unwrap_or_default();
+    for voice in pattern.voices.iter().filter(|v| v.command == index) {
+        let end = voice.end.min(out.len());
+        if end <= voice.start {
+            continue;
+        }
+        if is_bus {
+            let Some(program) = &voice.program else {
+                continue;
+            };
+            let t = program.template.clone();
+            let count = unison.count.max(1);
+            for sub in 0..count {
+                let position = if count == 1 {
+                    0.0
+                } else {
+                    2.0 * sub as f64 / (count as f64 - 1.0) - 1.0
+                };
+                let (left, right) = balance(position * unison.spread);
+                let gain = [left / count as f64, right / count as f64];
+                let pitch_offset =
+                    position * unison.detune / 2.0 + if sub >= 1 { unison.transpose } else { 0.0 };
+                let phase_offset = sub as f64 * unison.phase / count as f64;
+                let refs = VoiceRefs {
+                    pitch: Some(&voice.pitch),
+                    transpose: Some(&voice.transpose),
+                    amp: Some(&voice.amp),
+                    gate: voice.gate,
+                    pitch_offset,
+                };
+                let mut states = make_states(
+                    &t.pre_bus.nodes,
+                    sample_rate,
+                    program.voice_index,
+                    sub as u64,
+                    phase_offset,
+                );
+                let mut taps = vec![[0.0f64; 2]; t.pre_bus.tap_count];
+                execute_program(
+                    &t.pre_bus.nodes,
+                    &mut states,
+                    &program.mods,
+                    &refs,
+                    out,
+                    voice.start,
+                    end,
+                    score_start_sample,
+                    sample_rate,
+                    None,
+                    gain,
+                    &mut taps,
+                    &t.pre_bus.feedback_latches,
+                    bus_reads,
+                )?;
+            }
+        } else {
+            let refs = VoiceRefs {
+                pitch: Some(&voice.pitch),
+                transpose: Some(&voice.transpose),
+                amp: Some(&voice.amp),
+                gate: voice.gate,
+                pitch_offset: 0.0,
+            };
+            match &voice.program {
+                None => {
+                    synthesize_sine_voice(voice, &refs, out, sample_rate, score_start_sample, end)?
+                }
+                Some(program) => {
+                    let t = program.template.clone();
+                    let mut states =
+                        make_states(&t.pre_bus.nodes, sample_rate, program.voice_index, 0, 0.0);
+                    let mut taps = vec![[0.0f64; 2]; t.pre_bus.tap_count];
+                    execute_program(
+                        &t.pre_bus.nodes,
+                        &mut states,
+                        &program.mods,
+                        &refs,
+                        out,
+                        voice.start,
+                        end,
+                        score_start_sample,
+                        sample_rate,
+                        None,
+                        [1.0, 1.0],
+                        &mut taps,
+                        &t.pre_bus.feedback_latches,
+                        bus_reads,
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Render one command (voices plus post-bus) into a pattern-relative buffer.
+fn render_command(
+    pattern: &Pattern,
+    index: usize,
+    sample_rate: f64,
+    score_start_sample: usize,
+    bus_buffers: &[Vec<Frame>],
+    bus_index: &HashMap<String, usize>,
+) -> Result<CommandOutput> {
+    let meta = &pattern.commands[index];
+    let template = meta.template.clone();
+    let mut buffer = vec![[0.0f64; 2]; meta.max_end];
+    let mut sends = Vec::new();
+    match &template {
+        Some(t) if t.has_bus => {
+            let pre_reads = resolve_bus_reads(&t.pre_bus.bus_reads, bus_buffers, bus_index);
+            let post_reads = resolve_bus_reads(&t.post_bus.bus_reads, bus_buffers, bus_index);
+            let mut command_bus = vec![[0.0f64; 2]; meta.active_end];
+            render_command_voices(
+                pattern,
+                index,
+                sample_rate,
+                score_start_sample,
+                &mut command_bus,
+                &pre_reads,
+            )?;
+            let meta = &pattern.commands[index];
+            let refs = VoiceRefs::none();
+            let mut states = make_states(&t.post_bus.nodes, sample_rate, 0, 0, 0.0);
+            let mut taps = vec![[0.0f64; 2]; t.post_bus.tap_count];
+            let mut send_buffers: Vec<Vec<Frame>> = t
+                .post_bus
+                .send_targets
+                .iter()
+                .map(|_| vec![[0.0f64; 2]; meta.max_end])
+                .collect();
+            let reached = execute_post_bus(
+                &t.post_bus.nodes,
+                &mut states,
+                &meta.post_mods,
+                &refs,
+                &command_bus,
+                &mut buffer,
+                meta.active_end,
+                meta.max_end,
+                meta.quiet_samples,
+                score_start_sample,
+                sample_rate,
+                &mut taps,
+                &t.post_bus.feedback_latches,
+                &post_reads,
+                &mut send_buffers,
+            )?;
+            buffer.truncate(reached);
+            for (target, mut send) in t.post_bus.send_targets.iter().cloned().zip(send_buffers) {
+                trim_silence(&mut send);
+                if !send.is_empty() {
+                    sends.push((target, send));
+                }
+            }
+        }
+        _ => {
+            let reads = template
+                .as_ref()
+                .map(|t| resolve_bus_reads(&t.pre_bus.bus_reads, bus_buffers, bus_index))
+                .unwrap_or_default();
+            render_command_voices(
+                pattern,
+                index,
+                sample_rate,
+                score_start_sample,
+                &mut buffer,
+                &reads,
+            )?;
+            let active_end = pattern.commands[index].active_end;
+            let last_audible = buffer
+                .iter()
+                .rposition(|frame| frame[0].abs() > 1e-5 || frame[1].abs() > 1e-5)
+                .map(|idx| idx + 1)
+                .unwrap_or(0);
+            buffer.truncate(active_end.max(last_audible).min(buffer.len()));
+        }
+    }
+    Ok(CommandOutput { buffer, sends })
+}
+
+/// Render a defined `@NAME:` bus strip from its accumulated input buffer.
+fn render_bus(
+    template: &BlockTemplate,
+    input: &[Frame],
+    active_end: usize,
+    sr: f64,
+    bus_buffers: &[Vec<Frame>],
+    bus_index: &HashMap<String, usize>,
+) -> Result<CommandOutput> {
+    if active_end == 0 {
+        return Ok(CommandOutput {
+            buffer: Vec::new(),
+            sends: Vec::new(),
+        });
+    }
+    let tail_samples = (template.tail * sr).round() as usize;
+    let max_end = active_end + tail_samples;
+    let quiet = ((0.1 * sr).round() as usize)
+        .max(max_chain_delay_samples(&template.post_bus.nodes))
+        + 1;
+    let mut out = vec![[0.0f64; 2]; max_end];
+    let refs = VoiceRefs::none();
+    let mut states = make_states(&template.post_bus.nodes, sr, 0, 0, 0.0);
+    let mut taps = vec![[0.0f64; 2]; template.post_bus.tap_count];
+    let mut send_buffers: Vec<Vec<Frame>> = template
+        .post_bus
+        .send_targets
+        .iter()
+        .map(|_| vec![[0.0f64; 2]; max_end])
+        .collect();
+    let post_mods = build_post_bus_tracks(&template.post_bus.mods);
+    let post_reads = resolve_bus_reads(&template.post_bus.bus_reads, bus_buffers, bus_index);
+    let reached = execute_post_bus(
+        &template.post_bus.nodes,
+        &mut states,
+        &post_mods,
+        &refs,
+        input,
+        &mut out,
+        active_end,
+        max_end,
+        quiet,
+        0,
+        sr,
+        &mut taps,
+        &template.post_bus.feedback_latches,
+        &post_reads,
+        &mut send_buffers,
+    )?;
+    out.truncate(reached);
+    let mut sends = Vec::new();
+    for (target, mut send) in template
+        .post_bus
+        .send_targets
+        .iter()
+        .cloned()
+        .zip(send_buffers)
+    {
+        trim_silence(&mut send);
+        if !send.is_empty() {
+            sends.push((target, send));
+        }
+    }
+    Ok(CommandOutput { buffer: out, sends })
+}
+
+/// Render a score whose commands and `@bus:` blocks form a routing graph.
+fn render_with_buses(
+    patterns: Vec<Pattern>,
+    buses: &[BusBlock],
+    bus_templates: &[BlockTemplate],
+    sample_rate: u32,
+    channels: u16,
+    sr: f64,
+) -> Result<Render> {
+    let mut starts = Vec::with_capacity(patterns.len());
+    let mut score_time = 0.0f64;
+    for pattern in &patterns {
+        let start = (score_time * sr).round();
+        starts.push(if start.is_finite() && start >= 0.0 {
+            start as usize
+        } else {
+            0
+        });
+        score_time += pattern.logical_duration;
+    }
+
+    // Bus list: `master`, defined buses (source order), then referenced-only.
+    let mut bus_names: Vec<String> = vec!["master".to_string()];
+    let mut bus_def: Vec<Option<usize>> = vec![buses.iter().position(|b| b.name == "master")];
+    let mut bus_index: HashMap<String, usize> = HashMap::new();
+    bus_index.insert("master".to_string(), 0);
+    for (i, bus) in buses.iter().enumerate() {
+        if bus_index.contains_key(&bus.name) {
+            continue;
+        }
+        bus_index.insert(bus.name.clone(), bus_names.len());
+        bus_names.push(bus.name.clone());
+        bus_def.push(Some(i));
+    }
+    let mut referenced: Vec<String> = Vec::new();
+    let note = |name: &str, referenced: &mut Vec<String>| {
+        if !bus_index.contains_key(name) && !referenced.iter().any(|n| n == name) {
+            referenced.push(name.to_string());
+        }
+    };
+    for pattern in &patterns {
+        for meta in &pattern.commands {
+            note(&meta.route, &mut referenced);
+            for (target, _) in &meta.sends {
+                note(target, &mut referenced);
+            }
+            if let Some(t) = &meta.template {
+                for target in &t.post_bus.send_targets {
+                    note(target, &mut referenced);
+                }
+                for name in t
+                    .pre_bus
+                    .bus_reads
+                    .iter()
+                    .chain(t.post_bus.bus_reads.iter())
+                {
+                    note(name, &mut referenced);
+                }
+            }
+        }
+    }
+    for (i, bus) in buses.iter().enumerate() {
+        let template = &bus_templates[i];
+        if bus.name != "master" {
+            note(bus.route.as_deref().unwrap_or("master"), &mut referenced);
+        }
+        for target in &template.post_bus.send_targets {
+            note(target, &mut referenced);
+        }
+        for name in &template.post_bus.bus_reads {
+            note(name, &mut referenced);
+        }
+    }
+    for name in referenced {
+        bus_index.insert(name.clone(), bus_names.len());
+        bus_names.push(name);
+        bus_def.push(None);
+    }
+
+    // Command nodes, in pattern/command source order.
+    let mut command_refs: Vec<(usize, usize)> = Vec::new();
+    for (p, pattern) in patterns.iter().enumerate() {
+        for c in 0..pattern.commands.len() {
+            command_refs.push((p, c));
+        }
+    }
+    let command_count = command_refs.len();
+    let node_count = command_count + bus_names.len();
+
+    let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); node_count];
+    let mut indegree = vec![0usize; node_count];
+    let mut seen_edges: std::collections::HashSet<(usize, usize)> =
+        std::collections::HashSet::new();
+    let mut add_edge =
+        |from: usize, to: usize, adjacency: &mut Vec<Vec<usize>>, indegree: &mut Vec<usize>| {
+            if seen_edges.insert((from, to)) {
+                adjacency[from].push(to);
+                indegree[to] += 1;
+            }
+        };
+
+    let mut cmd_node = 0usize;
+    for (p, pattern) in patterns.iter().enumerate() {
+        for (c, meta) in pattern.commands.iter().enumerate() {
+            let node = cmd_node;
+            cmd_node += 1;
+            let _ = (p, c);
+            if let Some(&dest) = bus_index.get(&meta.route) {
+                add_edge(node, command_count + dest, &mut adjacency, &mut indegree);
+            }
+            for (target, _) in &meta.sends {
+                if let Some(&dest) = bus_index.get(target) {
+                    add_edge(node, command_count + dest, &mut adjacency, &mut indegree);
+                }
+            }
+            if let Some(t) = &meta.template {
+                for target in &t.post_bus.send_targets {
+                    if let Some(&dest) = bus_index.get(target) {
+                        add_edge(node, command_count + dest, &mut adjacency, &mut indegree);
+                    }
+                }
+                for name in t
+                    .pre_bus
+                    .bus_reads
+                    .iter()
+                    .chain(t.post_bus.bus_reads.iter())
+                {
+                    if let Some(&src) = bus_index.get(name) {
+                        add_edge(command_count + src, node, &mut adjacency, &mut indegree);
+                    }
+                }
+            }
+        }
+    }
+    for (b, bus) in buses.iter().enumerate() {
+        let node = command_count + bus_index[&bus.name];
+        let template = &bus_templates[b];
+        if bus.name != "master" {
+            let dest = bus.route.as_deref().unwrap_or("master");
+            if let Some(&d) = bus_index.get(dest) {
+                add_edge(node, command_count + d, &mut adjacency, &mut indegree);
+            }
+        }
+        for target in &template.post_bus.send_targets {
+            if let Some(&d) = bus_index.get(target) {
+                add_edge(node, command_count + d, &mut adjacency, &mut indegree);
+            }
+        }
+        for name in &template.post_bus.bus_reads {
+            if let Some(&s) = bus_index.get(name) {
+                add_edge(command_count + s, node, &mut adjacency, &mut indegree);
+            }
+        }
+    }
+
+    // Kahn's topological sort grouped into parallel waves: every node in a wave
+    // is independent of every other node in the same wave, so waves execute in
+    // parallel and accumulate into `bus_buffers` in deterministic source order.
+    let mut waves: Vec<Vec<usize>> = Vec::new();
+    let mut current: Vec<usize> = (0..node_count)
+        .filter(|&node| indegree[node] == 0)
+        .collect();
+    let mut visited = 0usize;
+    while !current.is_empty() {
+        visited += current.len();
+        let mut next_wave = Vec::new();
+        for &node in &current {
+            for &next in &adjacency[node] {
+                indegree[next] -= 1;
+                if indegree[next] == 0 {
+                    next_wave.push(next);
+                }
+            }
+        }
+        next_wave.sort_unstable();
+        waves.push(std::mem::replace(&mut current, next_wave));
+    }
+    if visited != node_count {
+        let bad = (0..node_count)
+            .find(|&node| indegree[node] > 0)
+            .unwrap_or(0);
+        let (name, line) = if bad >= command_count {
+            let b = bad - command_count;
+            let line = bus_def[b].map(|def| buses[def].line);
+            (bus_names[b].clone(), line)
+        } else {
+            let (p, c) = command_refs[bad];
+            (
+                patterns[p].commands[c].route.clone(),
+                Some(patterns[p].commands[c].line),
+            )
+        };
+        let message = format!("cyclic bus routing involving '@{}'", name);
+        return Err(match line {
+            Some(line) => Error::at(line, message),
+            None => Error::new(message),
+        });
+    }
+
+    let mut bus_buffers: Vec<Vec<Frame>> = vec![Vec::new(); bus_names.len()];
+    let mut bus_active: Vec<usize> = vec![0; bus_names.len()];
+    let max_workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+
+    for wave in &waves {
+        let eval_node = |node: usize| -> Result<Option<CommandOutput>> {
+            if node < command_count {
+                let (p, c) = command_refs[node];
+                Ok(Some(render_command(
+                    &patterns[p],
+                    c,
+                    sr,
+                    starts[p],
+                    &bus_buffers,
+                    &bus_index,
+                )?))
+            } else {
+                let b = node - command_count;
+                let Some(def) = bus_def[b] else {
+                    return Ok(None);
+                };
+                let template = &bus_templates[def];
+                let max_read = template
+                    .post_bus
+                    .bus_reads
+                    .iter()
+                    .filter_map(|name| bus_index.get(name))
+                    .map(|&index| bus_active[index])
+                    .max()
+                    .unwrap_or(0);
+                let active_end = bus_active[b].max(max_read);
+                Ok(Some(render_bus(
+                    template,
+                    &bus_buffers[b],
+                    active_end,
+                    sr,
+                    &bus_buffers,
+                    &bus_index,
+                )?))
+            }
+        };
+
+        let workers = max_workers.min(wave.len());
+        let results: Vec<Option<CommandOutput>> = if workers <= 1 {
+            wave.iter()
+                .map(|&node| eval_node(node))
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            let next = AtomicUsize::new(0);
+            let batches = std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..workers)
+                    .map(|_| {
+                        scope.spawn(|| -> Result<Vec<(usize, Option<CommandOutput>)>> {
+                            let mut local = Vec::new();
+                            loop {
+                                let slot = next.fetch_add(1, Ordering::Relaxed);
+                                if slot >= wave.len() {
+                                    break;
+                                }
+                                local.push((slot, eval_node(wave[slot])?));
+                            }
+                            Ok(local)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().expect("bus wave worker panicked"))
+                    .collect::<Result<Vec<_>>>()
+            })?;
+            let mut ordered: Vec<Option<CommandOutput>> =
+                (0..wave.len()).map(|_| None).collect();
+            for batch in batches {
+                for (slot, output) in batch {
+                    ordered[slot] = output;
+                }
+            }
+            ordered
+        };
+
+        for (&node, output) in wave.iter().zip(results) {
+            let Some(output) = output else {
+                continue;
+            };
+            if node < command_count {
+                let (p, c) = command_refs[node];
+                let meta = &patterns[p].commands[c];
+                let start = starts[p];
+                if let Some(&dest) = bus_index.get(&meta.route) {
+                    add_into(&mut bus_buffers[dest], start, &output.buffer);
+                    bus_active[dest] = bus_active[dest].max(start + output.buffer.len());
+                }
+                for (target, gain) in &meta.sends {
+                    if let Some(&dest) = bus_index.get(target) {
+                        add_scaled_into(&mut bus_buffers[dest], start, &output.buffer, *gain);
+                        bus_active[dest] = bus_active[dest].max(start + output.buffer.len());
+                    }
+                }
+                for (target, send) in &output.sends {
+                    if let Some(&dest) = bus_index.get(target) {
+                        add_into(&mut bus_buffers[dest], start, send);
+                        bus_active[dest] = bus_active[dest].max(start + send.len());
+                    }
+                }
+            } else {
+                let b = node - command_count;
+                let Some(def) = bus_def[b] else {
+                    continue;
+                };
+                if output.buffer.is_empty() && output.sends.is_empty() {
+                    continue;
+                }
+                if bus_names[b] != "master" {
+                    let dest = buses[def].route.as_deref().unwrap_or("master");
+                    if let Some(&d) = bus_index.get(dest) {
+                        add_into(&mut bus_buffers[d], 0, &output.buffer);
+                        bus_active[d] = bus_active[d].max(output.buffer.len());
+                    }
+                }
+                let reached = output.buffer.len();
+                bus_buffers[b] = output.buffer;
+                bus_active[b] = reached;
+                for (target, send) in &output.sends {
+                    if let Some(&d) = bus_index.get(target) {
+                        add_into(&mut bus_buffers[d], 0, send);
+                        bus_active[d] = bus_active[d].max(send.len());
+                    }
+                }
+            }
+        }
+    }
+
+    // The final mix is `@master`'s output.
+    let mut mix = std::mem::take(&mut bus_buffers[0]);
+    let master_active = bus_active[0];
+    if mix.len() < master_active {
+        mix.resize(master_active, [0.0; 2]);
+    }
+    let last_audible = mix
+        .iter()
+        .rposition(|frame| frame[0].abs() > 1e-5 || frame[1].abs() > 1e-5)
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    mix.truncate(master_active.max(last_audible).min(mix.len()));
+
+    for (index, frame) in mix.iter().enumerate() {
+        for (channel, sample) in frame.iter().enumerate() {
+            if !sample.is_finite() || *sample < -1.0 || *sample > 1.0 {
+                return Err(Error::new(format!(
+                    "mix sample {} channel {} is out of range ({})",
+                    index, channel, sample
+                )));
+            }
+        }
+    }
+
+    let mut samples = Vec::with_capacity(mix.len() * channels as usize);
+    for frame in &mix {
+        if channels == 2 {
+            samples.push(frame[0]);
+            samples.push(frame[1]);
+        } else {
+            samples.push(0.5 * (frame[0] + frame[1]));
+        }
+    }
+    Ok(Render {
+        samples,
+        sample_rate,
+        channels,
+    })
 }
 
 /// Convert a logical sample position to a `usize` sample index.
@@ -5894,5 +7678,508 @@ chorus voices=2 delay=10ms depth=0.25 rate=0.4 feedback=0.1 level=0.25
             err.line,
             err.message
         );
+    }
+
+    // --- Modular routing: taps, feedback, CV, buses, sidechaining ---
+
+    /// Compare two renders over their common prefix.
+    fn assert_prefix_eq(a: &Render, b: &Render, tolerance: f64) {
+        assert_eq!(a.sample_rate, b.sample_rate);
+        assert_eq!(a.channels, b.channels);
+        let n = a.samples.len().min(b.samples.len());
+        assert!(n > 0, "empty render");
+        for index in 0..n {
+            assert!(
+                (a.samples[index] - b.samples[index]).abs() <= tolerance,
+                "sample {}: {} vs {}",
+                index,
+                a.samples[index],
+                b.samples[index]
+            );
+        }
+    }
+
+    #[test]
+    fn taps_bind_and_modulate_at_audio_rate() {
+        // `>x` peeks, leaving the oscillator on the stack for the filter; the
+        // tap drives the cutoff.
+        let out = render(
+            "sr=8000 ch=1 bpm=120 step=1b\nblk:\nosc pitch=$pitch >x\ngain level=$amp\nfilter freq=800+$x*400\n\n: blk pitch=C4 amp=0.3\n",
+        )
+        .unwrap();
+        assert!(out.samples.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+    }
+
+    #[test]
+    fn tap_pop_consumes_and_re_tapping_shadows() {
+        // The second `>p` binds `$p` to the second oscillator for later lines,
+        // while the second oscillator's own pitch reads the first tap.
+        let out = render(
+            "sr=8000 ch=1 bpm=120 step=1b\nblk:\nosc pitch=$pitch >p\nosc pitch=$p+12 >p\nadd\ngain level=$amp*0.2\n\n: blk pitch=C4 amp=0.3\n",
+        )
+        .unwrap();
+        assert!(!out.samples.is_empty());
+        // A `>>` tap removes its value, so the block still leaves one signal.
+        assert!(render(
+            "sr=8000 ch=1 bpm=120 step=1b\nblk:\nosc pitch=$pitch >>p\n$p\ngain level=$amp*0.2\n\n: blk pitch=C4 amp=0.3\n",
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn signal_push_preserves_stereo_and_downsamples_in_scalars() {
+        // A bare `$tap` push keeps the full stereo frame; in a scalar signal
+        // expression the tap is the mono downmix.
+        let stereo = render(
+            "sr=8000 ch=2 bpm=120 step=1b\nblk:\nosc pitch=$pitch >x\npan pos=1\n$x\nadd\ngain level=$amp*0.2\n\n: blk pitch=C4 amp=0.3\n",
+        )
+        .unwrap();
+        assert!(stereo.samples.iter().all(|s| s.is_finite()));
+        // The pushed tap preserves both channels of the pre-pan oscillator.
+        assert!(stereo.samples.iter().any(|s| *s != 0.0));
+    }
+
+    #[test]
+    fn taps_reject_scalar_and_post_bus_use() {
+        let err = render("blk:\nosc >x\ndelay time=$x\n\n: blk\n").unwrap_err();
+        assert!(
+            err.message.contains("scalar value is required"),
+            "{}",
+            err.message
+        );
+        let err = render("blk:\nosc >x\nbus\ngain level=$x\n\n: blk\n").unwrap_err();
+        assert!(
+            err.message.contains("pre-bus signal taps"),
+            "{}",
+            err.message
+        );
+        let err = render("blk:\nosc >x\nbus\n$x\ngain level=1\n\n: blk\n").unwrap_err();
+        assert!(
+            err.message.contains("pre-bus signal taps"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn feedback_reads_the_previous_sample() {
+        // A square LFO at rate 0 is a constant +1; `<x` reads the previous
+        // sample, so sample 0 is silence and every later sample is 0.5.
+        let out = render(
+            "sr=8000 ch=1 bpm=120 step=1b\nblk:\nlfo shape=square rate=0 >>x\n<x\ngain level=0.5\n\n: blk pitch=C4 amp=1\n",
+        )
+        .unwrap();
+        assert_eq!(out.samples[0], 0.0);
+        assert!((out.samples[1] - 0.5).abs() < 1e-12);
+        assert!((out.samples[100] - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn env_through_a_tap_preserves_voice_lifetime() {
+        // `~e` flows through `slew` into a tap, and `gain level=$e` must still
+        // observe the envelope's release so the voice rings for 1.0 s.
+        let out = render(
+            "sr=8000 ch=1 bpm=120 step=1b\n~e: env decay=0.05s sustain=0 release=0.5s:lin\n\nblk:\nosc pitch=$pitch\n~e\nslew rise=0s fall=0s >>e\ngain level=$e\n\n: blk pitch=C4 amp=1\n",
+        )
+        .unwrap();
+        // gate (0.5 s) + release (0.5 s) = 8000 samples.
+        assert!(
+            (7900..=8100).contains(&out.samples.len()),
+            "len {}",
+            out.samples.len()
+        );
+    }
+
+    #[test]
+    fn tap_suffix_parse_and_compile_errors() {
+        // At most one suffix, no standalone suffix, and no timing builtins.
+        assert!(render("blk:\nosc >a >b\n\n: blk\n").is_err());
+        assert!(render("blk:\n>a\n\n: blk\n").is_err());
+        assert!(render("blk:\nosc >bpm\n\n: blk\n").is_err());
+        let err = render("blk:\nosc\nbus >a\n\n: blk\n").unwrap_err();
+        assert!(err.message.contains("tap suffix"), "{}", err.message);
+    }
+
+    #[test]
+    fn routing_parse_and_compile_errors() {
+        assert!(render("sr=8000 ch=2\n: sine >>@a >>@b\n").is_err());
+        assert!(render("sr=8000 ch=2\n: sine >>@a*0.5\n").is_err());
+        let err = render("sr=8000 ch=2\n: sine >@a >@a\n").unwrap_err();
+        assert!(err.message.contains("duplicate send"), "{}", err.message);
+        let err = render("blk:\n@master\ngain level=1\n\n: blk\n").unwrap_err();
+        assert!(err.message.contains("@master"), "{}", err.message);
+    }
+
+    #[test]
+    fn buses_can_be_read_in_a_post_bus_section() {
+        let out = render(
+            "sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C2 amp=0.5 >>@kick\n\nblk:\nosc pitch=$pitch\nbus\n@kick >>k\ngain level=0.2\n\n: blk pitch=C4 amp=1\n",
+        );
+        assert!(out.is_ok(), "{:?}", out.err());
+    }
+
+    #[test]
+    fn lfo_signal_can_be_processed_and_tapped() {
+        let out = render(
+            "sr=8000 ch=1 bpm=120 step=1b\n~v: lfo shape=sine rate=2\n\nblk:\n~v\nslew rise=0s fall=0s >>t\nosc pitch=$pitch+$t*2\ngain level=$amp*0.2\n\n: blk pitch=C4 amp=1\n",
+        );
+        assert!(out.is_ok(), "{:?}", out.err());
+        assert!(out
+            .unwrap()
+            .samples
+            .iter()
+            .all(|s| s.is_finite() && s.abs() <= 0.2001));
+    }
+
+    #[test]
+    fn feedback_differentiator_uses_the_write_before_it() {
+        // `>x` before `<x` reads the previous oscillator sample even though the
+        // write happens first.
+        let out = render(
+            "sr=8000 ch=1 bpm=120 step=1b\nblk:\nosc pitch=$pitch >x\n<x\nsub\ngain level=$amp*0.1\n\n: blk pitch=C4 amp=1\n",
+        )
+        .unwrap();
+        assert!(out.samples.iter().all(|s| s.is_finite()));
+        assert!(out.samples.iter().any(|s| *s != 0.0));
+    }
+
+    #[test]
+    fn taps_flow_into_sub_blocks_via_expansion() {
+        let out = render(
+            "sr=8000 ch=1 bpm=120 step=1b\nhelper:\ngain level=$g\n\nblk:\nosc pitch=$pitch >o\nhelper g=$o\ngain level=$amp*0.1\n\n: blk pitch=C4 amp=1\n",
+        );
+        assert!(out.is_ok(), "{:?}", out.err());
+        // A tap created inside a sub-block does not leak to the caller.
+        let err = render(
+            "sr=8000 ch=1 bpm=120 step=1b\nhelper:\ngain level=0.5 >inner\n\nblk:\nosc pitch=$pitch\nhelper\ngain level=$inner\n\n: blk pitch=C4 amp=1\n",
+        )
+        .unwrap_err();
+        assert!(
+            err.message.contains("undefined variable"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn unmatched_feedback_is_rejected() {
+        let err = render("blk:\nosc\n<x\n\n: blk\n").unwrap_err();
+        assert!(err.message.contains("feedback"), "{}", err.message);
+        assert_eq!(err.line, Some(3));
+    }
+
+    #[test]
+    fn block_lfo_word_renders_all_shapes() {
+        for shape in ["sine", "tri", "saw", "square", "rand.step", "rand.smooth"] {
+            let source = format!(
+                "sr=8000 ch=1 bpm=120 step=1b\nblk:\nlfo shape={shape} rate=4 phase=free seed=3\ngain level=$amp*0.3\n\n: blk pitch=C4 amp=1\n"
+            );
+            let out = render(&source).unwrap();
+            assert!(!out.samples.is_empty(), "{shape}");
+            assert!(
+                out.samples
+                    .iter()
+                    .all(|s| s.is_finite() && s.abs() <= 0.3001),
+                "{shape}"
+            );
+        }
+    }
+
+    #[test]
+    fn block_lfo_rate_is_modulated() {
+        let constant = render(
+            "sr=8000 ch=1 bpm=120 step=1b\nblk:\nlfo shape=saw rate=2\ngain level=$amp\n\n: blk pitch=C4 amp=0.3\n",
+        )
+        .unwrap();
+        let modulated = render(
+            "sr=8000 ch=1 bpm=120 step=1b\n~e: adsr attack=0.05s decay=0.05s sustain=0.5 release=0.05s\n\nblk:\nlfo shape=saw rate=2+~e*8\ngain level=$amp\n\n: blk pitch=C4 amp=0.3\n",
+        )
+        .unwrap();
+        assert_ne!(constant.samples, modulated.samples);
+        assert!(modulated.samples.iter().all(|s| s.is_finite()));
+    }
+
+    #[test]
+    fn slew_bypasses_at_zero_and_follow_stays_bounded() {
+        let bypass = render(
+            "sr=8000 ch=1 bpm=120 step=1b\nblk:\nosc pitch=$pitch\nslew rise=0s fall=0s\ngain level=$amp*0.3\n\n: blk pitch=C4 amp=1\n",
+        )
+        .unwrap();
+        let plain = render(
+            "sr=8000 ch=1 bpm=120 step=1b\nblk:\nosc pitch=$pitch\ngain level=$amp*0.3\n\n: blk pitch=C4 amp=1\n",
+        )
+        .unwrap();
+        assert_prefix_eq(&bypass, &plain, 1e-12);
+
+        let followed = render(
+            "sr=8000 ch=1 bpm=120 step=1b\nblk:\nosc pitch=$pitch\nfollow attack=1ms release=20ms\ngain level=$amp*0.3\n\n: blk pitch=C4 amp=1\n",
+        )
+        .unwrap();
+        assert!(followed
+            .samples
+            .iter()
+            .all(|s| s.is_finite() && *s >= -1e-9 && s.abs() <= 0.3001));
+    }
+
+    #[test]
+    fn sh_latches_a_sampled_value() {
+        // `sh` holds the input, so with a constant input it stays constant.
+        let out = render(
+            "sr=8000 ch=1 bpm=120 step=1b\nblk:\nosc pitch=$pitch\nlfo shape=square rate=4\nsh threshold=0\ngain level=$amp*0.3\n\n: blk pitch=C4 amp=1\n",
+        )
+        .unwrap();
+        assert!(out
+            .samples
+            .iter()
+            .all(|s| s.is_finite() && s.abs() <= 0.3001));
+    }
+
+    #[test]
+    fn exclusive_route_replaces_master() {
+        let routed = render(
+            "sr=8000 ch=2 bpm=120 step=1b\n@drums:\ngain level=0.5\n\n: sine pitch=C4 amp=0.4 >>@drums\n",
+        )
+        .unwrap();
+        let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C4 amp=0.2\n").unwrap();
+        assert_prefix_eq(&routed, &reference, 1e-9);
+    }
+
+    #[test]
+    fn parallel_send_scales_a_copy() {
+        let sent = render(
+            "sr=8000 ch=2 bpm=120 step=1b\n@dub:\ngain level=1\n\n: sine pitch=C4 amp=0.2 >@dub*0.5\n",
+        )
+        .unwrap();
+        let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C4 amp=0.3\n").unwrap();
+        assert_prefix_eq(&sent, &reference, 1e-9);
+    }
+
+    #[test]
+    fn master_processing_attenuates_the_mix() {
+        let processed = render(
+            "sr=8000 ch=2 bpm=120 step=1b\n@master:\ngain level=0.5\n\n: sine pitch=C4 amp=0.8\n",
+        )
+        .unwrap();
+        let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C4 amp=0.4\n").unwrap();
+        assert_prefix_eq(&processed, &reference, 1e-9);
+    }
+
+    #[test]
+    fn send_word_sends_a_modulated_copy() {
+        let sent = render(
+            "sr=8000 ch=2 bpm=120 step=1b\n@dub:\ngain level=1\n\nblk:\nosc pitch=$pitch\ngain level=$amp\nbus\nsend to=@dub level=0.5\ngain level=1\n\n: blk pitch=C4 amp=0.2\n",
+        )
+        .unwrap();
+        let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C4 amp=0.3\n").unwrap();
+        assert_prefix_eq(&sent, &reference, 1e-9);
+    }
+
+    #[test]
+    fn bus_blocks_chain() {
+        let chained = render(
+            "sr=8000 ch=2 bpm=120 step=1b\n@drums: >>@sub\ngain level=0.5\n\n@sub:\ngain level=0.5\n\n: sine pitch=C4 amp=0.8 >>@drums\n",
+        )
+        .unwrap();
+        let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C4 amp=0.2\n").unwrap();
+        assert_prefix_eq(&chained, &reference, 1e-9);
+    }
+
+    #[test]
+    fn bus_tail_persists_across_patterns() {
+        let out = render(
+            "sr=8000 ch=2 bpm=240 step=0.125s\n@echo: tail=1s\ndelay time=0.125s feedback=0.4 mix=0.5\n\n: sine pitch=C4 amp=0.2 dur=0.02s >>@echo\n\n: sine pitch=C4 amp=0.2 dur=0.02s\n",
+        )
+        .unwrap();
+        // The delayed echo keeps ringing after the second pattern ends.
+        assert!(out.samples.iter().any(|s| s.abs() > 1e-4));
+    }
+
+    #[test]
+    fn undefined_and_cyclic_buses_are_rejected() {
+        let err = render("sr=8000 ch=2\n: sine >>@typo\n").unwrap_err();
+        assert!(err.message.contains("undefined bus"), "{}", err.message);
+
+        let err = render(
+            "sr=8000 ch=2\n@a: >>@b\ngain level=1\n\n@b: >>@a\ngain level=1\n\n: sine >>@a\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("cyclic"), "{}", err.message);
+    }
+
+    #[test]
+    fn sidechain_compression_ducks_the_bass() {
+        let plain = render(
+            "sr=8000 ch=2 bpm=120 step=1b\n@bass:\ngain level=0.5\n\n: sine pitch=C3 amp=0.4 >>@bass\n",
+        )
+        .unwrap();
+        let ducked = render(
+            "sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C2 amp=0.5 >>@kick\n\n@bass:\n@kick >>sc\ncompress threshold=-30 ratio=8 attack=1ms release=50ms sidechain=$sc\ngain level=0.5\n\n: sine pitch=C3 amp=0.4 >>@bass\n",
+        )
+        .unwrap();
+        let rms = |samples: &[f64]| {
+            let sum: f64 = samples.iter().map(|s| s * s).sum();
+            (sum / samples.len() as f64).sqrt()
+        };
+        assert!(rms(&ducked.samples) < rms(&plain.samples));
+    }
+
+    #[test]
+    fn follow_and_gain_duck_the_bass() {
+        let plain = render(
+            "sr=8000 ch=2 bpm=120 step=1b\n@bass:\ngain level=0.5\n\n: sine pitch=C3 amp=0.4 >>@bass\n",
+        )
+        .unwrap();
+        let ducked = render(
+            "sr=8000 ch=2 bpm=120 step=1b\n@bass:\n@kick\nfollow attack=1ms release=80ms >>e\ngain level=0.5-$e*0.4\n\n: sine pitch=C2 amp=0.5 >>@kick\n: sine pitch=C3 amp=0.4 >>@bass\n",
+        )
+        .unwrap();
+        let rms = |samples: &[f64]| {
+            let sum: f64 = samples.iter().map(|s| s * s).sum();
+            (sum / samples.len() as f64).sqrt()
+        };
+        assert!(rms(&ducked.samples) < rms(&plain.samples));
+    }
+
+    #[test]
+    fn selection_keeps_deselected_feeders_for_validation() {
+        // The feeder before `/` is deselected, but `@sc` is still considered
+        // sent to, so the selected reader compiles.
+        let out = render(
+            "sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C2 amp=0.5 >>@sc\n\n/\n\n@bass:\n@sc >>s\ncompress threshold=-20 ratio=6 attack=1ms release=50ms sidechain=$s\ngain level=0.5\n\n: sine pitch=C3 amp=0.4 >>@bass\n",
+        );
+        assert!(out.is_ok(), "{:?}", out.err());
+        // Without any feeder the read is an undefined bus.
+        let err = render(
+            "sr=8000 ch=2 bpm=120 step=1b\n@bass:\n@sc >>s\ncompress threshold=-20 ratio=6 attack=1ms release=50ms sidechain=$s\ngain level=0.5\n\n: sine pitch=C3 amp=0.4 >>@bass\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("undefined bus"), "{}", err.message);
+    }
+
+    #[test]
+    fn defined_bus_readers_see_post_processed_output() {
+        // `@b` has no direct feeder and reads `@a`'s processed output; both
+        // buses route to master, so the mix is 0.5*sine + 0.5*sine.
+        let out = render(
+            "sr=8000 ch=2 bpm=120 step=1b\n@a:\ngain level=0.5\n\n: sine pitch=C4 amp=0.4 >>@a\n\n@b:\ndrop\n@a\ngain level=1\n\n@master:\ngain level=1\n",
+        )
+        .unwrap();
+        let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C4 amp=0.4\n").unwrap();
+        assert_prefix_eq(&out, &reference, 1e-9);
+    }
+
+    #[test]
+    fn silent_buses_are_not_mixed_into_master() {
+        // `@sc` is never defined, so it is a sidechain-only bus; its signal
+        // must not reach master.
+        let out = render(
+            "sr=8000 ch=2 bpm=120 step=1b\n@bass:\n@sc >>s\ngain level=0.5\n\n: sine pitch=C2 amp=0.5 >>@sc\n: sine pitch=C3 amp=0.4 >>@bass\n",
+        )
+        .unwrap();
+        let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C3 amp=0.2\n").unwrap();
+        assert_prefix_eq(&out, &reference, 1e-9);
+    }
+
+    #[test]
+    fn buses_can_be_read_in_a_pre_bus_section() {
+        let out = render(
+            "sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C2 amp=0.5 >>@kick\n\nblk:\n@kick >>k\nosc pitch=$pitch\ngain level=$amp\n\n: blk pitch=C4 amp=0.2\n",
+        );
+        assert!(out.is_ok(), "{:?}", out.err());
+    }
+
+    #[test]
+    fn bus_block_rejects_voice_only_syntax() {
+        for body in ["bus", "&x", "~e: adsr attack=0s:lin"] {
+            let source = format!("sr=8000 ch=2\n@b:\n{body}\ngain level=1\n\n: sine >>@b\n");
+            assert!(render(&source).is_err(), "body {body}");
+        }
+    }
+
+    #[test]
+    fn send_is_rejected_before_bus() {
+        let err = render("blk:\nosc\nsend to=@dub\n\n: blk\n").unwrap_err();
+        assert!(err.message.contains("send"), "{}", err.message);
+    }
+
+    #[test]
+    fn bus_route_cannot_target_master() {
+        let err = render("sr=8000 ch=2\n@master: >>@other\ngain level=1\n\n: sine\n").unwrap_err();
+        assert!(err.message.contains("@master"), "{}", err.message);
+    }
+
+    #[test]
+    fn pre_bus_tap_cannot_satisfy_post_bus_feedback() {
+        let err = render(
+            "sr=8000 ch=1 bpm=120 step=0.1s\nblk:\nosc pitch=$pitch >x\ngain level=$amp\nbus\n<x\nadd\n\n: blk pitch=A4 amp=0.2\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("feedback '<x'"), "{}", err.message);
+    }
+
+    #[test]
+    fn pre_fader_send_keeps_tail_alive_when_main_is_muted() {
+        // Delay rings out at 250 ms; `send to=@wet` sits before `gain level=0`,
+        // so the main path is silent while the send tail must still reach `@wet`.
+        let out = render(
+            "sr=8000 ch=1 bpm=120 step=0.1s\n@wet:\ngain level=1\n\nblk:\nosc pitch=$pitch\ngain level=$amp\nbus tail=1s\ndelay type=stereo time=250ms feedback=0.5 mix=1\nsend to=@wet level=1\ngain level=0\n\n: blk pitch=A4 dur=50ms amp=0.5\n",
+        )
+        .unwrap();
+        // Echo at 250 ms = sample 2000; second bounce at 500 ms = sample 4000.
+        assert!(out.samples.len() > 4000, "len was {}", out.samples.len());
+        assert!(
+            out.samples[2000..2400].iter().any(|s| s.abs() > 1e-2),
+            "pre-fader delayed send was cut off"
+        );
+        assert!(
+            out.samples[4000..4400].iter().any(|s| s.abs() > 1e-2),
+            "second pre-fader echo was cut off"
+        );
+    }
+
+    #[test]
+    fn bus_path_preserves_logical_duration_of_short_notes() {
+        // 0.5 s step with 0.1 s note through `@master:` must preserve the full
+        // 0.5 s logical duration (4000 samples at 8 kHz), matching the bus-free path.
+        let bus_out = render(
+            "sr=8000 ch=1 bpm=120 step=1b\n@master:\ngain level=1\n\n: sine pitch=C4 dur=0.1s amp=0.4\n",
+        )
+        .unwrap();
+        let plain = render("sr=8000 ch=1 bpm=120 step=1b\n: sine pitch=C4 dur=0.1s amp=0.4\n")
+            .unwrap();
+        assert_eq!(bus_out.samples.len(), 4000);
+        assert_eq!(bus_out.samples, plain.samples);
+    }
+
+    #[test]
+    fn bus_block_scalar_errors_are_eager_even_when_unused() {
+        let err = render(
+            "sr=8000 ch=1 bpm=120 step=0.1s\n@unused:\ngain level=1/0\n\n: sine pitch=A4 amp=0.2\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("division by zero"), "{}", err.message);
+        assert_eq!(err.line, Some(2));
+    }
+
+    #[test]
+    fn empty_bus_before_another_bus_reports_empty_bus_definition() {
+        let err = render("sr=8000 ch=1\n@empty:\n\n@next:\ngain level=1\n\n: sine >>@next\n")
+            .unwrap_err();
+        assert_eq!(err.line, Some(2));
+        assert!(
+            err.message.contains("empty bus definition"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn cyclic_bus_routing_reports_a_line_number() {
+        let err = render(
+            "sr=8000 ch=1\n@a: >>@b\ngain level=1\n\n@b: >>@a\ngain level=1\n\n: sine >>@a\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("cyclic bus routing"), "{}", err.message);
+        assert!(err.line.is_some(), "expected a line number on cycle error");
     }
 }

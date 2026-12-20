@@ -38,6 +38,12 @@ pub enum RawSignalExpr {
     VoicePitch,
     /// Internal synthetic binding for a block's voice amp track.
     VoiceAmp,
+    /// Internal synthetic binding for an intra-block signal tap. `post_bus`
+    /// records which section (pre- or post-bus) owns the tap slot `id`.
+    Tap {
+        post_bus: bool,
+        id: usize,
+    },
     Neg(Box<RawSignalExpr>),
     Add(Box<RawSignalExpr>, Box<RawSignalExpr>),
     Sub(Box<RawSignalExpr>, Box<RawSignalExpr>),
@@ -58,7 +64,8 @@ impl RawSignalExpr {
             RawSignalExpr::Num(_)
             | RawSignalExpr::Signal(_)
             | RawSignalExpr::VoicePitch
-            | RawSignalExpr::VoiceAmp => {}
+            | RawSignalExpr::VoiceAmp
+            | RawSignalExpr::Tap { .. } => {}
             RawSignalExpr::Slot(name) => {
                 if !out.contains(name) {
                     out.push(name.clone());
@@ -237,9 +244,10 @@ impl Parser<'_> {
                 }
             }
             Some(0x01) => {
-                // Internal synthetic voice binding produced by block expansion:
+                // Internal synthetic bindings produced by block expansion:
                 // `\x01p` is the voice pitch track, `\x01a` the voice amp
-                // track. These are never writable from `.ln` syntax.
+                // track, and `\x01t<0|1>:<id>;` an intra-block signal tap.
+                // These are never writable from `.ln` syntax.
                 self.pos += 1;
                 match self.peek() {
                     Some(b'p') => {
@@ -250,6 +258,7 @@ impl Parser<'_> {
                         self.pos += 1;
                         Ok(RawSignalExpr::VoiceAmp)
                     }
+                    Some(b't') => self.parse_tap(),
                     _ => Err(Error::at(self.line, "invalid internal signal reference")),
                 }
             }
@@ -286,6 +295,35 @@ impl Parser<'_> {
             }
             _ => self.parse_primary(),
         }
+    }
+
+    /// Parse a `\x01t<0|1>:<id>;` tap sentinel.
+    fn parse_tap(&mut self) -> Result<RawSignalExpr> {
+        // Consume the `t`.
+        self.pos += 1;
+        let post_bus = match self.peek() {
+            Some(b'0') => false,
+            Some(b'1') => true,
+            _ => return Err(Error::at(self.line, "invalid internal tap reference")),
+        };
+        self.pos += 1;
+        if self.peek() != Some(b':') {
+            return Err(Error::at(self.line, "invalid internal tap reference"));
+        }
+        self.pos += 1;
+        let start = self.pos;
+        while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+            self.pos += 1;
+        }
+        if self.pos == start || self.peek() != Some(b';') {
+            return Err(Error::at(self.line, "invalid internal tap reference"));
+        }
+        let id = std::str::from_utf8(&self.bytes[start..self.pos])
+            .ok()
+            .and_then(|text| text.parse::<usize>().ok())
+            .ok_or_else(|| Error::at(self.line, "invalid internal tap reference"))?;
+        self.pos += 1;
+        Ok(RawSignalExpr::Tap { post_bus, id })
     }
 
     fn parse_identifier(&mut self, message: &str) -> Result<String> {
@@ -356,7 +394,8 @@ fn to_scalar_expr(raw: &RawSignalExpr, line: usize) -> Result<Expr> {
         RawSignalExpr::Signal(_)
         | RawSignalExpr::Slide { .. }
         | RawSignalExpr::VoicePitch
-        | RawSignalExpr::VoiceAmp => Err(Error::at(
+        | RawSignalExpr::VoiceAmp
+        | RawSignalExpr::Tap { .. } => Err(Error::at(
             line,
             "a signal reference is not allowed inside a slide target",
         )),
