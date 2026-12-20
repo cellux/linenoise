@@ -1,0 +1,101 @@
+# dynamics.ln -- dynamics-processing showcase for the extended DSP blocks.
+#
+# A 12-second electro track demonstrating:
+#   - `limit` lookahead brickwall limiting (and a master limiting chain)
+#   - `clip` zero-latency soft clipping, hard and soft `knee`
+#   - `gate` with external `sidechain=` rhythmic gating off the `@drums` bus
+#   - `transient` attack/sustain shaping on drums and the drum bus
+#   - `compress` extensions `knee`, `mix`, and `sc.hpf`
+#   - an `@master:` mastering chain (compress + limit)
+
+bpm=124 step=0.25b ch=2 scale=minor root=D4
+
+~k:     env attack=1ms decay=170ms:exp
+~s.amp: env attack=1ms decay=110ms:exp
+~h.amp: env attack=1ms decay=35ms:exp
+~b:     adsr attack=4ms decay=120ms:exp sustain=0.5 release=60ms:exp
+~pad:   adsr attack=220ms decay=400ms:exp sustain=0.7 release=320ms:exp
+
+# Kick: pitched sine drop, transient punch, and soft clipping.
+kick:
+osc wave=sine pitch=31+~k*28
+gain level=$amp*~k
+transient attack=0.45 sustain=-0.25 speed=1.2
+clip ceiling=-0.15 drive=5 knee=0.3
+bus tail=0s
+
+# Snare and hat with distinct envelopes and transient shapes.
+snare:
+osc wave=noise seed=7
+filter type=bp12 freq=2400 q=1.1
+gain level=$amp*~s.amp
+transient attack=0.35 sustain=0.1 speed=1.6
+bus tail=0.12s
+
+hat:
+osc wave=noise seed=51
+filter type=hp12 freq=8200 q=1
+gain level=$amp*~h.amp
+transient attack=0.2 sustain=-0.3 speed=2.0
+bus tail=0s
+pan pos=0.3
+
+# Bass with a soft-knee, parallel-mixed compressor and high-passed sidechain.
+bass:
+osc wave=saw pitch=$pitch
+filter type=lp24 freq=300+~b*700 q=1.7 drive=0.14
+compress threshold=-20 ratio=5 knee=8 mix=0.85 sc.hpf=90
+clip ceiling=-0.4 drive=1.5 knee=0.3
+gain level=$amp*~b
+bus tail=0.3s
+
+# Slow pad routed into the rhythmically gated bus.
+pad:
+osc wave=saw pitch=$pitch detune=0.04
+filter type=lp24 freq=1200+~pad*900 q=1.0
+gain level=$amp*~pad
+bus tail=2s
+
+# --- Score-level buses ------------------------------------------------------
+
+@drums: tail=0.3s
+compress threshold=-10 ratio=3.5 attack=2ms release=70ms knee=6 level=0.95
+transient attack=0.25 sustain=0.0 speed=1.1
+
+# Reads the drum bus as a sidechain trigger and ducks the pad between hits.
+@gated: tail=1s
+@drums >>sc
+gate threshold=-30 range=-60 ratio=10 attack=3ms hold=45ms release=140ms sidechain=$sc
+limit ceiling=-0.25 lookahead=1ms release=40ms
+gain level=0.7
+
+@master:
+compress threshold=-6 ratio=2 knee=4 mix=0.9 sc.hpf=120
+limit ceiling=-0.3 gain=1 lookahead=2ms release=50ms
+
+# Patterns (16 steps at 0.25b = 1 bar).
+&k.four: 0...0...0...0...
+&k.sync: 0...0...0..00..0
+&s:      ..0...0...0...0.
+&h:      0000000000000000
+&h.vel:  53a353a353a353a3
+&bass:   0.0.5.5.3.3.7.7.
+&pad:    0...2...4...2...
+
+# Section 1: Intro -- kick, hats, and clipped bass.
+: kick pitch=&k.four amp=0.52 >>@drums
+: hat  pitch=&h      amp=&h.vel*0.16 >>@drums
+: bass degree=&bass  root=D2 dur=0.22b amp=0.24
+
+# Section 2: Groove -- add the snare backbeat.
+: kick  pitch=&k.four amp=0.54 >>@drums
+: snare pitch=C4      amp=0.30 >>@drums
+: hat   pitch=&h      amp=&h.vel*0.18 >>@drums
+: bass  degree=&bass  root=D2 dur=0.22b amp=0.24
+
+# Section 3: Finale -- syncopated kick and rhythmically gated pad.
+: kick pitch=&k.sync amp=0.54 >>@drums
+: snare pitch=C4     amp=0.32 >>@drums
+: hat  pitch=&h      amp=&h.vel*0.18 >>@drums
+: bass degree=&bass  root=D2 dur=0.22b amp=0.23
+: pad  degree=&pad   root=D3 step=2b dur=1.9b amp=0.18 >>@gated

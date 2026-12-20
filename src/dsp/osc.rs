@@ -17,6 +17,8 @@ pub enum OscWave {
     Saw,
     Pulse,
     Noise,
+    Pink,
+    Brown,
 }
 
 impl OscWave {
@@ -28,6 +30,8 @@ impl OscWave {
             "saw" => Some(OscWave::Saw),
             "pulse" => Some(OscWave::Pulse),
             "noise" => Some(OscWave::Noise),
+            "pink" => Some(OscWave::Pink),
+            "brown" => Some(OscWave::Brown),
             _ => None,
         }
     }
@@ -87,6 +91,8 @@ pub struct Osc {
     master: f64,
     rng: u64,
     seed: u64,
+    pink: [f64; 7],
+    brown: f64,
 }
 
 impl Osc {
@@ -101,6 +107,8 @@ impl Osc {
             master: 0.0,
             rng: seed,
             seed,
+            pink: [0.0; 7],
+            brown: 0.0,
         }
     }
 
@@ -108,6 +116,34 @@ impl Osc {
         self.rng = splitmix64(self.rng);
         let unit = (self.rng >> 11) as f64 / (1u64 << 53) as f64;
         unit * 2.0 - 1.0
+    }
+
+    /// Paul Kellet's 7-stage pinking filter.
+    fn pink_sample(&mut self) -> f64 {
+        let w = self.noise_sample();
+        self.pink[0] = 0.99886 * self.pink[0] + w * 0.0555179;
+        self.pink[1] = 0.99332 * self.pink[1] + w * 0.0750759;
+        self.pink[2] = 0.96900 * self.pink[2] + w * 0.1538520;
+        self.pink[3] = 0.86650 * self.pink[3] + w * 0.3104856;
+        self.pink[4] = 0.55000 * self.pink[4] + w * 0.5329522;
+        self.pink[5] = -0.7616 * self.pink[5] - w * 0.0168980;
+        let sum = self.pink[0]
+            + self.pink[1]
+            + self.pink[2]
+            + self.pink[3]
+            + self.pink[4]
+            + self.pink[5]
+            + self.pink[6]
+            + w * 0.5362;
+        self.pink[6] = w * 0.115926;
+        (sum * 0.11).clamp(-1.0, 1.0)
+    }
+
+    /// Leaky-integrated brown noise.
+    fn brown_sample(&mut self) -> f64 {
+        let w = self.noise_sample();
+        self.brown = (self.brown + 0.02 * w) * 0.998;
+        (self.brown * 3.5).clamp(-1.0, 1.0)
     }
 
     /// Render one sample.
@@ -127,16 +163,22 @@ impl Osc {
         sync: bool,
         sync_freq: f64,
     ) -> f64 {
-        if self.wave == OscWave::Noise {
+        if matches!(self.wave, OscWave::Noise | OscWave::Pink | OscWave::Brown) {
             if sync {
                 let dt_master = sync_freq / self.sr;
                 self.master += dt_master;
                 if self.master >= 1.0 {
                     self.master = wrap_unit(self.master);
                     self.rng = self.seed;
+                    self.pink = [0.0; 7];
+                    self.brown = 0.0;
                 }
             }
-            return self.noise_sample();
+            return match self.wave {
+                OscWave::Pink => self.pink_sample(),
+                OscWave::Brown => self.brown_sample(),
+                _ => self.noise_sample(),
+            };
         }
 
         let (dt_hi, dt_lo) = if detune == 0.0 {
@@ -209,7 +251,9 @@ impl Osc {
                     + poly_blamp(wrap_unit(p - 0.75), dt) * slope_change;
                 value.clamp(-1.0, 1.0)
             }
-            OscWave::Noise => unreachable!("noise is handled before wave_value"),
+            OscWave::Noise | OscWave::Pink | OscWave::Brown => {
+                unreachable!("noise is handled before wave_value")
+            }
         }
     }
 }
@@ -411,6 +455,8 @@ mod tests {
             OscWave::Saw,
             OscWave::Pulse,
             OscWave::Noise,
+            OscWave::Pink,
+            OscWave::Brown,
         ] {
             for &freq in &[1.0, 55.0, 440.0, 5000.0, 20000.0] {
                 for &sr in &[8.0, 8000.0, 48000.0] {
@@ -454,6 +500,35 @@ mod tests {
             }
         }
         assert!(differs, "detune had no effect");
+    }
+
+    fn high_frequency_ratio(samples: &[f64]) -> f64 {
+        let rms = (samples.iter().map(|s| s * s).sum::<f64>() / samples.len() as f64).sqrt();
+        let diff_rms = (samples
+            .windows(2)
+            .map(|w| (w[1] - w[0]).powi(2))
+            .sum::<f64>()
+            / (samples.len() - 1) as f64)
+            .sqrt();
+        diff_rms / rms.max(1e-12)
+    }
+
+    #[test]
+    fn pink_and_brown_have_more_low_frequency_energy_than_white() {
+        let white = render(OscWave::Noise, 440.0, 48000.0, 40000);
+        let pink = render(OscWave::Pink, 440.0, 48000.0, 40000);
+        let brown = render(OscWave::Brown, 440.0, 48000.0, 40000);
+        let white_hf = high_frequency_ratio(&white);
+        let pink_hf = high_frequency_ratio(&pink);
+        let brown_hf = high_frequency_ratio(&brown);
+        assert!(
+            pink_hf < white_hf,
+            "pink not darker: {pink_hf} vs {white_hf}"
+        );
+        assert!(
+            brown_hf < pink_hf,
+            "brown not darker than pink: {brown_hf} vs {pink_hf}"
+        );
     }
 
     #[test]

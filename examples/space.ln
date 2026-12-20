@@ -1,0 +1,84 @@
+# space.ln -- space and stereo showcase for the extended DSP blocks.
+#
+# A 12-second ambient/dub sketch demonstrating:
+#   - `reverb` (8-line modulated FDN) on a dedicated `@verb` bus
+#   - a modulated `delay time=3/8b+~lfo*4ms` (duration literals in a signal)
+#   - `diffuse` and `allpass` in the `@dub` throw bus
+#   - `width` mid/side width + `bass.mono`, and `haas` micro-delay widening
+#   - `ms.split` / `ms.merge` for independent side processing
+#   - `lr.split` / `lr.merge` for independent left/right EQ
+
+bpm=96 step=0.25b ch=2 scale=major mode=1 root=D4
+
+~lfo:    lfo shape=sine period=6b sync=free
+~pad:    adsr attack=300ms decay=500ms:exp sustain=0.75 release=600ms:exp
+~pluck:  env attack=2ms decay=220ms:exp sustain=0.25 release=160ms:exp
+
+# Wide pad routed into the reverb and echo sends.
+pad:
+osc wave=saw pitch=$pitch detune=0.05
+filter type=lp24 freq=600+~pad*1400 q=1.1 drive=0.06
+gain level=$amp*~pad
+bus tail=3s
+send to=@verb level=0.5
+send to=@echo level=0.25
+
+# Pluck widened via Haas, then side-boosted with `ms.split` / `ms.merge`.
+pluck:
+osc wave=tri pitch=$pitch
+filter type=hp12 freq=300 q=0.9
+gain level=$amp*~pluck
+haas time=12ms mix=0.5
+ms.split
+gain level=1.6
+ms.merge
+bus tail=1.5s
+send to=@dub level=0.4
+
+# Pulse lead with independent left/right high-shelf taming.
+wide:
+osc wave=pulse pitch=$pitch pw=0.4
+lr.split
+eq type=highshelf freq=3000 gain=-3
+lr.merge
+gain level=$amp*~pluck
+
+# --- Score-level buses ------------------------------------------------------
+
+@verb: tail=4s
+reverb decay=3s size=1.2 predelay=20ms damp=0.5 mod=0.25 width=1 mix=1
+width amount=1.5 bass.mono=160
+gain level=0.6
+
+@echo: tail=3s
+delay type=pingpong time=3/8b+~lfo*4ms feedback=0.35 tone=-0.2 mix=1
+diffuse size=1.1 decay=0.55 mix=0.5
+gain level=0.4
+
+@dub: tail=2.5s
+allpass time=7ms feedback=0.5 mix=0.6
+diffuse size=1.0 decay=0.6 mix=0.6
+haas time=9ms mix=0.4
+gain level=0.5
+
+@master:
+compress threshold=-6 ratio=2 attack=10ms release=150ms level=0.95
+limit ceiling=-0.3 lookahead=2ms release=60ms
+
+# Patterns (16/32 steps at 0.25b).
+&pad.lo: 0056
+&pluck:  0.2.4.7.9.7.4.2.
+&lead:   7..6.4..2.4.7...9..7.6..4.2.0...
+
+# Section 1: Intro -- just the wide pad breathing into the reverb.
+: pad degree=&pad.lo root=D3 step=2b dur=1.9b amp=0.14
+
+# Section 2: Groove -- add widened plucks and the pulse lead.
+: pad   degree=&pad.lo root=D3 step=2b dur=1.9b amp=0.13
+: pluck degree=&pluck root=D4 dur=0.30b amp=0.18
+: wide  degree=&lead  root=D4 dur=0.40b amp=0.10
+
+# Section 3: Finale -- full arrangement ringing into the dub tail.
+: pad   degree=&pad.lo root=D3 step=2b dur=1.9b amp=0.12
+: pluck degree=&pluck root=D5 dur=0.26b amp=0.16
+: wide  degree=&lead  root=D4 dur=0.44b amp=0.11

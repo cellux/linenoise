@@ -14,21 +14,36 @@ use std::fmt;
 
 use crate::error::{Error, Result};
 
+pub mod allpass;
 pub mod chorus;
+pub mod clip;
+pub mod comb;
 pub mod compress;
 pub mod crush;
+pub mod dcblock;
 pub mod delay;
+pub mod diffuse;
 pub mod distort;
 pub mod eq;
 pub mod filter;
+pub mod fold;
 pub mod follow;
+pub mod formant;
+pub mod gate;
+pub mod haas;
 pub mod lfo;
+pub mod limit;
+pub mod lr;
+pub mod ms;
 pub mod osc;
 pub mod pan;
 pub mod phaser;
+pub mod reverb;
 pub mod ringmod;
 pub mod sh;
 pub mod slew;
+pub mod transient;
+pub mod width;
 
 /// One stereo sample frame.
 pub type Frame = [f64; 2];
@@ -50,6 +65,9 @@ pub enum EnvEffect {
     /// Binary combiner `( a b -- out )`: pops two frames and pushes the union
     /// of their env sources.
     MergeTwo,
+    /// Stack splitter `( a -- a b )`: duplicates the top frame's env sources
+    /// so both branches inherit the incoming voice lifetime.
+    SplitOne,
 }
 
 /// Compile-time context provided by the block compiler to a block's `compile`
@@ -75,9 +93,19 @@ pub trait CompileCtx {
     fn integer(&self, value: &str, line: usize) -> Result<i64>;
     /// Expand and evaluate a duration expression to seconds.
     fn duration(&self, value: &str, line: usize) -> Result<f64>;
+    /// Expand `$` variables without rejecting tap or voice sentinels. Used to
+    /// inspect a literal shorthand (such as `formant vowel=a`) before falling
+    /// back to [`CompileCtx::mod_signal`].
+    fn expand_raw(&self, value: &str, line: usize) -> Result<String>;
     /// Compile a modulatable signal expression and register it, returning its
     /// [`ModId`].
     fn mod_signal(&mut self, value: &str, line: usize, allow_notes: bool) -> Result<ModId>;
+    /// Compile a duration-valued modulatable signal expression (`ms`/`s`/`b`
+    /// literals and the `N/D<unit>` shorthand) and register it.
+    fn mod_duration(&mut self, value: &str, line: usize) -> Result<ModId>;
+    /// Constant-fold a registered modulatable signal when it contains only
+    /// numeric literals and arithmetic, returning the finite value.
+    fn const_mod_value(&self, id: ModId) -> Option<f64>;
     /// Register a constant modulatable signal, returning its [`ModId`].
     fn const_mod(&mut self, value: f64) -> ModId;
     /// Register the default `$pitch` binding for an omitted oscillator pitch.
@@ -194,6 +222,23 @@ const BLOCKS: &[(&str, CompileFn)] = &[
     ("slew", slew::compile),
     ("sh", sh::compile),
     ("follow", follow::compile),
+    ("fold", fold::compile),
+    ("comb", comb::compile),
+    ("allpass", allpass::compile),
+    ("formant", formant::compile),
+    ("dcblock", dcblock::compile),
+    ("reverb", reverb::compile),
+    ("diffuse", diffuse::compile),
+    ("limit", limit::compile),
+    ("gate", gate::compile),
+    ("transient", transient::compile),
+    ("clip", clip::compile),
+    ("width", width::compile),
+    ("haas", haas::compile),
+    ("lr.split", lr::compile_split),
+    ("lr.merge", lr::compile_merge),
+    ("ms.split", ms::compile_split),
+    ("ms.merge", ms::compile_merge),
 ];
 
 /// Compile a named synthesis building block, returning `None` if `word` is not
@@ -229,6 +274,21 @@ pub fn collect_params<'p>(
         }
     }
     Ok(map)
+}
+
+/// Compile a duration-valued modulatable parameter if present in `map`, or
+/// register the constant `default_secs`.
+pub fn mod_duration_or_default(
+    ctx: &mut dyn CompileCtx,
+    map: &HashMap<&str, &str>,
+    key: &str,
+    default_secs: f64,
+    line: usize,
+) -> Result<ModId> {
+    match map.get(key) {
+        Some(value) => ctx.mod_duration(value, line),
+        None => Ok(ctx.const_mod(default_secs)),
+    }
 }
 
 /// Compile a modulatable parameter if present in `map`, or register `default`.
@@ -298,6 +358,19 @@ pub fn balance(pos: f64) -> (f64, f64) {
     )
 }
 
+/// Convert a decibel gain to a linear amplitude.
+#[inline]
+pub fn db_to_lin(db: f64) -> f64 {
+    10f64.powf(db / 20.0)
+}
+
+/// Convert a linear amplitude to decibels, clamping to a tiny floor so the
+/// result stays finite for `lin = 0`.
+#[inline]
+pub fn lin_to_db(lin: f64) -> f64 {
+    20.0 * lin.max(1e-12).log10()
+}
+
 /// One-pole smoothing coefficient for a time constant `d` seconds at `sr`.
 ///
 /// `smoothing_coeff(d, sr) = if d == 0.0 { 0.0 } else { exp(-1 / (d * sr)) }`,
@@ -343,6 +416,39 @@ impl DelayLine {
         let a = self.buf[channel][base % capacity];
         let b = self.buf[channel][(base + 1) % capacity];
         a + (b - a) * frac
+    }
+
+    /// Catmull-Rom cubic interpolation over four neighbouring samples.
+    ///
+    /// Falls back to linear interpolation when the buffer is too short or the
+    /// delay lies in the two samples adjacent to the write head (where the
+    /// cubic taps would read stale `buf[write]` data).
+    #[inline]
+    pub(crate) fn read_cubic(&self, channel: usize, delay: f64) -> f64 {
+        let capacity = self.buf[channel].len();
+        if capacity < 4 || delay <= 2.0 || delay > (capacity - 2) as f64 {
+            return self.read(channel, delay);
+        }
+        let cap = capacity as f64;
+        let mut read = self.write as f64 - delay;
+        if read < 0.0 {
+            read += cap;
+            if read < 0.0 {
+                read = read.rem_euclid(cap);
+            }
+        }
+        let i1 = read.floor() as usize;
+        let frac = read - i1 as f64;
+        let buf = &self.buf[channel];
+        let s0 = buf[(i1 + capacity - 1) % capacity];
+        let s1 = buf[i1 % capacity];
+        let s2 = buf[(i1 + 1) % capacity];
+        let s3 = buf[(i1 + 2) % capacity];
+        // Catmull-Rom basis.
+        let a = -0.5 * s0 + 1.5 * s1 - 1.5 * s2 + 0.5 * s3;
+        let b = s0 - 2.5 * s1 + 2.0 * s2 - 0.5 * s3;
+        let c = -0.5 * s0 + 0.5 * s2;
+        ((a * frac + b) * frac + c) * frac + s1
     }
 
     #[inline]
@@ -402,6 +508,54 @@ mod tests {
     fn frame_helpers() {
         assert_eq!(frame_add([1.0, 2.0], [3.0, 4.0]), [4.0, 6.0]);
         assert_eq!(frame_scale([1.0, -2.0], 0.5), [0.5, -1.0]);
+    }
+
+    #[test]
+    fn every_block_word_is_reserved() {
+        for &(name, _) in BLOCKS {
+            assert!(
+                crate::score::RESERVED_WORDS.contains(&name),
+                "block '{name}' is missing from RESERVED_WORDS"
+            );
+        }
+    }
+
+    #[test]
+    fn delay_line_read_cubic_falls_back_near_write_head() {
+        // Fill a small buffer with a recognizable stale sentinel (99.0), then
+        // overwrite only the three newest slots with 0.0..=2.0.
+        let mut line = DelayLine::new(8);
+        for _ in 0..8 {
+            line.write([99.0, 99.0]);
+        }
+        line.write([0.0, 0.0]);
+        line.write([1.0, 1.0]);
+        line.write([2.0, 2.0]);
+        // At `delay <= 2.0`, `read_cubic` must fall back to linear `read` so
+        // it never touches stale `buf[write]` (= 99.0).
+        for delay in [1.0, 1.5, 2.0] {
+            let cubic = line.read_cubic(0, delay);
+            let linear = line.read(0, delay);
+            assert_eq!(cubic, linear, "delay={delay}: {cubic} vs {linear}");
+            assert!(
+                cubic < 10.0,
+                "read stale sentinel at delay={delay}: {cubic}"
+            );
+        }
+        // For a clean ramp with `delay > 2.0`, Catmull-Rom reproduces linear
+        // ramps exactly.
+        let mut ramp = DelayLine::new(16);
+        for step in 0..12 {
+            ramp.write([step as f64, step as f64]);
+        }
+        for delay in [2.5, 4.25, 6.75] {
+            let expected = 12.0 - delay;
+            let got = ramp.read_cubic(0, delay);
+            assert!(
+                (got - expected).abs() < 1e-12,
+                "delay={delay}: {got} vs {expected}"
+            );
+        }
     }
 
     #[test]

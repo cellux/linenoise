@@ -802,7 +802,7 @@ gain level=$amp
 
 Taps are local to the section that creates them. A pre-bus tap used after
 `bus` is a compile error, as is a tap used where a scalar value is required
-(`delay time=$x`, `bus unison=$x`, and so on). The stateful `lfo` block word
+(`delay spread=$x`, `bus unison=$x`, and so on). The stateful `lfo` block word
 plus the `slew`, `sh`, and `follow` CV words are documented in the DSP table
 below; `lfo rate` is a full signal expression in Hz, so an envelope or another
 LFO can modulate it.
@@ -811,17 +811,32 @@ LFO can modulate it.
 
 | Word | Parameters (Mod unless noted) | Notes |
 |---|---|---|
-| `osc` | `wave` (Scalar: `sine`/`tri`/`saw`/`pulse`/`noise`), `pitch`, `pw`, `detune`, `phase` (Scalar, cycles or `free`), `fm`, `sync`, `sync.pitch`, `seed` (Scalar int) | Split-detuned, thru-zero FM, hard sync, PolyBLEP/PolyBLAMP anti-aliasing, deterministic noise |
-| `filter` | `type` (Scalar: `lp12`/`lp24`/`hp12`/`bp12`), `freq`, `q`, `drive`, `track` (pre-bus only) | ZDF TPT state-variable filter with saturation and key tracking |
+| `osc` | `wave` (Scalar: `sine`/`tri`/`saw`/`pulse`/`noise`/`pink`/`brown`), `pitch`, `pw`, `detune`, `phase` (Scalar, cycles or `free`), `fm`, `sync`, `sync.pitch`, `seed` (Scalar int) | Split-detuned, thru-zero FM, hard sync, PolyBLEP/PolyBLAMP anti-aliasing, deterministic white/pink/brown noise |
+| `filter` | `type` (Scalar: `lp12`/`lp24`/`hp12`/`bp12`/`hp24`/`bp24`/`notch`/`ap12`), `freq`, `q`, `drive`, `track` (pre-bus only) | ZDF TPT state-variable filter with saturation and key tracking |
+| `fold` | `drive`, `symmetry`, `mix` | Continuous west-coast triangle wavefolder, DC-free when `symmetry` is nonzero |
+| `comb` | at most one of `pitch` (note-aware), `freq`, `time` (Mod duration); `feedback`, `damp`, `mix`, `max` (Scalar duration) | Tuned feedback comb / Karplus-Strong resonator |
+| `allpass` | `time` (Mod duration), `feedback`, `mix`, `max` (Scalar duration) | Schroeder delay all-pass, flat magnitude for `|feedback| < 1` |
+| `formant` | `vowel` (Mod, or the literal `a`/`e`/`i`/`o`/`u`), `shift`, `q`, `mix` | Three parallel vowel formant band-passes |
+| `dcblock` | `freq` (Scalar Hz, default `20`) | 1-pole high-pass DC-offset blocker |
 | `distort` | `type` (Scalar: `asym`/`soft`/`hard`), `drive`, `cutoff`, `level` | Waveshaper plus a 1-pole low-pass |
 | `crush` | `rate`, `bits`, `mix` | Sample-and-hold decimator and bit quantizer |
 | `phaser` | `stages` (Scalar: 1/2/4/6), `depth`, `rate`, `feedback`, `mix`, `freq.min`, `freq.max` (Scalar) | Quadrature stereo all-pass sweep |
 | `ringmod` | `freq`, `mix` | Built-in sine carrier |
-| `compress` | `threshold`, `ratio`, `attack`, `release` (Scalar durations), `level`, `sidechain` | Stereo-linked peak compressor; `sidechain` reads a signal instead of the input |
-| `eq` | `freq`, `gain`, `q`, `tone` | RBJ peaking biquad plus a cut-only tilt filter |
+| `compress` | `threshold`, `ratio`, `knee` (dB), `attack`, `release` (Scalar durations), `level`, `mix`, `sc.hpf` (Scalar Hz), `sidechain` | Stereo-linked peak compressor with soft knee, parallel `mix`, and a high-passed detector; `sidechain` reads a signal instead of the input |
+| `eq` | `type` (Scalar: `peak`/`lowshelf`/`highshelf`), `freq`, `gain`, `q`, `tone` | RBJ peaking biquad or Q-parameterized shelf plus a cut-only tilt filter |
 | `pan` | `pos` | Unity-preserving balance law |
-| `delay` | `type` (Scalar: `stereo`/`cross`/`pingpong`), `time`, `spread` (Scalar durations), `feedback`, `tone`, `mix` | Interpolated tempo delay |
+| `delay` | `type` (Scalar: `stereo`/`cross`/`pingpong`), `time` (Mod duration), `max` (Scalar duration), `spread` (Scalar duration), `feedback`, `tone`, `mix` | Tempo delay; a constant `time` keeps the original linear read, a modulated one sweeps with cubic interpolation |
 | `chorus` | `voices` (Scalar: 1..4), `delay` (Scalar duration), `depth`, `rate`, `feedback`, `level` | Multi-voice chorus / flanger |
+| `reverb` | `decay` (Mod duration), `size` (Scalar), `predelay` (Scalar duration), `damp`, `mod`, `width`, `mix` | 8-line modulated Hadamard FDN with input diffusion |
+| `diffuse` | `size` (Scalar), `decay`, `mix` | Four-stage stereo Schroeder all-pass diffuser |
+| `limit` | `ceiling`, `gain`, `release` (Scalar duration), `lookahead` (Scalar duration) | Lookahead brickwall peak limiter (`lookahead=0s` is an instant limiter) |
+| `gate` | `threshold`, `range`, `ratio`, `attack`/`hold`/`release` (Scalar durations), `sidechain` | Stereo-linked noise gate / downward expander |
+| `transient` | `attack`, `sustain`, `speed` (Scalar) | Attack/sustain transient shaper |
+| `clip` | `ceiling`, `drive`, `knee` | Zero-latency C1-continuous soft clipper |
+| `width` | `amount`, `bass.mono` (Scalar Hz) | Mid/side width control with bass mono-ing |
+| `haas` | `time` (Mod duration), `mix` | Single-tap micro-delay stereo widener |
+| `lr.split` / `lr.merge` | — | `( a -- L R )` / `( L R -- a )`: process left and right independently |
+| `ms.split` / `ms.merge` | — | `( a -- M S )` / `( M S -- a )`: process mid and side independently |
 | `lfo` | `shape` (Scalar: `sine`/`tri`/`saw`/`square`/`rand.step`/`rand.smooth`), `rate` (Hz), `phase` (Scalar cycles or `free`), `seed` (Scalar int) | Stateful per-voice / per-bus LFO; `rate` is a full signal expression |
 | `slew` | `rise`, `fall` (Scalar durations; `fall` defaults to `rise`) | Asymmetric lag processor; exact identity at `0s`/`0s` |
 | `sh` | `threshold` | Triggered sample-and-hold: `( in trig -- out )`, latches on rising edges |
@@ -832,8 +847,41 @@ Scalar parameters are constant (no `~` signals, `&` slots, or `$pitch`/`$amp`)
 and reject out-of-domain values; modulatable parameters accept a full signal
 expression and clamp smoothly so LFO and envelope modulation never aborts a
 render. Stability-critical `feedback` values reject out-of-range modulation:
-`delay feedback` must stay in `[0, 0.99]` and `phaser`/`chorus feedback` in
-`[-0.95, 0.95]`.
+`delay feedback` must stay in `[0, 0.99]`, `comb feedback` in `[-0.99, 0.99]`,
+and `phaser`/`chorus`/`allpass`/`diffuse` feedback or decay in `[-0.95, 0.95]`
+(`diffuse` in `[-0.85, 0.85]`).
+
+### Modulated durations
+
+Every duration-valued DSP parameter (`delay time`, `comb time`, `allpass
+time`, `reverb decay`, and `haas time`) is a full signal expression that also
+accepts duration literals: `10ms`, `0.5s`, `1b`, or the `N/D<unit>` shorthand
+`1/8b`, `3/16b`, `1/2s`, `5/2ms`. The unit (`ms`, `s`, or `b` for beats) is
+optional, and a bare number is seconds, so `~lfo*0.005` and `$tap*0.01`
+compose freely:
+
+```text
+delay time=1/8b+~lfo*4ms feedback=0.3 mix=0.4
+comb  time=5ms+~env*1ms damp=0.4
+haas  time=12ms*~lfo mix=0.5
+```
+
+A constant duration parameter keeps the tight, backwards-compatible buffer
+sizing and interpolation; a modulated one is sized from `max` (or a safe
+default) and read with cubic interpolation for smooth pitch sweeps.
+
+### Stereo stack workflows
+
+`lr.split` and `ms.split` push two mono frames (channel or mid/side) that can
+be processed independently before `lr.merge` / `ms.merge` joins them back into
+stereo. A split immediately followed by its merge is an exact identity, and
+envelopes routed through a split keep propagating voice lifetime:
+
+```text
+ms.split
+filter type=bp12 freq=1200 q=2   # shapes only the Side
+ms.merge
+```
 
 `examples/synth1.ln` builds a complete Synth1-style instrument from a reusable
 `synth1:` block (dual oscillators, sub-oscillator split-detune, FM, hard sync,
@@ -901,4 +949,9 @@ that is neither defined nor sent to anywhere, is reported as `undefined bus`
 bus and is not added to `@master`.
 
 `examples/modular.ln` demonstrates taps, feedback, the CV words, score-level
-buses, `send`, `@master:` processing, and sidechaining.
+buses, `send`, `@master:` processing, and sidechaining. `examples/westcoast.ln`
+shows the timbral blocks (`fold`, `comb`, `formant`, `dcblock`, colored noise,
+the extended `filter`/`eq` types), `examples/space.ln` the space and stereo
+blocks (`reverb`, modulated `delay`, `diffuse`, `allpass`, `width`, `haas`,
+`lr.split`/`ms.split`), and `examples/dynamics.ln` the dynamics blocks
+(`limit`, `gate`, `transient`, `clip`, and the extended `compress`).

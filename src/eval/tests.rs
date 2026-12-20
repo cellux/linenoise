@@ -1578,7 +1578,7 @@ fn signal_push_preserves_stereo_and_downsamples_in_scalars() {
 
 #[test]
 fn taps_reject_scalar_and_post_bus_use() {
-    let err = render("blk:\nosc >x\ndelay time=$x\n\n: blk\n").unwrap_err();
+    let err = render("blk:\nosc >x\ndelay spread=$x\n\n: blk\n").unwrap_err();
     assert!(
         err.message.contains("scalar value is required"),
         "{}",
@@ -2019,4 +2019,336 @@ fn cyclic_bus_routing_reports_a_line_number() {
         err.message
     );
     assert!(err.line.is_some(), "expected a line number on cycle error");
+}
+
+// --- Extended DSP building blocks ---
+
+fn assert_finite_nonzero(render: &Render) {
+    assert!(
+        render
+            .samples
+            .iter()
+            .all(|s| s.is_finite() && s.abs() <= 1.0),
+        "render left [-1, 1] or became non-finite"
+    );
+    assert!(
+        render.samples.iter().any(|s| *s != 0.0),
+        "render was silent"
+    );
+}
+
+#[test]
+fn extended_timbral_blocks_render() {
+    let render = render(
+        "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc wave=saw pitch=$pitch\nfold drive=2 symmetry=0.2 mix=1\ncomb time=7ms feedback=0.4 damp=0.2 mix=0.6\nallpass time=3ms feedback=0.3 mix=0.4\nformant vowel=a shift=3 q=1.5 mix=0.7\ndcblock freq=25\ngain level=$amp\n\n: blk pitch=C4 amp=0.2\n",
+    )
+    .unwrap();
+    assert_finite_nonzero(&render);
+}
+
+#[test]
+fn extended_filter_and_eq_types_render() {
+    let render = render(
+        "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc wave=saw pitch=$pitch\nfilter type=notch freq=900 q=2 drive=0.1\nfilter type=hp24 freq=200 q=0.7\nfilter type=ap12 freq=600\neq type=lowshelf freq=300 gain=3 q=1\neq type=highshelf freq=3000 gain=-4 q=1\ngain level=$amp\n\n: blk pitch=C4 amp=0.2\n",
+    )
+    .unwrap();
+    assert_finite_nonzero(&render);
+}
+
+#[test]
+fn colored_noise_oscillators_render() {
+    for wave in ["pink", "brown"] {
+        let render = render(&format!(
+            "bpm=120 step=1b sr=8000 ch=1\nblk:\nosc wave={wave} pitch=$pitch\ngain level=$amp\n\n: blk pitch=C4 amp=0.2\n"
+        ))
+        .unwrap();
+        assert_finite_nonzero(&render);
+    }
+}
+
+#[test]
+fn extended_space_blocks_render() {
+    let render = render(
+        "bpm=120 step=1b sr=8000 ch=2\n~lfo: lfo shape=sine rate=0.5\n\nblk:\nosc wave=sine pitch=$pitch\ndelay time=1/8b+~lfo*4ms feedback=0.3 mix=0.4\nallpass time=5ms feedback=0.3 mix=0.5\ndiffuse size=1 decay=0.5 mix=0.5\nreverb decay=1s size=1 predelay=10ms damp=0.4 mod=0.2 width=0.8 mix=0.5\nwidth amount=1.4 bass.mono=120\nhaas time=12ms mix=0.5\ngain level=$amp\n\n: blk pitch=C4 amp=0.2\n",
+    )
+    .unwrap();
+    assert_finite_nonzero(&render);
+}
+
+#[test]
+fn extended_dynamics_blocks_render() {
+    let render = render(
+        "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc wave=saw pitch=$pitch\ncompress threshold=-18 ratio=4 knee=6 mix=0.8 sc.hpf=80\ntransient attack=0.3 sustain=-0.2 speed=1\ngate threshold=-40 range=-60 ratio=6 attack=2ms hold=10ms release=80ms\nlimit ceiling=-0.5 gain=3 release=40ms lookahead=2ms\nclip ceiling=-0.2 drive=2 knee=0.3\ngain level=$amp\n\n: blk pitch=C4 amp=0.2\n",
+    )
+    .unwrap();
+    assert_finite_nonzero(&render);
+}
+
+#[test]
+fn sidechain_gate_is_rhythmically_keyed() {
+    // Key hits on steps 0 and 2 (0.5 s each at 120 bpm = 4000 samples); steps
+    // 1 and 3 are rests so the gate closes during those halves.
+    let render = render(
+        "bpm=120 step=1b sr=8000 ch=1\n\
+         &key: 0.0.\n\
+         @gated:\n\
+         @key >>sc\n\
+         gate threshold=-20 range=-60 ratio=10 attack=1ms hold=1ms release=15ms sidechain=$sc\n\n\
+         : sine pitch=&key dur=0.5s amp=0.8 >>@key\n\
+         : sine pitch=C4 dur=2s amp=0.5 >>@gated\n",
+    )
+    .unwrap();
+    let rms =
+        |slice: &[f64]| (slice.iter().map(|s| s * s).sum::<f64>() / slice.len() as f64).sqrt();
+    // Middle of step 0 (key active) vs middle of step 1 (key silent).
+    let open = rms(&render.samples[1000..3000]);
+    let closed = rms(&render.samples[5500..7500]);
+    assert!(open > 0.2, "gate did not open during key hit: {open}");
+    assert!(
+        closed < open * 0.05,
+        "gate did not close during rest: closed={closed}, open={open}"
+    );
+}
+
+#[test]
+fn lr_and_ms_split_merge_round_trip_in_place() {
+    // A split immediately followed by its merge is an exact identity, so the
+    // split variant matches the plain variant sample for sample.
+    for pair in [("lr.split", "lr.merge"), ("ms.split", "ms.merge")] {
+        let split = render(&format!(
+            "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc wave=saw pitch=$pitch\n{}\n{}\ngain level=$amp\n\n: blk pitch=C4 amp=0.2\n",
+            pair.0, pair.1
+        ))
+        .unwrap();
+        let plain = render(
+            "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc wave=saw pitch=$pitch\ngain level=$amp\n\n: blk pitch=C4 amp=0.2\n",
+        )
+        .unwrap();
+        assert_eq!(split.samples, plain.samples, "{} round-trip", pair.0);
+    }
+}
+
+#[test]
+fn split_channels_can_be_processed_independently() {
+    let render = render(
+        "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc wave=sine pitch=$pitch\nlr.split\ngain level=0.5\nswap\ngain level=0.25\nlr.merge\ngain level=$amp\n\n: blk pitch=C4 amp=0.2\n",
+    )
+    .unwrap();
+    assert_finite_nonzero(&render);
+}
+
+#[test]
+fn envelope_lifetime_survives_a_split() {
+    let split = render(
+        "bpm=120 step=1b sr=8000 ch=1\n~e: env decay=0.05s sustain=0 release=0.5s:lin\nblk:\nosc pitch=$pitch\nlr.split\nlr.merge\ngain level=$amp*~e\n\n: blk pitch=C4 amp=0.5\n",
+    )
+    .unwrap();
+    let plain = render(
+        "bpm=120 step=1b sr=8000 ch=1\n~e: env decay=0.05s sustain=0 release=0.5s:lin\nblk:\nosc pitch=$pitch\ngain level=$amp*~e\n\n: blk pitch=C4 amp=0.5\n",
+    )
+    .unwrap();
+    assert_eq!(split.samples, plain.samples);
+}
+
+#[test]
+fn duration_literals_in_modulated_time_parameters() {
+    let delayed = render(
+        "bpm=120 step=1b sr=8000 ch=2\n~lfo: lfo shape=sine rate=0.5\n\nblk:\nosc wave=sine pitch=$pitch\ndelay time=1/8b+~lfo*4ms feedback=0.2 mix=0.5\ngain level=$amp\n\n: blk pitch=C4 amp=0.2\n",
+    )
+    .unwrap();
+    assert_finite_nonzero(&delayed);
+    let widened = render(
+        "bpm=120 step=1b sr=8000 ch=2\n~lfo: lfo shape=sine rate=0.5\n\nblk:\nosc wave=sine pitch=$pitch\nhaas time=12ms*~lfo mix=0.5\ngain level=$amp\n\n: blk pitch=C4 amp=0.2\n",
+    )
+    .unwrap();
+    assert_finite_nonzero(&widened);
+}
+
+#[test]
+fn duration_signal_errors_report_a_line() {
+    let err =
+        render("bpm=120 step=1b sr=8000 ch=2\nblk:\nosc\nfilter freq=1/0\n\n: blk\n").unwrap_err();
+    assert!(err.message.contains("division by zero"), "{}", err.message);
+    let err =
+        render("bpm=120 step=1b sr=8000 ch=2\nblk:\nosc\ndelay time=1/0b\n\n: blk\n").unwrap_err();
+    assert!(err.message.contains("division by zero"), "{}", err.message);
+    let err =
+        render("bpm=120 step=1b sr=8000 ch=2\nblk:\nosc\ndelay time=5x\n\n: blk\n").unwrap_err();
+    assert!(
+        err.message.contains("invalid duration unit"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn comb_source_errors_are_reported() {
+    let err = render("bpm=120 step=1b sr=8000\nblk:\nosc\ncomb pitch=C4 freq=440\n\n: blk\n")
+        .unwrap_err();
+    assert!(err.message.contains("at most one"), "{}", err.message);
+    let err =
+        render("bpm=120 step=1b sr=8000\nblk:\nosc\ncomb time=5ms max=1ms\n\n: blk\n").unwrap_err();
+    assert!(err.message.contains("exceeds 'max'"), "{}", err.message);
+    let err = render("bpm=120 step=1b sr=8000 ch=2\nblk:\nosc\nbus\ncomb\n\n: blk\n").unwrap_err();
+    assert!(err.message.contains("after bus"), "{}", err.message);
+}
+
+#[test]
+fn allpass_and_delay_max_validation() {
+    let err = render("bpm=120 step=1b sr=8000\nblk:\nosc\nallpass time=10ms max=1ms\n\n: blk\n")
+        .unwrap_err();
+    assert!(
+        err.message.contains("'max' must be at least 'time'"),
+        "{}",
+        err.message
+    );
+    let err = render("bpm=120 step=1b sr=8000\nblk:\nosc\ndelay time=1s max=10ms\n\n: blk\n")
+        .unwrap_err();
+    assert!(
+        err.message.contains("'max' must be at least 'time'"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn unknown_extension_types_are_reported() {
+    for (params, expected) in [
+        ("filter type=bogus freq=500", "unknown filter type"),
+        ("eq type=bogus freq=500", "unknown eq type"),
+        ("osc wave=bogus", "unknown oscillator wave"),
+    ] {
+        let err = render(&format!(
+            "bpm=120 step=1b sr=8000\nblk:\nosc\n{params}\n\n: blk\n"
+        ))
+        .unwrap_err();
+        assert!(
+            err.message.contains(expected),
+            "{}: {}",
+            params,
+            err.message
+        );
+    }
+}
+
+#[test]
+fn split_words_accept_no_parameters() {
+    for word in ["lr.split", "lr.merge", "ms.split", "ms.merge"] {
+        let err = render(&format!(
+            "bpm=120 step=1b sr=8000\nblk:\nosc\nosc\n{word} x=1\n\n: blk\n"
+        ))
+        .unwrap_err();
+        assert!(
+            err.message.contains("unknown parameter"),
+            "{}: {}",
+            word,
+            err.message
+        );
+    }
+}
+
+#[test]
+fn post_bus_new_blocks_flush_their_tails() {
+    let render = render(
+        "bpm=120 step=1b sr=8000 ch=1\nblk:\nosc wave=sine pitch=$pitch\ngain level=$amp\nbus tail=2s\nreverb decay=0.5s size=1 mix=1\nallpass time=10ms feedback=0.5 mix=1\ncomb time=8ms feedback=0.5 damp=0.2 mix=1\ndiffuse size=1 decay=0.5 mix=1\nlimit lookahead=2ms\nhaas time=5ms mix=1\n\n: blk pitch=C4 dur=50ms amp=0.5\n",
+    )
+    .unwrap();
+    // The 50 ms pluck ends at sample 400; the reverb/allpass/comb tails must
+    // ring well past it and terminate before the 2 s ceiling.
+    assert!(render.samples.len() > 400, "len {}", render.samples.len());
+    assert!(
+        render.samples.len() < 16_000,
+        "len {}",
+        render.samples.len()
+    );
+    assert!(render.samples[400..].iter().any(|s| s.abs() > 1e-4));
+}
+
+#[test]
+fn extended_blocks_are_panic_free_at_low_sample_rate() {
+    let render = render(
+        "bpm=120 step=1b sr=8 ch=1\nblk:\nosc\nfold\ncomb time=1ms feedback=0.3 damp=0.2\nallpass time=1ms feedback=0.3\nformant vowel=a shift=12 q=4\ndcblock freq=1\nfilter type=notch freq=1\ngain level=$amp\nbus tail=1s\nreverb decay=1s size=0.25 predelay=0s mix=0.5\ndiffuse size=0.1 decay=0.5\nlimit lookahead=2ms\nclip\ngate\ncompress knee=6 mix=0.5 sc.hpf=0\n\n: blk pitch=C4 amp=0.2\n",
+    )
+    .unwrap();
+    assert!(render.samples.iter().all(|s| s.is_finite()));
+}
+
+#[test]
+fn reverb_works_at_eight_kilohertz() {
+    let render = render(
+        "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc wave=sine pitch=$pitch\ngain level=$amp\nbus tail=2s\nreverb decay=1s size=1 predelay=0s damp=0.4 mod=0.2 width=1 mix=1\n\n: blk pitch=C4 dur=50ms amp=0.5\n",
+    )
+    .unwrap();
+    assert!(render
+        .samples
+        .iter()
+        .all(|s| s.is_finite() && s.abs() <= 1.0));
+    assert!(render.samples.iter().any(|s| *s != 0.0));
+}
+
+#[test]
+fn modulated_duration_parameters_accept_taps_and_signals() {
+    // A pre-bus tap may modulate `delay time`, and `formant vowel=$tap` falls
+    // back to the signal path for anything that is not a literal vowel.
+    let render = render(
+        "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc wave=sine pitch=$pitch >x\ndelay time=5ms+$x*2ms feedback=0.2 mix=0.5\nfold drive=1.5+$x*0.5\nformant vowel=$x shift=0 q=1\nslew rise=1ms fall=1ms\ngain level=$amp\n\n: blk pitch=C4 amp=0.2\n",
+    );
+    assert!(render.is_ok(), "{:?}", render.err());
+    let render = render.unwrap();
+    assert!(render
+        .samples
+        .iter()
+        .all(|s| s.is_finite() && s.abs() <= 1.0));
+}
+
+#[test]
+fn post_bus_duration_signals_reject_voice_syntax() {
+    let err = render(
+        "bpm=120 step=1b sr=8000 ch=2\n~e: env decay=0.1s\nblk:\nosc\nbus\ndelay time=~e*1ms\n\n: blk\n",
+    )
+    .unwrap_err();
+    assert!(
+        err.message.contains("not allowed after bus"),
+        "{}",
+        err.message
+    );
+    let err =
+        render("bpm=120 step=1b sr=8000 ch=2\nblk:\nosc\nbus\nreverb decay=$pitch\n\n: blk\n")
+            .unwrap_err();
+    assert!(
+        err.message.contains("not allowed after bus"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn formant_accepts_literal_and_modulated_vowels() {
+    for vowel in ["a", "e", "i", "o", "u"] {
+        let render = render(&format!(
+            "bpm=120 step=1b sr=8000 ch=1\nblk:\nosc wave=saw pitch=$pitch\nformant vowel={vowel} shift=2 q=1.2\ngain level=$amp\n\n: blk pitch=C4 amp=0.2\n"
+        ))
+        .unwrap();
+        assert!(render.samples.iter().any(|s| *s != 0.0), "vowel {vowel}");
+    }
+}
+
+#[test]
+fn modulated_allpass_reverb_and_delay_with_spread_clamp_cleanly() {
+    // Negative LFO excursions on `allpass time` and `reverb decay` must clamp
+    // smoothly rather than aborting, and dynamic `delay` with `spread` must
+    // allocate enough buffer for `max + |spread|`.
+    let out = render(
+        "bpm=120 step=1b sr=8000 ch=2\n\
+         ~lfo: lfo shape=sine rate=2\n\
+         blk:\n\
+         osc wave=sine pitch=$pitch\n\
+         allpass time=2ms+~lfo*5ms feedback=0.3 mix=0.5\n\
+         delay time=5ms+~lfo*2ms max=10ms spread=10ms feedback=0.2 mix=0.5\n\
+         reverb decay=0.1s+~lfo*0.5s size=0.5 mix=0.4\n\
+         gain level=$amp\n\n\
+         : blk pitch=C4 amp=0.2\n",
+    )
+    .unwrap();
+    assert_finite_nonzero(&out);
 }

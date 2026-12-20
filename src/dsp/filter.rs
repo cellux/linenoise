@@ -13,6 +13,10 @@ pub enum FilterType {
     Lp24,
     Hp12,
     Bp12,
+    Hp24,
+    Bp24,
+    Notch,
+    Ap12,
 }
 
 impl FilterType {
@@ -23,6 +27,10 @@ impl FilterType {
             "lp24" => Some(FilterType::Lp24),
             "hp12" => Some(FilterType::Hp12),
             "bp12" => Some(FilterType::Bp12),
+            "hp24" => Some(FilterType::Hp24),
+            "bp24" => Some(FilterType::Bp24),
+            "notch" => Some(FilterType::Notch),
+            "ap12" => Some(FilterType::Ap12),
             _ => None,
         }
     }
@@ -60,7 +68,7 @@ pub struct Svf {
     right2: Stage,
     last_fc: f64,
     last_q: f64,
-    last_lp24: bool,
+    last_is_24: bool,
     k: f64,
     a1: f64,
     a2: f64,
@@ -77,7 +85,7 @@ impl Svf {
             right2: Stage::default(),
             last_fc: -1.0,
             last_q: -1.0,
-            last_lp24: false,
+            last_is_24: false,
             k: 0.0,
             a1: 0.0,
             a2: 0.0,
@@ -87,14 +95,14 @@ impl Svf {
 
     /// Process one stereo frame. `fc` must already be clamped to a safe range.
     pub fn process(&mut self, input: Frame, fc: f64, q: f64, drive: f64, typ: FilterType) -> Frame {
-        let is_lp24 = typ == FilterType::Lp24;
-        if fc != self.last_fc || q != self.last_q || is_lp24 != self.last_lp24 {
+        let is_24 = matches!(typ, FilterType::Lp24 | FilterType::Hp24 | FilterType::Bp24);
+        if fc != self.last_fc || q != self.last_q || is_24 != self.last_is_24 {
             let g = (std::f64::consts::PI * fc / self.sr).tan();
-            let k = if is_lp24 { 1.0 / q.sqrt() } else { 1.0 / q };
+            let k = if is_24 { 1.0 / q.sqrt() } else { 1.0 / q };
             let (a1, a2, a3) = coefficients(g, k);
             self.last_fc = fc;
             self.last_q = q;
-            self.last_lp24 = is_lp24;
+            self.last_is_24 = is_24;
             self.k = k;
             self.a1 = a1;
             self.a2 = a2;
@@ -102,14 +110,23 @@ impl Svf {
         }
         let (k, a1, a2, a3) = (self.k, self.a1, self.a2, self.a3);
         match typ {
-            FilterType::Lp24 => {
-                // Two cascaded low-pass stages; each stage spans `q.sqrt()`.
-                let (low1_l, _, _) = self.left.step(input[0], a1, a2, a3, k);
-                let (low1_r, _, _) = self.right.step(input[1], a1, a2, a3, k);
-                let sat = saturate_frame([low1_l, low1_r], drive);
-                let (low2_l, _, _) = self.left2.step(sat[0], a1, a2, a3, k);
-                let (low2_r, _, _) = self.right2.step(sat[1], a1, a2, a3, k);
-                [low2_l, low2_r]
+            FilterType::Lp24 | FilterType::Hp24 | FilterType::Bp24 => {
+                // Two cascaded 12 dB stages; each stage spans `q.sqrt()`.
+                let (low1_l, band1_l, high1_l) = self.left.step(input[0], a1, a2, a3, k);
+                let (low1_r, band1_r, high1_r) = self.right.step(input[1], a1, a2, a3, k);
+                let first = match typ {
+                    FilterType::Lp24 => [low1_l, low1_r],
+                    FilterType::Hp24 => [high1_l, high1_r],
+                    _ => [band1_l, band1_r],
+                };
+                let sat = saturate_frame(first, drive);
+                let (low2_l, band2_l, high2_l) = self.left2.step(sat[0], a1, a2, a3, k);
+                let (low2_r, band2_r, high2_r) = self.right2.step(sat[1], a1, a2, a3, k);
+                match typ {
+                    FilterType::Lp24 => [low2_l, low2_r],
+                    FilterType::Hp24 => [high2_l, high2_r],
+                    _ => [band2_l, band2_r],
+                }
             }
             _ => {
                 let (low, band, high) = self.left.step(input[0], a1, a2, a3, k);
@@ -117,14 +134,18 @@ impl Svf {
                     FilterType::Lp12 => low,
                     FilterType::Hp12 => high,
                     FilterType::Bp12 => band,
-                    FilterType::Lp24 => unreachable!(),
+                    FilterType::Notch => low + high,
+                    FilterType::Ap12 => input[0] - 2.0 * k * band,
+                    FilterType::Lp24 | FilterType::Hp24 | FilterType::Bp24 => unreachable!(),
                 };
                 let (low, band, high) = self.right.step(input[1], a1, a2, a3, k);
                 let y_r = match typ {
                     FilterType::Lp12 => low,
                     FilterType::Hp12 => high,
                     FilterType::Bp12 => band,
-                    FilterType::Lp24 => unreachable!(),
+                    FilterType::Notch => low + high,
+                    FilterType::Ap12 => input[1] - 2.0 * k * band,
+                    FilterType::Lp24 | FilterType::Hp24 | FilterType::Bp24 => unreachable!(),
                 };
                 saturate_frame([y_l, y_r], drive)
             }
@@ -179,7 +200,8 @@ impl DspProcessor for FilterProcessor {
         } else {
             cutoff
         };
-        let fc = tracked.clamp(20.0, 0.45 * ctx.sample_rate());
+        let hi = 0.45 * ctx.sample_rate();
+        let fc = tracked.clamp(20.0_f64.min(hi), hi);
         let input = pop_frame(stack, line)?;
         stack.push(self.state.process(input, fc, q, drive, self.spec.typ));
         Ok(())
@@ -297,6 +319,40 @@ mod tests {
         let resonant = response(FilterType::Lp24, 1000.0, 10.0, 1000.0);
         assert!(resonant > quiet);
         assert!(resonant < 20.0, "unexpected blowup: {resonant}");
+    }
+
+    #[test]
+    fn notch_rejects_the_cutoff_and_passes_elsewhere() {
+        let stop = response(FilterType::Notch, 2000.0, 2.0, 2000.0);
+        let low = response(FilterType::Notch, 2000.0, 2.0, 100.0);
+        let high = response(FilterType::Notch, 2000.0, 2.0, 15000.0);
+        assert!(stop < low, "notch did not reject: {stop} vs {low}");
+        assert!(stop < high, "notch did not reject: {stop} vs {high}");
+    }
+
+    #[test]
+    fn cascaded_filters_roll_off_more_steeply() {
+        let hp12 = response(FilterType::Hp12, 2000.0, 2.0, 500.0);
+        let hp24 = response(FilterType::Hp24, 2000.0, 2.0, 500.0);
+        assert!(hp24 < hp12, "hp24 not steeper: {hp24} vs {hp12}");
+        let bp12 = response(FilterType::Bp12, 2000.0, 2.0, 500.0);
+        let bp24 = response(FilterType::Bp24, 2000.0, 2.0, 500.0);
+        assert!(bp24 < bp12, "bp24 not steeper: {bp24} vs {bp12}");
+    }
+
+    #[test]
+    fn allpass_preserves_rms_while_shifting_phase() {
+        let sr = 48000.0;
+        let freq = 2000.0;
+        let amp = 0.5;
+        let mut filter = Svf::new(sr);
+        let mut out = Vec::new();
+        for step in 0..4800 {
+            let x = amp * (std::f64::consts::TAU * step as f64 * freq / sr).sin();
+            out.push(filter.process([x, x], 2000.0, 1.0, 0.0, FilterType::Ap12)[0]);
+        }
+        let out_rms = rms(&out[500..]);
+        assert!((out_rms - amp / std::f64::consts::SQRT_2).abs() < 0.02);
     }
 
     #[test]

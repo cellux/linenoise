@@ -776,3 +776,97 @@ fn undefined_bus_is_reported_with_a_line() {
     let message = stderr(&output);
     assert!(message.contains("undefined bus"), "stderr: {message}");
 }
+
+#[test]
+fn extended_dsp_blocks_render_to_wav() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_score(
+        dir.path(),
+        "extended.ln",
+        "bpm=120 step=1b sr=8000 ch=2\n\
+         ~lfo: lfo shape=sine rate=0.5\n\n\
+         blk:\n\
+         osc wave=saw pitch=$pitch\n\
+         fold drive=2 symmetry=0.2 mix=1\n\
+         comb time=7ms feedback=0.4 damp=0.2 mix=0.6\n\
+         allpass time=3ms feedback=0.3 mix=0.4\n\
+         formant vowel=a shift=3 q=1.5 mix=0.7\n\
+         dcblock freq=25\n\
+         filter type=notch freq=900 q=2 drive=0.1\n\
+         filter type=hp24 freq=200 q=0.7\n\
+         filter type=ap12 freq=600\n\
+         eq type=lowshelf freq=300 gain=3 q=1\n\
+         eq type=highshelf freq=3000 gain=-4 q=1\n\
+         gain level=$amp\n\
+         bus tail=2s\n\
+         delay time=1/8b+~lfo*4ms feedback=0.3 mix=0.5\n\
+         diffuse size=1 decay=0.5 mix=0.5\n\
+         reverb decay=1s size=1 predelay=10ms damp=0.4 mod=0.2 width=0.8 mix=0.5\n\
+         width amount=1.4 bass.mono=120\n\
+         haas time=12ms mix=0.5\n\
+         compress threshold=-18 ratio=4 knee=6 mix=0.8 sc.hpf=80\n\
+         transient attack=0.3 sustain=-0.2 speed=1\n\
+         gate threshold=-40 range=-60 ratio=6 attack=2ms hold=10ms release=80ms\n\
+         limit ceiling=-0.5 gain=3 release=40ms lookahead=2ms\n\
+         clip ceiling=-0.2 drive=2 knee=0.3\n\n\
+         : blk pitch=C4 amp=0.2\n",
+    );
+    let wav = dir.path().join("extended.wav");
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(hound::WavReader::open(&wav).unwrap().duration() > 0);
+}
+
+#[test]
+fn stereo_split_and_merge_render_to_wav() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_score(
+        dir.path(),
+        "splits.ln",
+        "bpm=120 step=1b sr=8000 ch=2\n\
+         blk:\n\
+         osc wave=saw pitch=$pitch\n\
+         ms.split\n\
+         gain level=1.6\n\
+         ms.merge\n\
+         lr.split\n\
+         swap\n\
+         gain level=0.8\n\
+         lr.merge\n\
+         gain level=$amp\n\n\
+         : blk pitch=C4 amp=0.2\n",
+    );
+    let wav = dir.path().join("splits.wav");
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(hound::WavReader::open(&wav).unwrap().duration() > 0);
+}
+
+#[test]
+fn shipped_examples_render_cleanly() {
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let dir = tempfile::tempdir().unwrap();
+    let mut count = 0usize;
+    for entry in std::fs::read_dir(&examples).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("ln") {
+            continue;
+        }
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let wav = dir.path().join(format!("{name}.wav"));
+        let output = run(&[path.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+        assert!(
+            output.status.success(),
+            "{} failed: {}",
+            path.display(),
+            stderr(&output)
+        );
+        assert!(
+            hound::WavReader::open(&wav).unwrap().duration() > 0,
+            "{} produced no audio",
+            path.display()
+        );
+        count += 1;
+    }
+    assert!(count >= 16, "expected at least 16 examples, found {count}");
+}

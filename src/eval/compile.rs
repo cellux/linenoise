@@ -143,6 +143,21 @@ impl<'a> BlockCompiler<'a> {
         self.mods.len() - 1
     }
 
+    /// Resolve, validate, and register a parsed raw signal.
+    fn register_signal(&mut self, raw: RawSignalExpr, line: usize) -> Result<ModId> {
+        let signal = self
+            .eval
+            .resolve_signal(&raw, self.scope.as_ref(), line, self.bpm)?;
+        self.check_taps(&signal, line)?;
+        if self.in_post && uses_post_forbidden(&signal) {
+            return Err(Error::at(
+                line,
+                "slots, envelopes, slides, and $pitch/$amp are not allowed after bus",
+            ));
+        }
+        Ok(self.push_signal(signal))
+    }
+
     fn apply_effect(&mut self, need: i64, delta: i64, line: usize, kind_name: &str) -> Result<()> {
         if self.depth < need {
             return Err(Error::at(
@@ -518,6 +533,10 @@ impl<'a> BlockCompiler<'a> {
                     self.env_stack.push(Vec::new());
                 }
                 EnvEffect::MergeTwo => self.merge_top_two_envs(),
+                EnvEffect::SplitOne => {
+                    let top = self.env_stack.last().cloned().unwrap_or_default();
+                    self.env_stack.push(top);
+                }
             },
             DspOp::Gain { .. } | DspOp::Send { .. } => {}
         }
@@ -747,20 +766,24 @@ impl CompileCtx for BlockCompiler<'_> {
         params::parse_duration_seconds(&expanded, line, self.bpm)
     }
 
+    fn expand_raw(&self, value: &str, line: usize) -> Result<String> {
+        self.expand(value, line)
+    }
+
     fn mod_signal(&mut self, value: &str, line: usize, allow_notes: bool) -> Result<ModId> {
         let expanded = self.expand(value, line)?;
         let raw = signal_expr::parse_signal_expr(&expanded, allow_notes, line)?;
-        let signal = self
-            .eval
-            .resolve_signal(&raw, self.scope.as_ref(), line, self.bpm)?;
-        self.check_taps(&signal, line)?;
-        if self.in_post && uses_post_forbidden(&signal) {
-            return Err(Error::at(
-                line,
-                "slots, envelopes, slides, and $pitch/$amp are not allowed after bus",
-            ));
-        }
-        Ok(self.push_signal(signal))
+        self.register_signal(raw, line)
+    }
+
+    fn mod_duration(&mut self, value: &str, line: usize) -> Result<ModId> {
+        let expanded = self.expand(value, line)?;
+        let raw = signal_expr::parse_duration_signal_expr(&expanded, self.bpm, line)?;
+        self.register_signal(raw, line)
+    }
+
+    fn const_mod_value(&self, id: ModId) -> Option<f64> {
+        fold_const_signal(self.mods.get(id)?)
     }
 
     fn const_mod(&mut self, value: f64) -> ModId {
@@ -773,6 +796,32 @@ impl CompileCtx for BlockCompiler<'_> {
         } else {
             Ok(self.push_signal(ResolvedSignal::VoicePitch))
         }
+    }
+}
+
+/// Constant-fold a resolved signal containing only numeric literals and
+/// arithmetic, returning `None` for anything dynamic or non-finite.
+fn fold_const_signal(signal: &ResolvedSignal) -> Option<f64> {
+    let value = fold_const_inner(signal)?;
+    value.is_finite().then_some(value)
+}
+
+fn fold_const_inner(signal: &ResolvedSignal) -> Option<f64> {
+    match signal {
+        ResolvedSignal::Num(n) => Some(*n),
+        ResolvedSignal::Neg(e) => Some(-fold_const_inner(e)?),
+        ResolvedSignal::Add(a, b) => Some(fold_const_inner(a)? + fold_const_inner(b)?),
+        ResolvedSignal::Sub(a, b) => Some(fold_const_inner(a)? - fold_const_inner(b)?),
+        ResolvedSignal::Mul(a, b) => Some(fold_const_inner(a)? * fold_const_inner(b)?),
+        ResolvedSignal::Div(a, b) => {
+            let divisor = fold_const_inner(b)?;
+            if divisor == 0.0 {
+                None
+            } else {
+                Some(fold_const_inner(a)? / divisor)
+            }
+        }
+        _ => None,
     }
 }
 
