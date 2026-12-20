@@ -1,0 +1,59 @@
+# Composable instrument blocks, stack operations, and DSP effects.
+#
+# Demonstrates features of the block/DSP system beyond `synth1.ln`:
+#   - Voice-only block (no `bus`) with block-local variable assignments
+#   - Block-calls-block subroutine inlining with local arguments
+#   - Stack words `add`, `sub`, and `drop` (alongside `dup`, `swap`, `mix`)
+#   - `osc phase=free`, `filter type=lp12` (pre- and post-bus)
+#   - `bus` with nonzero octave `transpose=12`
+#   - `ringmod`, `compress`, `delay type=cross`, `phaser` with `freq.min` /
+#     `freq.max`, and `chorus` with nonzero `feedback`
+
+bpm=120 step=0.5b ch=2 scale=minor root=D4
+
+~env: env attack=8ms decay=180ms:exp sustain=0.5 release=120ms:exp
+
+# Helper sub-block: subtracts a slightly detuned copy from the input (`sub`),
+# adds back a dry copy (`add`), discards a scratch duplicate (`drop`), and
+# applies a gentle 12 dB/oct low-pass filter.
+tone_shaper:
+cutoff=${cut=1800}
+dup
+dup
+drop
+osc wave=sine pitch=$pitch detune=0.05 phase=free
+sub
+add
+gain level=0.5
+filter type=lp12 freq=$cutoff q=1.1 drive=0.1
+
+# Voice-only block (no `bus`): calls the `tone_shaper` helper directly.
+pluck:
+body_cut=2400
+osc wave=saw pitch=$pitch phase=free
+dup
+tone_shaper cut=$body_cut
+mix balance=0.6
+gain level=$amp*~env
+
+# Bus block showcasing octave unison (`transpose=12`), post-bus `filter`,
+# `ringmod`, `compress`, `phaser` with custom frequency bounds, `delay type=cross`,
+# and resonant `chorus` with feedback.
+fx_lead:
+osc wave=pulse pitch=$pitch pw=0.4 phase=free
+gain level=$amp*~env
+bus unison=3 detune=0.12 spread=0.85 phase=0.33 transpose=12 tail=0.8s
+filter type=lp12 freq=3200 q=1.0
+ringmod freq=180 mix=0.2
+phaser stages=6 depth=0.6 rate=0.4 feedback=0.3 mix=0.35 freq.min=300 freq.max=2600
+compress threshold=-14 ratio=4 attack=5ms release=80ms level=0.85
+delay type=cross time=3/8b spread=12ms feedback=0.25 tone=-0.15 mix=0.25
+chorus voices=3 delay=12ms depth=0.3 rate=0.5 feedback=0.25 level=0.25
+
+&arp: 02479742
+
+# Pattern 1: voice-only block calling a helper sub-block.
+: pluck degree=&arp amp=0.25
+
+# Pattern 2: full bus chain with octave unison, ringmod, compress, and cross delay.
+: fx_lead degree=&arp root=D3 amp=0.18

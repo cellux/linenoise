@@ -1,0 +1,28 @@
+# LFO waveforms, rate/period units, phase, seed, sync modes, and mono output.
+#
+# Demonstrates all six bipolar LFO shapes (`sine`, `tri`, `saw`, `square`,
+# `rand.step`, `rand.smooth`), both `rate` (Hz) and `period` (beats / ms),
+# `phase`, `seed`, and `sync=key` vs `sync=free`, alongside explicit global
+# output settings (`sr`, `ch=1`, `bits`).
+
+sr=48000 ch=1 bits=16 bpm=120 step=0.5b
+
+~sine_vib: lfo shape=sine rate=5.5hz phase=0.25 sync=key
+~tri_trem: lfo shape=tri period=1/2b sync=free
+~saw_drop: lfo shape=saw period=250ms sync=key
+~sq_trill: lfo shape=square rate=6hz sync=key
+~rstep:    lfo shape=rand.step rate=8hz sync=free seed=11
+~rsmooth:  lfo shape=rand.smooth period=1b sync=free seed=23
+
+&notes: 047c
+
+# Pattern 1: key-synced sine vibrato with free-running triangle tremolo.
+: sine pitch=C4+&notes transpose=~sine_vib*0.3 amp=0.3+~tri_trem*0.1
+
+# Pattern 2: sawtooth pitch sweep and square-wave trill.
+: sine pitch=C4 transpose=~saw_drop*4 dur=1s amp=0.25
+: sine pitch=G4 transpose=~sq_trill*2 dur=1s amp=0.2
+
+# Pattern 3: deterministic stepped and cosine-smoothed random LFOs.
+: sine pitch=C4+&notes transpose=~rstep*5 amp=0.25
+: sine pitch=C3+&notes transpose=~rsmooth*3 amp=0.2

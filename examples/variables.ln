@@ -24,3 +24,10 @@ x=2
 # the next command.
 amp=0.4
 : sine base=C4 offset=7 pitch=$base+$offset amp=$amp/2 transpose=$y
+
+# Non-cycling holding slot (`|` holds the final digit), command slot prefix
+# (`:v` resolves `&mel` to `&vmel`), sequence-with-sequence arithmetic, local
+# `bpm` override, and braced `${name}` / nested `${a=${b=default}}` expansion.
+&vmel: 047|
+&vshift: 00050
+:v sine bpm=150 pitch=C4+&mel+&shift amp=${gain=${fallback=0.25}} transpose=${y}

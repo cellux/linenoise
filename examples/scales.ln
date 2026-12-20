@@ -21,5 +21,15 @@ scale=02479 root=G3 mode=1
 &2: 0123456
 : sine degree=&2 amp=0.2
 
-# Explicit pitch with a fractional semitone transpose.
-: sine pitch=C4 transpose=0.5 amp=0.1
+# Scale alias (`mp` = minor-pentatonic) with a numeric MIDI root (`60` = C4).
+scale=mp root=60 mode=0
+&3: 012345
+: sine degree=&3 amp=0.2
+
+# Explicit pitch spellings: accidentals (`C#4`, `Db4`, lowercase `f#4`), the
+# hyphenated `C-4` alias, bare MIDI numbers (`69`), and fractional transpose.
+: sine pitch=C#4 transpose=0.5 amp=0.1
+: sine pitch=f#4 amp=0.1
+
+: sine pitch=C-4 amp=0.1
+: sine pitch=69 amp=0.1

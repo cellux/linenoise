@@ -15,3 +15,9 @@ bpm=120 step=1b
        dur=0.3s \
        tie=&ties \
        amp=0.3
+
+# A tied rest (`.` on a tied step) holds the preceding pitch without restarting
+# the voice's phase, while a later tied note moves to the new pitch.
+&held: 0.4.7
+&hold_ties: 01111
+: sine pitch=C4+&held tie=&hold_ties dur=0.5s amp=0.3

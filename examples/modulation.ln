@@ -28,3 +28,26 @@ bpm=120 step=0.5b
        tie=&ties \
        dur=0.5s \
        amp=~env*0.4
+
+# Additional envelope families and departing/exponential slides:
+# - One-shot `AHD` with `hold` (ignores gate)
+# - Gated attack-release `AR` (no `decay`, holds 1.0 until gate)
+# - Gated `ADS` (no `release`, drops at gate) and full `AHDSR` via `adsr`
+# - Departing exponential slide `~dep>` on both `pitch` and `amp`
+~ahd: env attack=0.02s:lin hold=0.06s decay=0.25s:exp
+~ar: env attack=0.08s:exp release=0.2s:lin
+~ads: env attack=0.02s decay=0.1s sustain=0.6
+~ahdsr: adsr attack=0.03s hold=0.05s decay=0.1s:exp sustain=0.5 release=0.25s:exp
+~dep: slide dur=0.15s:exp
+
+&riff: 047c
+: sine pitch=C4+&riff dur=0.1s amp=~ahd*0.35
+
+: sine pitch=G4 dur=0.4s amp=~ar*0.25
+: sine pitch=C4 dur=0.4s amp=~ads*0.2
+
+&swell: 4z4z
+: sine pitch=~dep>(C4+&notes) \
+       tie=&ties \
+       dur=0.5s \
+       amp=~dep>(&swell*0.35)*~ahdsr

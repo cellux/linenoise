@@ -659,11 +659,23 @@ starts a fresh phase-zero voice while a tied note updates the active voice, and
 the command is split across physical lines with trailing backslashes.
 
 `examples/modulation.ln` demonstrates time-varying signals inside general
-signal expressions: a compound `~glide<(C4+&notes)` pitch target, an independent
-`~glide<&shift` transpose, and an `env` envelope scaled by a scalar.
+signal expressions: arriving and departing slides (`<` and `>`), linear and
+exponential curves, and the `env`/`adsr` envelope families (one-shot `AHD` with
+`hold`, gated `AR`, `ADS`, and `AHDSR`).
+
+`examples/lfos.ln` demonstrates all six LFO shapes (`sine`, `tri`, `saw`,
+`square`, `rand.step`, `rand.smooth`), `rate` and `period` units, `phase`,
+`seed`, `sync=key` vs `sync=free`, and explicit mono output settings (`sr`,
+`ch=1`, `bits`).
 
 `examples/multiline.ln` demonstrates backslash line continuation in a long
 command.
+
+`examples/blocks.ln` demonstrates composable instrument blocks (voice-only
+blocks, block-calls-block subroutines, local helper assignments, stack
+operations `add`/`sub`/`drop`, `osc phase=free`, `lp12` pre/post-bus filters,
+octave unison `transpose`, `ringmod`, `compress`, `phaser` frequency bounds,
+`delay type=cross`, and resonant `chorus`).
 
 ## Instrument blocks
 
