@@ -1,7 +1,13 @@
 //! Band-limited oscillator with split detune, thru-zero FM, hard sync, PWM,
 //! and deterministic noise.
 
-use crate::util::{splitmix64, wrap_unit};
+use crate::dsp::{
+    collect_params, mod_or_default, pop_frame, CompileCtx, DspProcessor, DspSpec, EnvEffect, Frame,
+    InstanceCtx, ModId, ProcessCtx,
+};
+use crate::error::{Error, Result};
+use crate::params::midi_to_freq;
+use crate::util::{hash_unit, seed64, splitmix64, wrap_unit};
 
 /// Oscillator waveform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,8 +160,7 @@ impl Osc {
         } else {
             let p_hi = wrap_unit(self.phase_hi + fm_offset);
             let p_lo = wrap_unit(self.phase_lo + fm_offset);
-            let value =
-                0.5 * (self.wave_value(p_hi, dt_hi, pw) + self.wave_value(p_lo, dt_lo, pw));
+            let value = 0.5 * (self.wave_value(p_hi, dt_hi, pw) + self.wave_value(p_lo, dt_lo, pw));
             self.phase_hi = wrap_unit(self.phase_hi + dt_hi);
             self.phase_lo = wrap_unit(self.phase_lo + dt_lo);
             value
@@ -200,14 +205,191 @@ impl Osc {
                 // +1 peak (`p = 0.25`, slope change `-8`) and add at the -1
                 // trough (`p = 0.75`, slope change `+8`) to round both corners.
                 let slope_change = 8.0 * dt;
-                let value = naive_tri(p)
-                    - poly_blamp(wrap_unit(p - 0.25), dt) * slope_change
+                let value = naive_tri(p) - poly_blamp(wrap_unit(p - 0.25), dt) * slope_change
                     + poly_blamp(wrap_unit(p - 0.75), dt) * slope_change;
                 value.clamp(-1.0, 1.0)
             }
             OscWave::Noise => unreachable!("noise is handled before wave_value"),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct OscSpec {
+    wave: OscWave,
+    pitch: ModId,
+    pw: ModId,
+    detune: ModId,
+    phase: f64,
+    free: bool,
+    sync: ModId,
+    sync_pitch: ModId,
+    seed: i64,
+    fm: Option<ModId>,
+    node_index: u64,
+    line: usize,
+}
+
+impl DspSpec for OscSpec {
+    fn stack_effect(&self) -> (i64, i64) {
+        if self.fm.is_some() {
+            (1, 0)
+        } else {
+            (0, 1)
+        }
+    }
+
+    fn env_effect(&self) -> EnvEffect {
+        if self.fm.is_some() {
+            EnvEffect::ReplaceEmpty
+        } else {
+            EnvEffect::PushEmpty
+        }
+    }
+
+    fn instantiate(&self, ctx: &InstanceCtx) -> Box<dyn DspProcessor> {
+        let initial = if self.free {
+            hash_unit(
+                self.seed,
+                ctx.voice_index,
+                ctx.unison_index,
+                self.node_index,
+            )
+        } else {
+            self.phase
+        };
+        // Unison sub-voice phase offsets every oscillator in the voice.
+        let initial = (initial + ctx.phase_offset).rem_euclid(1.0);
+        let state = Osc::new(
+            self.wave,
+            ctx.sr,
+            initial,
+            seed64(
+                self.seed,
+                ctx.voice_index,
+                ctx.unison_index,
+                self.node_index,
+            ),
+        );
+        Box::new(OscProcessor { spec: *self, state })
+    }
+}
+
+struct OscProcessor {
+    spec: OscSpec,
+    state: Osc,
+}
+
+impl DspProcessor for OscProcessor {
+    fn process(&mut self, stack: &mut Vec<Frame>, ctx: &ProcessCtx) -> Result<()> {
+        let line = self.spec.line;
+        let mod_mono = match self.spec.fm {
+            Some(_) => {
+                let modulator = pop_frame(stack, line)?;
+                0.5 * (modulator[0] + modulator[1])
+            }
+            None => 0.0,
+        };
+        let pitch = ctx.eval_mod(self.spec.pitch, line)?;
+        let pw = ctx.eval_mod(self.spec.pw, line)?.clamp(0.01, 0.99);
+        let detune = ctx.eval_mod(self.spec.detune, line)?.max(0.0);
+        let fm_index = match self.spec.fm {
+            Some(id) => ctx.eval_mod(id, line)?,
+            None => 0.0,
+        };
+        let sync = ctx.eval_mod(self.spec.sync, line)? != 0.0;
+        let freq = midi_to_freq(pitch.clamp(0.0, 127.0));
+        let sync_freq = if sync {
+            let sync_pitch = ctx.eval_mod(self.spec.sync_pitch, line)?;
+            midi_to_freq(sync_pitch.clamp(0.0, 127.0))
+        } else {
+            0.0
+        };
+        let value = self
+            .state
+            .process(freq, detune, pw, fm_index, mod_mono, sync, sync_freq);
+        stack.push([value, value]);
+        Ok(())
+    }
+}
+
+pub fn compile(
+    params: &[(String, String)],
+    line: usize,
+    ctx: &mut dyn CompileCtx,
+) -> Result<Box<dyn DspSpec>> {
+    let map = collect_params(
+        params,
+        &[
+            "wave",
+            "pitch",
+            "pw",
+            "detune",
+            "phase",
+            "fm",
+            "sync",
+            "sync.pitch",
+            "seed",
+        ],
+        line,
+    )?;
+    let has_fm = map.contains_key("fm");
+    if has_fm {
+        ctx.require_stack(1, line, "osc")?;
+    }
+    let wave = match map.get("wave") {
+        Some(value) => {
+            let expanded = ctx.expand_plain(value, line)?;
+            OscWave::parse(&expanded)
+                .ok_or_else(|| Error::at(line, format!("unknown oscillator wave '{}'", expanded)))?
+        }
+        None => OscWave::Sine,
+    };
+    let pitch = match map.get("pitch") {
+        Some(value) => ctx.mod_signal(value, line, true)?,
+        None => ctx.default_voice_pitch(line)?,
+    };
+    let pw = mod_or_default(ctx, &map, "pw", 0.5, line, false)?;
+    let detune = mod_or_default(ctx, &map, "detune", 0.0, line, false)?;
+    let (phase, free) = match map.get("phase") {
+        Some(value) => {
+            let expanded = ctx.expand_plain(value, line)?;
+            if expanded == "free" {
+                (0.0, true)
+            } else {
+                (ctx.parse_scalar(&expanded, line)?.rem_euclid(1.0), false)
+            }
+        }
+        None => (0.0, false),
+    };
+    let sync = mod_or_default(ctx, &map, "sync", 0.0, line, false)?;
+    let sync_pitch = match map.get("sync.pitch") {
+        Some(value) => ctx.mod_signal(value, line, true)?,
+        None => ctx.default_voice_pitch(line)?,
+    };
+    let seed = match map.get("seed") {
+        Some(value) => ctx.integer(value, line)?,
+        None => 0,
+    };
+    let fm = match map.get("fm") {
+        Some(value) => Some(ctx.mod_signal(value, line, false)?),
+        None => None,
+    };
+    let node_index = ctx.node_index();
+    Ok(Box::new(OscSpec {
+        wave,
+        pitch,
+        pw,
+        detune,
+        phase,
+        free,
+        sync,
+        sync_pitch,
+        seed,
+        fm,
+        node_index,
+        line,
+    }))
 }
 
 #[cfg(test)]
@@ -245,8 +427,6 @@ mod tests {
 
     #[test]
     fn sine_matches_a_reference() {
-        // With no detune, `sine` is `sin(2π * phase)` with phase advancing
-        // `freq / sr` per sample.
         let sr = 48000.0;
         let freq = 1000.0;
         let mut osc = Osc::new(OscWave::Sine, sr, 0.0, 0);
@@ -300,8 +480,6 @@ mod tests {
 
     #[test]
     fn tri_polyblamp_rounds_corners_instead_of_clipping() {
-        // At `p = 0.25` with `dt = 0.05`, PolyBLAMP rounds the peak downward
-        // to `1.0 - (8/3) * dt`, rather than overshooting and clipping at 1.0.
         let mut osc = Osc::new(OscWave::Tri, 100.0, 0.25, 0);
         let peak = osc.process(5.0, 0.0, 0.5, 0.0, 0.0, false, 5.0);
         let expected = 1.0 - (8.0 / 3.0) * 0.05;

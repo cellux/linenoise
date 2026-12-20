@@ -176,7 +176,7 @@ impl LfoShape {
 
     /// Evaluate the bipolar waveform at `total_cycles` for `seed`.
     ///
-    /// Shared by the stateless [`LfoRecipe`] and the stateful `dsp::cv::Lfo`
+    /// Shared by the stateless [`LfoRecipe`] and the stateful `dsp::lfo::Lfo`
     /// block word so both use identical formulas.
     pub fn value(self, seed: i64, total_cycles: f64) -> f64 {
         match self {

@@ -1,6 +1,10 @@
 //! Zero-delay-feedback (TPT / Cytomic) state-variable filter.
 
-use crate::dsp::{saturate_frame, Frame};
+use crate::dsp::{
+    collect_params, mod_or_default, pop_frame, saturate_frame, CompileCtx, DspProcessor, DspSpec,
+    Frame, InstanceCtx, ModId, ProcessCtx,
+};
+use crate::error::{Error, Result};
 
 /// Filter topology.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +139,90 @@ fn coefficients(g: f64, k: f64) -> (f64, f64, f64) {
     (a1, a2, a3)
 }
 
+#[derive(Debug, Clone, Copy)]
+struct FilterSpec {
+    typ: FilterType,
+    freq: ModId,
+    q: ModId,
+    drive: ModId,
+    track: Option<ModId>,
+    line: usize,
+}
+
+impl DspSpec for FilterSpec {
+    fn instantiate(&self, ctx: &InstanceCtx) -> Box<dyn DspProcessor> {
+        Box::new(FilterProcessor {
+            spec: *self,
+            state: Svf::new(ctx.sr),
+        })
+    }
+}
+
+struct FilterProcessor {
+    spec: FilterSpec,
+    state: Svf,
+}
+
+impl DspProcessor for FilterProcessor {
+    fn process(&mut self, stack: &mut Vec<Frame>, ctx: &ProcessCtx) -> Result<()> {
+        let line = self.spec.line;
+        let cutoff = ctx.eval_mod(self.spec.freq, line)?;
+        let q = ctx.eval_mod(self.spec.q, line)?.clamp(0.5, 20.0);
+        let drive = ctx.eval_mod(self.spec.drive, line)?.clamp(0.0, 1.0);
+        let tracked = if let Some(id) = self.spec.track {
+            let track = ctx.eval_mod(id, line)?;
+            if track != 0.0 {
+                cutoff * 2f64.powf(((ctx.voice_pitch(line)? - 60.0) / 12.0) * track)
+            } else {
+                cutoff
+            }
+        } else {
+            cutoff
+        };
+        let fc = tracked.clamp(20.0, 0.45 * ctx.sample_rate());
+        let input = pop_frame(stack, line)?;
+        stack.push(self.state.process(input, fc, q, drive, self.spec.typ));
+        Ok(())
+    }
+}
+
+pub fn compile(
+    params: &[(String, String)],
+    line: usize,
+    ctx: &mut dyn CompileCtx,
+) -> Result<Box<dyn DspSpec>> {
+    let map = collect_params(params, &["type", "freq", "q", "drive", "track"], line)?;
+    ctx.require_stack(1, line, "filter")?;
+    let typ = match map.get("type") {
+        Some(value) => {
+            let expanded = ctx.expand_plain(value, line)?;
+            FilterType::parse(&expanded)
+                .ok_or_else(|| Error::at(line, format!("unknown filter type '{}'", expanded)))?
+        }
+        None => FilterType::Lp24,
+    };
+    let freq = mod_or_default(ctx, &map, "freq", 2000.0, line, false)?;
+    let q = mod_or_default(ctx, &map, "q", std::f64::consts::FRAC_1_SQRT_2, line, false)?;
+    let drive = mod_or_default(ctx, &map, "drive", 0.0, line, false)?;
+    let track = match map.get("track") {
+        Some(value) => {
+            if ctx.in_post() {
+                return Err(Error::at(line, "filter track is not allowed after bus"));
+            }
+            Some(ctx.mod_signal(value, line, false)?)
+        }
+        None => None,
+    };
+    Ok(Box::new(FilterSpec {
+        typ,
+        freq,
+        q,
+        drive,
+        track,
+        line,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,7 +231,6 @@ mod tests {
         (samples.iter().map(|s| s * s).sum::<f64>() / samples.len() as f64).sqrt()
     }
 
-    /// Feed a sine at `freq` and return the output RMS of the left channel.
     fn response(typ: FilterType, cutoff: f64, q: f64, freq: f64) -> f64 {
         let sr = 48000.0;
         let mut filter = Svf::new(sr);
@@ -201,7 +288,6 @@ mod tests {
 
     #[test]
     fn resonance_boosts_without_blowing_up() {
-        // A resonant lowpass at its cutoff exceeds unity but stays finite.
         let quiet = response(
             FilterType::Lp24,
             1000.0,
