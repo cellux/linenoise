@@ -137,11 +137,11 @@ pub fn to_u16(sample: f64) -> u16 {
 
 /// Shared state between the audio callback, the error callback, and the waiter.
 struct PlaybackState {
-    /// Mono float samples in `[-1.0, 1.0]`.
+    /// Channel-interleaved float samples in `[-1.0, 1.0]`.
     samples: Vec<f64>,
-    /// Output channel count; one mono sample becomes one frame.
+    /// Output channel count; one frame consumes `channels` samples.
     channels: usize,
-    /// Index of the next mono sample to submit.
+    /// Index of the next interleaved sample to submit.
     position: usize,
     /// Set once playback has stopped, whether drained or cancelled.
     stopped: bool,
@@ -155,7 +155,7 @@ type Shared = Arc<(Mutex<PlaybackState>, Condvar)>;
 
 /// Start `render` on the default output device as a cancellable session.
 pub fn start_session(render: Render) -> Result<CpalSession> {
-    let frame_count = render.samples.len();
+    let frame_count = render.samples.len() / render.channels as usize;
     let sample_rate = render.sample_rate;
 
     let host = cpal::default_host();
@@ -335,8 +335,8 @@ where
         .map_err(|e| Error::new(format!("cannot build audio stream: {}", e)))
 }
 
-/// Drain one mono sample per output frame into `data`, duplicating into every
-/// channel of a frame. Once the samples run out, remaining frames are silence.
+/// Drain one interleaved sample per output channel into `data`. Once the
+/// samples run out, remaining frames are silence.
 ///
 /// When cancellation has been requested, the buffer is filled with silence and
 /// no more samples are consumed. Returns `true` when playback should stop:
@@ -356,18 +356,17 @@ where
     }
 
     let started_exhausted = state.position >= state.samples.len();
-    let channels = state.channels;
+    let channels = state.channels.max(1);
     for frame in data.chunks_mut(channels) {
-        let value = if state.position < state.samples.len() {
-            let sample = state.samples[state.position];
-            state.position += 1;
-            sample
-        } else {
-            0.0
-        };
-        let converted = convert(value);
         for slot in frame.iter_mut() {
-            *slot = converted;
+            let value = if state.position < state.samples.len() {
+                let sample = state.samples[state.position];
+                state.position += 1;
+                sample
+            } else {
+                0.0
+            };
+            *slot = convert(value);
         }
     }
     started_exhausted
@@ -486,15 +485,16 @@ mod tests {
     }
 
     #[test]
-    fn drains_frames_in_order_and_duplicates_stereo() {
-        let mut state = state(vec![0.25, -0.5, 1.0], 2);
-        let mut data = [0i16; 6]; // Three stereo frames.
+    fn drains_interleaved_stereo_frames() {
+        // Three interleaved stereo frames: L0 R0 L1 R1 L2 R2.
+        let mut state = state(vec![0.25, -0.5, 1.0, -1.0, 0.5, -0.5], 2);
+        let mut data = [0i16; 6];
 
         let exhausted = fill_frames(&mut data, &mut state, &to_i16);
 
         assert!(!exhausted);
-        assert_eq!(data, [8192, 8192, -16384, -16384, 32767, 32767]);
-        assert_eq!(state.position, 3);
+        assert_eq!(data, [8192, -16384, 32767, -32768, 16384, -16384]);
+        assert_eq!(state.position, 6);
     }
 
     #[test]

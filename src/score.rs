@@ -18,8 +18,44 @@
 use crate::error::{Error, Result};
 use crate::util::is_identifier;
 
-const COMMANDS: &[&str] = &["sine"];
-const SIGNAL_CONSTRUCTORS: &[&str] = &["adsr", "slide"];
+const SIGNAL_CONSTRUCTORS: &[&str] = &["adsr", "slide", "lfo"];
+
+/// Built-in command and DSP/stack word names that cannot name a block.
+pub const RESERVED_WORDS: &[&str] = &[
+    "sine", "bus", "dup", "drop", "swap", "over", "rot", "add", "sub", "mul", "mix", "gain", "osc",
+    "filter", "distort", "crush", "phaser", "ringmod", "compress", "eq", "pan", "delay", "chorus",
+];
+
+/// Score/timing builtins that may not be bound on block-local assignment lines
+/// or passed as sub-block call arguments.
+const TIMING_BUILTINS: &[&str] = &[
+    "sr", "ch", "bits", "bpm", "step", "scale", "root", "mode", "dur", "tie", "degree",
+];
+
+/// A user-defined stack block: a named, reusable sequence of assignment and
+/// word-invocation lines.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Block {
+    pub line: usize,
+    pub name: String,
+    pub body: Vec<BlockLine>,
+}
+
+/// One line of a block body.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BlockLine {
+    /// One or more `NAME=VALUE` local helper variables, visible to later lines.
+    Assign {
+        line: usize,
+        assignments: Vec<(String, String)>,
+    },
+    /// `WORD [NAME=VALUE ...]`, invoking a built-in DSP word or sub-block.
+    Word {
+        line: usize,
+        word: String,
+        params: Vec<(String, String)>,
+    },
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Command {
@@ -50,6 +86,8 @@ pub enum Statement {
     },
     /// `:[PREFIX] COMMAND [NAME=VALUE ...]`.
     Command(Command),
+    /// A bare `NAME:` stack-block definition.
+    Block(Block),
 }
 
 /// One item in the parsed source stream.
@@ -123,20 +161,25 @@ fn strip_continuation(line: &str) -> Option<&str> {
 pub fn parse(source: &str) -> Result<Vec<Item>> {
     let lines = fold_lines(source)?;
     let mut items = Vec::new();
-    for (raw, line) in &lines {
+    let mut index = 0;
+    while index < lines.len() {
+        let (raw, line) = &lines[index];
         let line = *line;
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             if !matches!(items.last(), Some(Item::Separator)) {
                 items.push(Item::Separator);
             }
+            index += 1;
             continue;
         }
         if trimmed.starts_with('#') {
+            index += 1;
             continue;
         }
         if trimmed == "/" {
             items.push(Item::SelectionStart);
+            index += 1;
             continue;
         }
         if trimmed == "." {
@@ -147,6 +190,7 @@ pub fn parse(source: &str) -> Result<Vec<Item>> {
             items.push(Item::Statement(Statement::Command(parse_command(
                 body, line,
             )?)));
+            index += 1;
             continue;
         }
         if let Some(colon) = trimmed.find(':') {
@@ -163,6 +207,7 @@ pub fn parse(source: &str) -> Result<Vec<Item>> {
                         name: name.to_string(),
                         value,
                     }));
+                    index += 1;
                     continue;
                 }
                 if let Some(name) = head.strip_prefix('~') {
@@ -187,22 +232,179 @@ pub fn parse(source: &str) -> Result<Vec<Item>> {
                             return Err(Error::at(line, "empty signal declaration"));
                         }
                     }
+                    index += 1;
                     continue;
                 }
-                // A bare `NAME:` definition is reserved for future
-                // instrument/effect blocks. Slots and signals are sigiled.
+                if value.is_empty() {
+                    // A bare `NAME:` with an empty remainder defines a block.
+                    let (block, next) = parse_block(&lines, index, head, line)?;
+                    items.push(Item::Statement(Statement::Block(block)));
+                    index = next;
+                    continue;
+                }
+                // A non-empty bare colon definition keeps the old diagnostic.
                 return Err(Error::at(
                     line,
                     format!(
-                        "bare colon definition '{}:' is not allowed; use '&{}:' for a sequence slot or '~{}:' for a time-varying signal",
-                        head, head, head
+                        "bare colon definition '{}:' is not allowed; use '&{}:' for a sequence slot, '~{}:' for a signal, or '{}:' with an empty body for a block",
+                        head, head, head, head
                     ),
                 ));
             }
         }
         items.push(Item::Statement(parse_settings(trimmed, line)?));
+        index += 1;
     }
     Ok(items)
+}
+
+/// The head of a colon definition whose colon precedes any `=`, if any.
+fn is_bare_colon(trimmed: &str) -> Option<&str> {
+    match trimmed.find(':') {
+        Some(colon) if trimmed.find('=').is_none_or(|equals| colon < equals) => {
+            Some(&trimmed[..colon])
+        }
+        _ => None,
+    }
+}
+
+/// Parse a `NAME:` block header at `header_index` and its body lines.
+///
+/// Leading blank and comment lines are skipped. The body runs across
+/// consecutive non-blank lines (`#` comments do not end it) until a blank line,
+/// a selection marker, or EOF. Returns the block and the index of the first
+/// line after it.
+fn parse_block(
+    lines: &[(String, usize)],
+    header_index: usize,
+    name: &str,
+    header_line: usize,
+) -> Result<(Block, usize)> {
+    if !is_identifier(name) {
+        return Err(Error::at(
+            header_line,
+            format!("invalid block name '{}'", name),
+        ));
+    }
+    if RESERVED_WORDS.contains(&name) {
+        return Err(Error::at(
+            header_line,
+            format!("'{}' is a reserved word and cannot name a block", name),
+        ));
+    }
+    let empty = || Error::at(header_line, "empty block definition");
+    let mut index = header_index + 1;
+    while index < lines.len() {
+        let trimmed = lines[index].0.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            index += 1;
+            continue;
+        }
+        break;
+    }
+    if index >= lines.len() {
+        return Err(empty());
+    }
+    let first = lines[index].0.trim();
+    if first == "/"
+        || first == "."
+        || first.starts_with(':')
+        || first.starts_with('&')
+        || first.starts_with('~')
+        || is_bare_colon(first).is_some()
+    {
+        return Err(empty());
+    }
+    let mut body = Vec::new();
+    while index < lines.len() {
+        let (raw, line) = &lines[index];
+        let line = *line;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        if trimmed.starts_with('#') {
+            index += 1;
+            continue;
+        }
+        if trimmed == "/" || trimmed == "." {
+            break;
+        }
+        body.push(parse_block_line(trimmed, line)?);
+        index += 1;
+    }
+    Ok((
+        Block {
+            line: header_line,
+            name: name.to_string(),
+            body,
+        },
+        index,
+    ))
+}
+
+/// Parse one non-blank, non-comment block body line.
+fn parse_block_line(trimmed: &str, line: usize) -> Result<BlockLine> {
+    if trimmed.starts_with(':') || trimmed.starts_with('&') || trimmed.starts_with('~') {
+        return Err(Error::at(
+            line,
+            "commands, slots, and signals are not allowed inside a block",
+        ));
+    }
+    if is_bare_colon(trimmed).is_some() {
+        return Err(Error::at(
+            line,
+            "colon definitions are not allowed inside a block",
+        ));
+    }
+    let mut tokens = trimmed.split_whitespace();
+    let first = tokens.next().expect("a non-empty line has a token");
+    if first.contains('=') {
+        let Statement::Settings { assignments, .. } = parse_settings(trimmed, line)? else {
+            unreachable!("parse_settings always yields settings")
+        };
+        for (name, _) in &assignments {
+            check_block_binding(name, line)?;
+        }
+        return Ok(BlockLine::Assign { line, assignments });
+    }
+    if !is_identifier(first) {
+        return Err(Error::at(line, format!("invalid block word '{}'", first)));
+    }
+    let mut params = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for token in tokens {
+        let (name, value) = token
+            .split_once('=')
+            .ok_or_else(|| Error::at(line, format!("expected NAME=VALUE, found '{}'", token)))?;
+        if !is_identifier(name) || value.is_empty() {
+            return Err(Error::at(line, format!("invalid parameter '{}'", token)));
+        }
+        if seen.contains(&name) {
+            return Err(Error::at(line, format!("duplicate parameter '{}'", name)));
+        }
+        seen.push(name);
+        if !RESERVED_WORDS.contains(&first) {
+            check_block_binding(name, line)?;
+        }
+        params.push((name.to_string(), value.to_string()));
+    }
+    Ok(BlockLine::Word {
+        line,
+        word: first.to_string(),
+        params,
+    })
+}
+
+/// Reject score/timing builtins as block-local bindings or call arguments.
+fn check_block_binding(name: &str, line: usize) -> Result<()> {
+    if TIMING_BUILTINS.contains(&name) {
+        return Err(Error::at(
+            line,
+            format!("'{}' cannot be bound inside a block", name),
+        ));
+    }
+    Ok(())
 }
 
 fn parse_settings(text: &str, line: usize) -> Result<Statement> {
@@ -249,8 +451,8 @@ fn parse_command(body: &str, line: usize) -> Result<Command> {
     let name = parts
         .next()
         .ok_or_else(|| Error::at(line, "empty command after ':'"))?;
-    if !COMMANDS.contains(&name) {
-        return Err(Error::at(line, format!("unknown command '{}'", name)));
+    if !is_identifier(name) {
+        return Err(Error::at(line, format!("invalid command name '{}'", name)));
     }
 
     let mut params = Vec::new();
@@ -459,7 +661,9 @@ mod tests {
         assert!(parse_command("123sine", 1).is_err());
         assert!(parse_command("123", 1).is_err());
         assert!(parse_command("sine", 1).is_err());
-        assert!(parse_command("sinex", 1).is_err());
+        // Any identifier is accepted as a command name; an unknown name is
+        // reported by the evaluator, not the parser.
+        assert_eq!(parse_command(" sinex", 1).unwrap().name, "sinex");
 
         // Arbitrary helper parameters are accepted; malformed ones are not.
         let helpers = parse_command(" sine helper=1", 1).unwrap();
@@ -596,12 +800,7 @@ mod tests {
 
     #[test]
     fn bare_colon_definitions_are_rejected() {
-        for source in [
-            "0: 0123\n",
-            "env: adsr attack=0s:lin\n",
-            "pad:\n",
-            "foo: 1\n",
-        ] {
+        for source in ["0: 0123\n", "env: adsr attack=0s:lin\n", "foo: 1\n"] {
             let err = parse(source).unwrap_err();
             assert_eq!(err.line, Some(1), "source {source:?}");
             assert!(
@@ -610,6 +809,108 @@ mod tests {
                 err.message
             );
         }
+        // A bare `NAME:` header with no body is an empty block definition.
+        let err = parse("pad:\n").unwrap_err();
+        assert_eq!(err.line, Some(1));
+        assert!(err.message.contains("empty block definition"));
+    }
+
+    #[test]
+    fn block_headers_and_bodies_parse() {
+        let items = parse("foo:\n\n# comment\nosc wave=saw\ndup\ngain level=$amp\n").unwrap();
+        assert_eq!(items.len(), 1);
+        let Item::Statement(Statement::Block(block)) = &items[0] else {
+            panic!("expected block, got {:?}", items[0]);
+        };
+        assert_eq!(block.name, "foo");
+        assert_eq!(
+            block.body,
+            vec![
+                BlockLine::Word {
+                    line: 4,
+                    word: "osc".to_string(),
+                    params: vec![("wave".to_string(), "saw".to_string())],
+                },
+                BlockLine::Word {
+                    line: 5,
+                    word: "dup".to_string(),
+                    params: Vec::new(),
+                },
+                BlockLine::Word {
+                    line: 6,
+                    word: "gain".to_string(),
+                    params: vec![("level".to_string(), "$amp".to_string())],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn block_local_assignments_and_comments_do_not_end_the_block() {
+        let items = parse("foo:\np=$pitch-12 q=2\n\n: sine\n").unwrap();
+        // The blank line after the assignments ends the block.
+        assert_eq!(items.len(), 3);
+        let Item::Statement(Statement::Block(block)) = &items[0] else {
+            panic!("expected block");
+        };
+        assert_eq!(
+            block.body,
+            vec![BlockLine::Assign {
+                line: 2,
+                assignments: vec![
+                    ("p".to_string(), "$pitch-12".to_string()),
+                    ("q".to_string(), "2".to_string()),
+                ],
+            }]
+        );
+        assert_eq!(items[1], Item::Separator);
+    }
+
+    #[test]
+    fn blocks_reject_reserved_names_and_timing_bindings() {
+        for name in ["sine", "osc", "bus", "dup", "delay"] {
+            let err = parse(&format!("{name}:\nosc\n")).unwrap_err();
+            assert!(
+                err.message.contains("reserved word"),
+                "{name}: {}",
+                err.message
+            );
+        }
+        let err = parse("foo:\nbpm=120\nosc\n").unwrap_err();
+        assert!(err.message.contains("cannot be bound"), "{}", err.message);
+        let err = parse("foo:\nog sub=1 step=1b\n").unwrap_err();
+        assert!(err.message.contains("cannot be bound"), "{}", err.message);
+        // `pitch` and `amp` are allowed as block-local helper names, and
+        // built-in DSP words may use their own parameters such as `crush bits=8`.
+        assert!(parse("foo:\npitch=1 amp=2\ncrush bits=8\nosc\n").is_ok());
+        assert!(parse("foo:\nbits=8\nosc\n").is_err());
+    }
+
+    #[test]
+    fn blocks_are_delimited_by_top_level_statements() {
+        for source in [
+            "foo:\n\n: sine\n",
+            "foo:\n\n/\n",
+            "foo:\n\nbar:\nosc\n",
+            "foo:\n\n&s: 1\n",
+            "foo:\n\n~e: adsr attack=0s:lin decay=0s:lin sustain=0 release=0s:lin\n",
+            "foo:\n",
+        ] {
+            let err = parse(source).unwrap_err();
+            assert!(
+                err.message.contains("empty block definition"),
+                "source {source:?}: {}",
+                err.message
+            );
+        }
+    }
+
+    #[test]
+    fn block_bodies_reject_commands_and_nested_headers() {
+        assert!(parse("foo:\n: sine\n").is_err());
+        assert!(parse("foo:\n&s: 1\n").is_err());
+        assert!(parse("foo:\n~e: adsr attack=0s:lin\n").is_err());
+        assert!(parse("foo:\nbar:\n").is_err());
     }
 
     #[test]

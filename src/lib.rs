@@ -4,6 +4,7 @@
 pub mod app;
 pub mod builtin;
 pub mod cli;
+pub mod dsp;
 pub mod error;
 pub mod eval;
 pub mod expr;

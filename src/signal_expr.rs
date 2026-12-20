@@ -17,7 +17,7 @@ use crate::error::{Error, Result};
 use crate::expr::Expr;
 use crate::params::try_parse_note_literal;
 use crate::signal::SlideDir;
-use crate::util::is_identifier_byte;
+use crate::util::scan_identifier;
 
 /// A parsed signal expression before signal declarations are resolved.
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +34,10 @@ pub enum RawSignalExpr {
         dir: SlideDir,
         target: Expr,
     },
+    /// Internal synthetic binding for a block's voice pitch track.
+    VoicePitch,
+    /// Internal synthetic binding for a block's voice amp track.
+    VoiceAmp,
     Neg(Box<RawSignalExpr>),
     Add(Box<RawSignalExpr>, Box<RawSignalExpr>),
     Sub(Box<RawSignalExpr>, Box<RawSignalExpr>),
@@ -51,7 +55,10 @@ impl RawSignalExpr {
 
     fn collect_slots(&self, out: &mut Vec<String>) {
         match self {
-            RawSignalExpr::Num(_) | RawSignalExpr::Signal(_) => {}
+            RawSignalExpr::Num(_)
+            | RawSignalExpr::Signal(_)
+            | RawSignalExpr::VoicePitch
+            | RawSignalExpr::VoiceAmp => {}
             RawSignalExpr::Slot(name) => {
                 if !out.contains(name) {
                     out.push(name.clone());
@@ -229,6 +236,23 @@ impl Parser<'_> {
                     _ => Ok(RawSignalExpr::Signal(name)),
                 }
             }
+            Some(0x01) => {
+                // Internal synthetic voice binding produced by block expansion:
+                // `\x01p` is the voice pitch track, `\x01a` the voice amp
+                // track. These are never writable from `.ln` syntax.
+                self.pos += 1;
+                match self.peek() {
+                    Some(b'p') => {
+                        self.pos += 1;
+                        Ok(RawSignalExpr::VoicePitch)
+                    }
+                    Some(b'a') => {
+                        self.pos += 1;
+                        Ok(RawSignalExpr::VoiceAmp)
+                    }
+                    _ => Err(Error::at(self.line, "invalid internal signal reference")),
+                }
+            }
             Some(b'$') => Err(Error::at(
                 self.line,
                 "'$' introduces a variable that must be expanded before expression parsing",
@@ -266,12 +290,9 @@ impl Parser<'_> {
 
     fn parse_identifier(&mut self, message: &str) -> Result<String> {
         let start = self.pos;
-        while self.peek().is_some_and(is_identifier_byte) {
-            self.pos += 1;
-        }
-        if self.pos == start {
-            return Err(Error::at(self.line, message));
-        }
+        let end =
+            scan_identifier(self.bytes, start).ok_or_else(|| Error::at(self.line, message))?;
+        self.pos = end;
         Ok(String::from_utf8_lossy(&self.bytes[start..self.pos]).into_owned())
     }
 
@@ -332,7 +353,10 @@ fn to_scalar_expr(raw: &RawSignalExpr, line: usize) -> Result<Expr> {
             Box::new(to_scalar_expr(a, line)?),
             Box::new(to_scalar_expr(b, line)?),
         )),
-        RawSignalExpr::Signal(_) | RawSignalExpr::Slide { .. } => Err(Error::at(
+        RawSignalExpr::Signal(_)
+        | RawSignalExpr::Slide { .. }
+        | RawSignalExpr::VoicePitch
+        | RawSignalExpr::VoiceAmp => Err(Error::at(
             line,
             "a signal reference is not allowed inside a slide target",
         )),
@@ -363,6 +387,22 @@ mod tests {
         );
         assert_eq!(parse("&a").slots(), vec!["a"]);
         assert_eq!(parse("1/4"), RawSignalExpr::Div(num(1.0), num(4.0)));
+    }
+
+    #[test]
+    fn dotted_slot_and_signal_names_scan_fully() {
+        assert_eq!(parse("&o1.env").slots(), vec!["o1.env"]);
+        assert_eq!(
+            parse("~lfo1.rate"),
+            RawSignalExpr::Signal("lfo1.rate".to_string())
+        );
+        // `&a.b+1` is `(&a.b) + 1`, so `-`/`.` arithmetic stays unambiguous.
+        assert_eq!(
+            parse("&a.b+1"),
+            RawSignalExpr::Add(Box::new(RawSignalExpr::Slot("a.b".to_string())), num(1.0))
+        );
+        assert!(parse_signal_expr("&.a", false, 1).is_err());
+        assert!(parse_signal_expr("&a.", false, 1).is_err());
     }
 
     #[test]

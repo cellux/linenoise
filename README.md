@@ -123,9 +123,12 @@ tempo=90 root=C4
 ```
 
 Assignments are processed left to right; a later binding of the same name
-replaces an earlier one. Names are non-empty, case-sensitive identifiers over
-`[A-Za-z0-9_]+`; there is no length limit. Values are whitespace-free
-expressions. `bpm`, `step`, `sr`, `ch`, `bits`, `scale`, `root`, `mode`,
+replaces an earlier one. Names are non-empty, case-sensitive **dotted
+identifiers**: one or more `[A-Za-z0-9_]+` segments joined by single `.`
+characters (`o2.wave`, `sync.pitch`, `mel.ody`). Leading, trailing, and doubled
+dots are rejected, and `-` stays the subtraction operator, so `$pitch-12` is
+`($pitch) - 12` rather than a name. There is no length limit. Values are
+whitespace-free expressions. `bpm`, `step`, `sr`, `ch`, `bits`, `scale`, `root`, `mode`,
 `pitch`, `degree`, `transpose`, `amp`, `dur`, and `tie` are builtin names with
 the defaults below. Any other name is a user variable that stores its
 unevaluated source text and is recalled with `$NAME` (see
@@ -134,7 +137,7 @@ unevaluated source text and is recalled with `$NAME` (see
 | Name | Type | Scope | Default |
 |---|---|---|---|
 | `bpm` | number | global or local | `120` |
-| `step` | duration (`b`/`s`) | global or local | `1b` |
+| `step` | duration (`b`/`s`/`ms`) | global or local | `1b` |
 | `sr` | integer | global only | `48000` |
 | `ch` | integer | global only | `2` |
 | `bits` | integer | global only | `16` |
@@ -145,16 +148,16 @@ unevaluated source text and is recalled with `$NAME` (see
 | `degree` | integer | command only | unbound |
 | `transpose` | number | global or local | `0` |
 | `amp` | number | global or local | `1` |
-| `dur` | duration (`b`/`s`) | global or local | the per-note `step` |
+| `dur` | duration (`b`/`s`/`ms`) | global or local | the per-note `step` |
 | `tie` | base-36 truth | command only | `0` |
 
 - `bpm` is the tempo used to interpret beat durations. It may be changed
   between patterns and affects only later patterns.
 - `step` is the absolute duration from one note onset to the next, written as a
   typed duration expression. A duration literal carries a `b` (beats, using the
-  current BPM) or `s` (seconds) suffix; `step` may be a slot-backed sequence so
-  each note has its own interval. It may be changed between patterns and
-  affects only later patterns.
+  current BPM), `s` (seconds), or `ms` (milliseconds) suffix; `step` may be a
+  slot-backed sequence so each note has its own interval. It may be changed
+  between patterns and affects only later patterns.
 - `scale` selects the scale used by `degree` pitches (see below). It may be
   changed between patterns and affects only later patterns.
 - `root` is the absolute MIDI pitch of scale degree `0`. It accepts the same
@@ -295,6 +298,15 @@ amp=0.8
 Duplicate names in one command, unresolved references, and circular references
 are errors. They are reported when the containing value is consumed, with an
 evaluation backtrace naming the traversed assignment and reference lines.
+
+Two braced forms delimit the name and add a lazy default: `${name}` is
+identical to `$name`, while `${name=default}` expands `name` when it is bound in
+the scope chain (or has a builtin default) and otherwise expands `default` in
+the current scope. The default is evaluated only when it is needed, so a
+reference inside it that is shadowed by a bound `name` is harmless. Braces
+nest, so `${a=${b=1}}` works. Empty names (`${}`), empty defaults (`${a=}`), and
+an unclosed `${` are compile errors. Because `NAME=VALUE` splits at the first
+`=`, `wave=${o2.wave=saw}` is parameter `wave` with value `${o2.wave=saw}`.
 
 A local binding may override a global value for that command only, including
 `bpm`, `step`, `scale`, `root`, `mode`, `transpose`, `amp`, and `dur`. Builtin
@@ -453,8 +465,8 @@ recalled with `~NAME`:
 ```
 
 The first whitespace-separated token of the body must be a recognized
-constructor (`adsr` or `slide`); an empty body or an unknown constructor is a
-error at parse time. Signals share a namespace distinct from variables (`$`)
+constructor (`adsr`, `slide`, or `lfo`); an empty body or an unknown
+constructor is an error at parse time. Signals share a namespace distinct from variables (`$`)
 and slots (`&`), so a signal, a slot, and a variable may all be named `env`. A
 signal declaration is resolved in the current command scope when the command is
 prepared, and each voice instantiates independent signal state, so one envelope
@@ -508,6 +520,30 @@ materialized, so `1/0` fails even on a rest or zero-sample step; every division
 is also checked at each rendered sample, so `amp=0.5/~env` fails if `~env`
 reaches zero.
 
+#### LFOs
+
+An `lfo` signal is a stateless waveform driven by voice or score time. It
+requires a `shape` and exactly one of `rate` (in Hz after textual expansion,
+with an optional trailing lowercase `hz`) and `period` (a duration):
+
+```text
+~lfo1: lfo shape=sine rate=2hz phase=0 sync=key seed=0
+~lfo2: lfo shape=rand.smooth period=1/2b sync=free seed=42
+~trem: lfo shape=tri rate=6 sync=free
+~vib:  lfo shape=sine rate=5.5 sync=key
+```
+
+Shapes are `sine`, `tri`, `saw`, `square`, `rand.step`, and `rand.smooth`, all
+bipolar in `[-1.0, 1.0]`. `phase` is a cycle offset wrapped into `[0, 1)`,
+`seed` is an exact integer, and `sync` is `key` (restart with each voice) or
+`free` (run on score time, so it stays continuous across overlapping voices and
+sequential selected patterns while resetting at a `/` selection). `rand.step`
+and `rand.smooth` derive a deterministic value per integer cycle from
+`(seed, cycle)`, so evaluation is reproducible and O(1). Arguments must be
+constant scalars/durations: `&` slots and `~` signals are rejected. An LFO does
+not extend a voice's lifetime by itself, and using `<` or `>` slide syntax on
+an `lfo` signal is a compile error.
+
 ### Output
 
 The float mix must stay within `[-1.0, 1.0]` at every sample. If it does not,
@@ -517,8 +553,10 @@ never normalized or clipped automatically.
 ### WAV (`-o`)
 
 Valid samples are converted to signed 16-bit PCM (`-1.0` -> `-32768`,
-`+1.0` -> `32767`, `0` -> `0`) and written to the exact path supplied, mono or
-with the mono mix duplicated into two channels.
+`+1.0` -> `32767`, `0` -> `0`) and written to the exact path supplied. The
+render is true stereo: `ch=1` writes `0.5 * (L + R)` per frame, while `ch=2`
+writes interleaved `[L0, R0, L1, R1, ...]` samples, so pan, unison spread, and
+post-voice effects are reproduced rather than duplicated mono.
 
 ### Playback (default)
 
@@ -602,3 +640,119 @@ signal expressions: a compound `~glide<(C4+&notes)` pitch target, an independent
 
 `examples/multiline.ln` demonstrates backslash line continuation in a long
 command.
+
+## Instrument blocks
+
+A bare `NAME:` line whose remainder is empty defines a reusable **stack
+instrument block** (bare `NAME: VALUE` definitions remain an error). A block
+has a body of assignment and word-invocation lines, delimited by a blank line,
+a selection marker, or end of file:
+
+```text
+bass:
+osc wave=saw pitch=$pitch detune=4
+filter type=lp24 freq=600 q=2 drive=0.2
+gain level=$amp
+bus unison=2 detune=0.1 spread=0.6
+distort type=soft drive=0.3 level=0.9
+
+: bass pitch=C2 amp=0.3
+: bass pitch=G2 amp=0.3
+```
+
+Rules:
+
+- A block name is a dotted identifier and may not collide with a reserved
+  command or DSP word (`sine`, `bus`, `osc`, `filter`, `gain`, ...).
+- After `NAME:`, blank lines and `#` comments are skipped before the first body
+  line; the body then runs across consecutive non-blank lines until a blank
+  line, a `/` or `.` marker, or end of file. An empty body is an
+  `"empty block definition"` error.
+- A body line is either one or more `NAME=VALUE` local helper bindings or a
+  word line `WORD [NAME=VALUE ...]`. Commands (`:`), slots (`&`), signals
+  (`~`), and nested `NAME:` headers are rejected. Duplicate parameters on a
+  word line are errors.
+- Block definitions are global, must appear before a pattern or after a blank
+  line, mark the score as `seen_music = true` (so `sr`/`ch`/`bits` must precede
+  them), and may be redefined between patterns to affect later patterns only.
+- Bodies, stack depth, and recursion are validated lazily when a `: BLOCK`
+  command is prepared, so helper blocks may forward-reference one another.
+
+### Invoking a block
+
+Any identifier is accepted as a command name at parse time. `: sine` resolves
+to the built-in generator; `: BLOCKNAME ...` resolves to the current block
+definition and reports `unknown command '...'` if there is none. All standard
+command builtins (`bpm`, `step`, `scale`, `root`, `mode`, `pitch`, `degree`,
+`transpose`, `amp`, `dur`, `tie`) apply, along with arbitrary caller
+parameters:
+
+```text
+: bass degree=&line amp=0.25 filter.q=3 cutoff=500
+```
+
+Caller parameters are installed into the command scope like `: sine`. Inside
+the block, `$pitch` and `$amp` resolve to the command's compiled voice pitch
+(degree/pitch plus transpose) and amp tracks. They may appear in any pre-`bus`
+modulatable expression, including local helpers and sub-block arguments, but
+using them in a scalar parameter, a slide target, or any post-`bus` expression
+is a compile error. A block applies its own amplitude explicitly with
+`gain level=$amp`; the command's `amp` is not multiplied in automatically.
+
+### The stack, `bus`, and unison
+
+The block body is a stack program over stereo signals. Every DSP word has a
+fixed stack effect, checked statically when the block is invoked:
+
+| Word | Effect | Word | Effect |
+|---|---|---|---|
+| `dup` | `( a -- a a )` | `gain` | `( a -- out )`, `level` |
+| `drop` | `( a -- )` | `mix` | `( a b -- out )`, `balance` |
+| `swap` | `( a b -- b a )` | `add` / `sub` | `( a b -- out )` |
+| `over` | `( a b -- a b a )` | `mul` | `( a b -- out )` (ring mod) |
+| `rot` | `( a b c -- b c a )` | `osc` | `( -- sig )`, or `( mod -- sig )` with `fm` |
+
+A **voice block** has no `bus`: each untied note runs the whole body and its
+output is summed into the pattern. A **bus block** (`bus` must be depth 1, and
+at most once) closes the per-voice section, sums all voices (and unison
+sub-voices) into a command bus, and opens a post-bus section that must also
+leave one signal. `bus` parameters are `unison` (`1..16`, default `1`),
+`detune`, `spread` (`-1..1`), `phase`, `transpose`, and `tail` (default `10s`).
+Unison spreads sub-voice pitch by `u_k * detune / 2`, pans each sub-voice with a
+unity-preserving balance law at `u_k * spread` (where
+`u_k = 2k/(N-1) - 1`), offsets `k >= 1` by `transpose`, adds `k * phase / N` to
+each oscillator's initial phase, and scales each sub-voice by `1/N`.
+
+After the bus, a delay-bearing chain keeps running until both channels have
+been within `[-1e-5, 1e-5]` for `max(100ms, longest chain delay)` consecutive
+samples (or the `tail` ceiling is reached), and trailing silence is trimmed, so
+a short pluck can ring into a following pattern without being cut off.
+
+### DSP words
+
+| Word | Parameters (Mod unless noted) | Notes |
+|---|---|---|
+| `osc` | `wave` (Scalar: `sine`/`tri`/`saw`/`pulse`/`noise`), `pitch`, `pw`, `detune`, `phase` (Scalar, cycles or `free`), `fm`, `sync`, `sync.pitch`, `seed` (Scalar int) | Split-detuned, thru-zero FM, hard sync, PolyBLEP/PolyBLAMP anti-aliasing, deterministic noise |
+| `filter` | `type` (Scalar: `lp12`/`lp24`/`hp12`/`bp12`), `freq`, `q`, `drive`, `track` (pre-bus only) | ZDF TPT state-variable filter with saturation and key tracking |
+| `distort` | `type` (Scalar: `asym`/`soft`/`hard`), `drive`, `cutoff`, `level` | Waveshaper plus a 1-pole low-pass |
+| `crush` | `rate`, `bits`, `mix` | Sample-and-hold decimator and bit quantizer |
+| `phaser` | `stages` (Scalar: 1/2/4/6), `depth`, `rate`, `feedback`, `mix`, `freq.min`, `freq.max` (Scalar) | Quadrature stereo all-pass sweep |
+| `ringmod` | `freq`, `mix` | Built-in sine carrier |
+| `compress` | `threshold`, `ratio`, `attack`, `release` (Scalar durations), `level` | Stereo-linked peak compressor |
+| `eq` | `freq`, `gain`, `q`, `tone` | RBJ peaking biquad plus a cut-only tilt filter |
+| `pan` | `pos` | Unity-preserving balance law |
+| `delay` | `type` (Scalar: `stereo`/`cross`/`pingpong`), `time`, `spread` (Scalar durations), `feedback`, `tone`, `mix` | Interpolated tempo delay |
+| `chorus` | `voices` (Scalar: 1..4), `delay` (Scalar duration), `depth`, `rate`, `feedback`, `level` | Multi-voice chorus / flanger |
+
+Scalar parameters are constant (no `~` signals, `&` slots, or `$pitch`/`$amp`)
+and reject out-of-domain values; modulatable parameters accept a full signal
+expression and clamp smoothly so LFO and envelope modulation never aborts a
+render. Stability-critical `feedback` values reject out-of-range modulation:
+`delay feedback` must stay in `[0, 0.99]` and `phaser`/`chorus feedback` in
+`[-0.95, 0.95]`.
+
+`examples/synth1.ln` builds a complete Synth1-style instrument from a reusable
+`synth1:` block (dual oscillators, sub-oscillator split-detune, FM, hard sync,
+a resonant saturating key-tracked filter, an LFO vibrato and tremolo, unison
+with stereo spread, and distortion/EQ/pan/delay/chorus) and plays it across a
+multi-pattern, multi-voice score.

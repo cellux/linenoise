@@ -20,16 +20,12 @@ pub fn write(path: &Path, render: &Render) -> Result<()> {
     let result = (|| -> Result<()> {
         let mut writer = hound::WavWriter::create(&temporary, spec)
             .map_err(|e| Error::new(format!("cannot create '{}': {}", temporary.display(), e)))?;
+        // `Render.samples` is already channel-interleaved, so each value is
+        // written once regardless of the channel count.
         for &sample in &render.samples {
-            let pcm = to_i16(sample);
             writer
-                .write_sample(pcm)
+                .write_sample(to_i16(sample))
                 .map_err(|e| Error::new(format!("cannot write WAV data: {}", e)))?;
-            if render.channels == 2 {
-                writer
-                    .write_sample(pcm)
-                    .map_err(|e| Error::new(format!("cannot write WAV data: {}", e)))?;
-            }
         }
         writer
             .finalize()
@@ -111,9 +107,10 @@ mod tests {
     }
 
     #[test]
-    fn stereo_duplicates() {
+    fn stereo_is_written_interleaved() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("stereo.wav");
+        // One stereo frame `[L, R]`; already interleaved.
         let render = Render {
             samples: vec![0.25, -0.25],
             sample_rate: 8000,
@@ -122,6 +119,6 @@ mod tests {
         write(&path, &render).unwrap();
         let reader = hound::WavReader::open(&path).unwrap();
         let samples: Vec<i16> = reader.into_samples::<i16>().map(|s| s.unwrap()).collect();
-        assert_eq!(samples, vec![8192, 8192, -8192, -8192]);
+        assert_eq!(samples, vec![8192, -8192]);
     }
 }

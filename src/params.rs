@@ -14,7 +14,7 @@
 use crate::error::{Error, Result};
 use crate::expr::{self, Expr};
 use crate::signal::Curve;
-use crate::util::base36_value;
+use crate::util::{base36_value, scan_identifier};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeqKind {
@@ -27,6 +27,9 @@ pub enum SeqKind {
     /// Numeric base-36 digits (`0`..`z` map to `0`..`35`). A `.` is rejected
     /// rather than treated as a rest; used for duration and tie sequences.
     Duration,
+    /// Numeric base-36 digits (`0`..`z` map to `0`..`35`) for DSP parameters:
+    /// note literals are never recognized and `.` is rejected.
+    Numeric,
 }
 
 /// A slot value parsed as a per-step sequence.
@@ -84,12 +87,17 @@ pub fn parse_slot_seq(value: &str, kind: SeqKind, line: usize) -> Result<SlotSeq
                 SeqKind::Duration => {
                     return Err(Error::at(line, "'.' is not a valid duration value"))
                 }
+                SeqKind::Numeric => {
+                    return Err(Error::at(line, "'.' is not a valid numeric value"))
+                }
             });
         } else if let Some(digit) = base36_value(c) {
             values.push(match kind {
-                SeqKind::Pitch | SeqKind::Degree | SeqKind::Transpose | SeqKind::Duration => {
-                    Some(digit as f64)
-                }
+                SeqKind::Pitch
+                | SeqKind::Degree
+                | SeqKind::Transpose
+                | SeqKind::Duration
+                | SeqKind::Numeric => Some(digit as f64),
                 SeqKind::Amp => Some(digit as f64 / 35.0),
             });
         } else {
@@ -244,6 +252,8 @@ pub fn parse_tie_expr(value: &str, line: usize) -> Result<StepExpr> {
 pub enum Unit {
     Beats,
     Seconds,
+    /// Milliseconds (`ms`), always converted as `amount * 0.001` seconds.
+    Milliseconds,
 }
 
 /// A value produced by a timed expression: either a plain number or a duration
@@ -412,9 +422,9 @@ impl TimedParser<'_> {
             Some(b'&') => {
                 self.pos += 1;
                 let start = self.pos;
-                while self.peek().is_some_and(crate::util::is_identifier_byte) {
-                    self.pos += 1;
-                }
+                let end = scan_identifier(self.bytes, start)
+                    .ok_or_else(|| Error::at(self.line, "expected a slot name after '&'"))?;
+                self.pos = end;
                 if self.pos == start {
                     return Err(Error::at(self.line, "expected a slot name after '&'"));
                 }
@@ -464,6 +474,10 @@ impl TimedParser<'_> {
             Some(b's') => {
                 self.pos += 1;
                 Ok(TimedExpr::Dur(value, Unit::Seconds))
+            }
+            Some(b'm') if self.bytes.get(self.pos + 1) == Some(&b's') => {
+                self.pos += 2;
+                Ok(TimedExpr::Dur(value, Unit::Milliseconds))
             }
             _ => Ok(TimedExpr::Num(value)),
         }
@@ -604,7 +618,77 @@ fn to_seconds(amount: f64, unit: Unit, bpm: f64) -> f64 {
     match unit {
         Unit::Beats => amount * 60.0 / bpm,
         Unit::Seconds => amount,
+        Unit::Milliseconds => amount * 0.001,
     }
+}
+
+/// Parse a `hz`-suffixed frequency into a slot-free scalar expression.
+///
+/// After textual variable expansion, a single trailing lowercase `hz` is
+/// stripped and the remainder is parsed as an ordinary [`Expr`]. `&` slot
+/// references and `~` signals are rejected; the caller evaluates the result
+/// with no slots in scope.
+pub fn parse_hz(source: &str, line: usize) -> Result<Expr> {
+    let text = source.strip_suffix("hz").unwrap_or(source);
+    if text.is_empty() {
+        return Err(Error::at(line, "expected a frequency before 'hz'"));
+    }
+    let expr = expr::parse_expr(text, line)?;
+    if !expr.slots().is_empty() {
+        return Err(Error::at(
+            line,
+            "'&' slots are not allowed in an 'hz' frequency expression",
+        ));
+    }
+    Ok(expr)
+}
+
+/// Parse a duration to seconds, accepting both the typed-duration grammar and a
+/// `FRACTION UNIT` form such as `3/8b`, `1/2s`, or `5/2ms` (read as
+/// `(3/8)` of a beat) that the typed grammar would otherwise reject as
+/// `NUM / DURATION`. `source` must already be variable-expanded.
+pub fn parse_duration_seconds(source: &str, line: usize, bpm: f64) -> Result<f64> {
+    let fraction = source
+        .strip_suffix("ms")
+        .map(|body| (body, Unit::Milliseconds))
+        .or_else(|| source.strip_suffix('s').map(|body| (body, Unit::Seconds)))
+        .or_else(|| source.strip_suffix('b').map(|body| (body, Unit::Beats)));
+    match parse_timed_expr(source, line) {
+        Ok(expr) => {
+            if !expr.slots().is_empty() {
+                return Err(Error::at(line, "a duration cannot reference a sequence"));
+            }
+            match eval_timed(&expr, line, bpm, &|_| None) {
+                Ok(Some(TimedValue::Dur(seconds))) => return Ok(seconds),
+                Ok(Some(TimedValue::Num(_))) => {}
+                Ok(None) => return Err(Error::at(line, "a duration must not be a rest")),
+                Err(_) if fraction.is_some() => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Err(err) => {
+            if fraction.is_none() {
+                return Err(err);
+            }
+        }
+    }
+    let Some((body, unit)) = fraction else {
+        return Err(Error::at(
+            line,
+            "duration must have a 'b', 's', or 'ms' unit",
+        ));
+    };
+    let expr = expr::parse_expr(body, line)?;
+    if !expr.slots().is_empty() {
+        return Err(Error::at(line, "a duration cannot reference a sequence"));
+    }
+    let amount = expr::eval(&expr, line, &|_| None)?
+        .ok_or_else(|| Error::at(line, "a duration must not be a rest"))?;
+    Ok(match unit {
+        Unit::Beats => amount * 60.0 / bpm,
+        Unit::Seconds => amount,
+        Unit::Milliseconds => amount * 0.001,
+    })
 }
 
 /// A parsed duration-with-curve value such as `0.1s:exp`.
@@ -674,6 +758,43 @@ mod tests {
         assert_eq!(s.at(0), Some(0.0));
         assert_eq!(s.at(1), Some(35.0));
         assert_eq!(s.at(5), Some(35.0)); // holds
+    }
+
+    #[test]
+    fn numeric_slot_sequences_match_duration_without_notes() {
+        let s = parse_slot_seq("0z9", SeqKind::Numeric, 1).unwrap();
+        assert_eq!(s.at(0), Some(0.0));
+        assert_eq!(s.at(1), Some(35.0));
+        assert_eq!(s.at(2), Some(9.0));
+        let err = parse_slot_seq("1.2", SeqKind::Numeric, 4).unwrap_err();
+        assert_eq!(err.line, Some(4));
+    }
+
+    #[test]
+    fn milliseconds_are_seconds_over_a_thousand() {
+        assert_eq!(eval("10ms", 120.0), TimedValue::Dur(0.01));
+        assert_eq!(eval("-5ms", 120.0), TimedValue::Dur(-0.005));
+        // A bare `m` is not a unit; the trailing byte is rejected.
+        assert!(parse_timed_expr("10m", 1).is_err());
+    }
+
+    #[test]
+    fn parse_hz_strips_one_trailing_hz_and_rejects_slots() {
+        assert_eq!(parse_hz("2hz", 1).unwrap(), Expr::Num(2.0));
+        assert_eq!(parse_hz("2", 1).unwrap(), Expr::Num(2.0));
+        assert_eq!(
+            parse_hz("1/2hz", 1).unwrap(),
+            Expr::Div(Box::new(Expr::Num(1.0)), Box::new(Expr::Num(2.0)))
+        );
+        assert!(parse_hz("&rate", 1).is_err());
+        assert!(parse_hz("hz", 1).is_err());
+        assert!(parse_hz("", 1).is_err());
+    }
+
+    #[test]
+    fn timed_slot_names_may_be_dotted() {
+        let expr = parse_timed_expr("&a.b+1s", 1).unwrap();
+        assert_eq!(expr.slots(), vec!["a.b"]);
     }
 
     #[test]

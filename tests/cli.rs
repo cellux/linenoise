@@ -579,6 +579,35 @@ fn every_example_renders_to_wav() {
 }
 
 #[test]
+fn synth1_example_renders_mono_and_stereo() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = std::fs::read_to_string("examples/synth1.ln").unwrap();
+
+    let stereo = write_score(dir.path(), "synth1.ln", &source);
+    let wav = dir.path().join("synth1.wav");
+    let output = run(&[stereo.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let reader = hound::WavReader::open(&wav).unwrap();
+    assert_eq!(reader.spec().channels, 2);
+    let duration = reader.duration();
+    let samples: Vec<i16> = reader.into_samples::<i16>().map(|s| s.unwrap()).collect();
+    // Interleaved stereo: exactly two samples per frame.
+    assert_eq!(samples.len() as u32, duration * 2);
+    assert!(samples.iter().any(|&s| s != 0));
+
+    let mono = write_score(
+        dir.path(),
+        "synth1_mono.ln",
+        &source.replace("ch=2", "ch=1"),
+    );
+    let wav = dir.path().join("synth1_mono.wav");
+    let output = run(&[mono.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let reader = hound::WavReader::open(&wav).unwrap();
+    assert_eq!(reader.spec().channels, 1);
+}
+
+#[test]
 fn envelope_release_tails_extend_the_wav() {
     let dir = tempfile::tempdir().unwrap();
     // Logical end 0.5 s (4000 samples); the 0.5 s release tail extends the WAV

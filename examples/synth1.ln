@@ -1,0 +1,75 @@
+# synth1.ln -- a complete Synth1-style synthesizer built from composable blocks.
+#
+# The `synth1:` block combines:
+# - Oscillator 2 (with optional hard sync to Osc 1's pitch)
+# - Oscillator 1 + Sub-oscillator (both inheriting split-detune and Osc 2 FM)
+# - Ring modulation (`mul`) blended with Osc 2, then mixed with Osc 1 + Sub
+# - Resonant saturating ZDF filter with key tracking and envelope modulation
+# - Unison with true stereo spread on `bus`
+# - Post-voice stereo effects: distortion, EQ/tone, pan, tempo delay, chorus
+#
+# Invoke it in any pattern just like `: sine`, passing parameters and `~`
+# modulators at the call site.
+
+bpm=120 step=1b ch=2
+
+# --- reusable Synth1-style block ---------------------------------------------
+
+synth1:
+osc wave=${o2.wave=saw} pitch=$pitch+${o2.semi=0} pw=${pw=0.5} sync=${sync=0} sync.pitch=$pitch
+dup
+dup
+osc wave=${o1.wave=saw} pitch=$pitch pw=${pw=0.5} detune=${detune=0} phase=${o1.phase=0} fm=${fm=0}
+swap
+osc wave=${sub.wave=pulse} pitch=$pitch+${sub.oct=-12} pw=${pw=0.5} detune=${detune=0} phase=${o1.phase=0} fm=${fm=0}
+mix balance=${sub.mix=0}
+over
+over
+mul
+rot
+swap
+mix balance=${ring.mix=0}
+mix balance=${osc.mix=0.5}
+filter type=${filter.type=lp24} freq=${cutoff=1800} q=${filter.q=0.9} drive=${filter.drive=0.1} track=${filter.track=0}
+gain level=$amp
+bus unison=${unison=1} detune=${u.detune=0} spread=${u.spread=0} phase=${u.phase=0} transpose=${u.transpose=0} tail=${tail=2s}
+distort type=${fx.type=soft} drive=${fx.drive=0} cutoff=${fx.cutoff=11000} level=${fx.level=0.45}
+eq freq=${eq.freq=900} gain=${eq.gain=0} q=${eq.q=1} tone=${eq.tone=0}
+pan pos=${pan=0}
+delay type=${del.type=pingpong} time=${del.time=3/8b} spread=${del.spread=0s} feedback=${del.fb=0} tone=${del.tone=0} mix=${del.mix=0}
+chorus voices=${cho.voices=2} delay=${cho.delay=11ms} depth=${cho.depth=0.3} rate=${cho.rate=0.4} feedback=${cho.fb=0} level=${cho.level=0}
+
+# --- envelopes and LFOs ------------------------------------------------------
+
+~aenv: adsr attack=15ms:lin decay=120ms:exp sustain=0.7 release=220ms:exp
+~fenv: adsr attack=10ms:lin decay=250ms:exp sustain=0.25 release=180ms:exp
+~menv: adsr attack=5ms:lin decay=140ms:exp sustain=0 release=0s:lin
+~trem: lfo shape=sine rate=5hz sync=free
+~vib: lfo shape=tri rate=5.5hz sync=key
+
+# --- sequences ---------------------------------------------------------------
+
+&lead: 04797542
+&bass: 0023
+&padm: 024|
+
+# --- Pattern 1: hard-synced lead + sub-oscillator bass (concurrent) ----------
+
+: synth1 degree=&lead amp=~aenv*0.10 cutoff=600+~fenv*2000 filter.track=0.6 \
+         o1.wave=pulse pw=0.5-~menv*0.25 detune=0.08 sync=1 o2.semi=7 \
+         fx.drive=0.2 eq.tone=0.15 pan=-0.15 \
+         del.mix=0.2 del.fb=0.25 cho.level=0.2 \
+         transpose=~vib*0.18
+: synth1 degree=&bass root=C3 amp=~aenv*0.11 cutoff=240+~fenv*900 filter.q=1.8 \
+         o1.wave=saw sub.wave=pulse sub.mix=0.4 detune=0.04 \
+         fx.type=asym fx.drive=0.3 pan=0.1
+
+# --- Pattern 2: unison stereo pad + FM/ring-mod lead (concurrent) ------------
+
+: synth1 degree=&padm amp=~aenv*(0.05+0.025*~trem) cutoff=550+~fenv*900 filter.q=1.4 \
+         unison=4 u.detune=0.18 u.spread=0.95 u.phase=0.5 \
+         fx.drive=0.1 eq.gain=2 eq.tone=-0.2 pan=-0.15 \
+         del.mix=0.28 del.fb=0.38 cho.level=0.3
+: synth1 degree=&lead amp=~aenv*0.09 cutoff=900+~fenv*1800 filter.track=0.5 \
+         o1.wave=pulse pw=0.35 detune=0.05 o2.semi=7 fm=~menv*0.8 ring.mix=0.3 \
+         fx.type=hard fx.drive=0.25 pan=0.2 del.mix=0.18 cho.level=0.15

@@ -110,6 +110,106 @@ pub struct SlideRecipe {
     pub curve: Curve,
 }
 
+/// An LFO waveform. Every shape outputs a bipolar value in `[-1.0, 1.0]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LfoShape {
+    Sine,
+    Tri,
+    Saw,
+    Square,
+    /// Piecewise-constant uniform noise, one value per integer cycle.
+    RandStep,
+    /// Cosine-interpolated noise between consecutive integer cycles.
+    RandSmooth,
+}
+
+impl LfoShape {
+    /// Parse a shape name.
+    pub fn parse(name: &str, line: usize) -> Result<LfoShape> {
+        match name {
+            "sine" => Ok(LfoShape::Sine),
+            "tri" => Ok(LfoShape::Tri),
+            "saw" => Ok(LfoShape::Saw),
+            "square" => Ok(LfoShape::Square),
+            "rand.step" => Ok(LfoShape::RandStep),
+            "rand.smooth" => Ok(LfoShape::RandSmooth),
+            _ => Err(Error::at(line, format!("unknown lfo shape '{}'", name))),
+        }
+    }
+}
+
+/// How an LFO advances its cycle count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LfoSync {
+    /// Reset to the voice onset: `total_cycles = phase + elapsed * freq`.
+    Key,
+    /// Free-running on score time: `total_cycles = phase + score_time * freq`.
+    Free,
+}
+
+impl LfoSync {
+    /// Parse a sync mode.
+    pub fn parse(name: &str, line: usize) -> Result<LfoSync> {
+        match name {
+            "key" => Ok(LfoSync::Key),
+            "free" => Ok(LfoSync::Free),
+            _ => Err(Error::at(line, format!("unknown lfo sync '{}'", name))),
+        }
+    }
+}
+
+/// A parsed LFO recipe: a stateless function of a cycle count.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LfoRecipe {
+    pub shape: LfoShape,
+    /// Cycle frequency in Hz (cycles per second).
+    pub freq: f64,
+    /// Phase offset in cycles, wrapped into `[0.0, 1.0)`.
+    pub phase: f64,
+    pub sync: LfoSync,
+    pub seed: i64,
+}
+
+impl LfoRecipe {
+    /// Evaluate the waveform at `total_cycles` (phase offset already included).
+    pub fn value(&self, total_cycles: f64) -> f64 {
+        match self.shape {
+            LfoShape::Sine => (std::f64::consts::TAU * total_cycles.rem_euclid(1.0)).sin(),
+            LfoShape::Tri => tri(total_cycles.rem_euclid(1.0)),
+            LfoShape::Saw => 2.0 * total_cycles.rem_euclid(1.0) - 1.0,
+            LfoShape::Square => {
+                if total_cycles.rem_euclid(1.0) < 0.5 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            }
+            LfoShape::RandStep => {
+                crate::util::hash_unit_bipolar(self.seed, total_cycles.floor() as i64)
+            }
+            LfoShape::RandSmooth => {
+                let cycle = total_cycles.floor();
+                let frac = total_cycles - cycle;
+                let a = crate::util::hash_unit_bipolar(self.seed, cycle as i64);
+                let b = crate::util::hash_unit_bipolar(self.seed, cycle as i64 + 1);
+                let blend = 0.5 - 0.5 * (std::f64::consts::PI * frac).cos();
+                a + (b - a) * blend
+            }
+        }
+    }
+}
+
+/// Bipolar triangle over one normalized cycle.
+fn tri(p: f64) -> f64 {
+    if p < 0.25 {
+        4.0 * p
+    } else if p < 0.75 {
+        2.0 - 4.0 * p
+    } else {
+        4.0 * p - 4.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,6 +282,79 @@ mod tests {
         approx(env.value(0.5, 0.5), 0.5);
         approx(env.value(1.0, 0.5), 0.25);
         approx(env.value(1.5, 0.5), 0.0);
+    }
+
+    fn lfo(shape: LfoShape) -> LfoRecipe {
+        LfoRecipe {
+            shape,
+            freq: 1.0,
+            phase: 0.0,
+            sync: LfoSync::Key,
+            seed: 5,
+        }
+    }
+
+    #[test]
+    fn lfo_shapes_hit_their_key_points() {
+        approx(lfo(LfoShape::Sine).value(0.0), 0.0);
+        approx(lfo(LfoShape::Sine).value(0.25), 1.0);
+        approx(lfo(LfoShape::Sine).value(0.75), -1.0);
+
+        approx(lfo(LfoShape::Tri).value(0.0), 0.0);
+        approx(lfo(LfoShape::Tri).value(0.25), 1.0);
+        approx(lfo(LfoShape::Tri).value(0.5), 0.0);
+        approx(lfo(LfoShape::Tri).value(0.75), -1.0);
+
+        approx(lfo(LfoShape::Saw).value(0.0), -1.0);
+        approx(lfo(LfoShape::Saw).value(0.25), -0.5);
+        approx(lfo(LfoShape::Saw).value(0.5), 0.0);
+
+        approx(lfo(LfoShape::Square).value(0.49), 1.0);
+        approx(lfo(LfoShape::Square).value(0.5), -1.0);
+    }
+
+    #[test]
+    fn lfo_noise_is_deterministic_and_smooth_is_interpolated() {
+        let step = lfo(LfoShape::RandStep);
+        // Constant over a cycle, and equal to the raw hash.
+        approx(step.value(3.2), crate::util::hash_unit_bipolar(5, 3));
+        approx(step.value(3.9), step.value(3.0));
+        assert_ne!(step.value(3.0), step.value(4.0));
+
+        let smooth = lfo(LfoShape::RandSmooth);
+        // At integer cycles the interpolation matches the step values...
+        approx(smooth.value(3.0), crate::util::hash_unit_bipolar(5, 3));
+        // ...and it lies between neighbors mid-cycle.
+        let mid = smooth.value(3.5);
+        let lo = crate::util::hash_unit_bipolar(5, 3).min(crate::util::hash_unit_bipolar(5, 4));
+        let hi = crate::util::hash_unit_bipolar(5, 3).max(crate::util::hash_unit_bipolar(5, 4));
+        assert!(mid >= lo && mid <= hi);
+    }
+
+    #[test]
+    fn lfo_shapes_stay_bipolar_and_parse() {
+        for shape in [
+            LfoShape::Sine,
+            LfoShape::Tri,
+            LfoShape::Saw,
+            LfoShape::Square,
+            LfoShape::RandStep,
+            LfoShape::RandSmooth,
+        ] {
+            let recipe = lfo(shape);
+            for step in 0..200 {
+                let value = recipe.value(step as f64 / 7.0);
+                assert!((-1.0..=1.0).contains(&value), "{shape:?}: {value}");
+            }
+        }
+        assert_eq!(
+            LfoShape::parse("rand.smooth", 1).unwrap(),
+            LfoShape::RandSmooth
+        );
+        assert_eq!(LfoShape::parse("rand.step", 1).unwrap(), LfoShape::RandStep);
+        assert!(LfoShape::parse("wibble", 2).unwrap_err().line == Some(2));
+        assert_eq!(LfoSync::parse("free", 1).unwrap(), LfoSync::Free);
+        assert!(LfoSync::parse("loose", 1).is_err());
     }
 
     #[test]

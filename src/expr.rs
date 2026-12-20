@@ -14,7 +14,7 @@
 //! arithmetic and command-length discovery.
 
 use crate::error::{Error, Result};
-use crate::util::is_identifier_byte;
+use crate::util::scan_identifier;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
@@ -164,12 +164,9 @@ impl Parser<'_> {
             Some(b'&') => {
                 self.pos += 1;
                 let start = self.pos;
-                while self.peek().is_some_and(is_identifier_byte) {
-                    self.pos += 1;
-                }
-                if self.pos == start {
-                    return Err(Error::at(self.line, "expected a slot name after '&'"));
-                }
+                let end = scan_identifier(self.bytes, start)
+                    .ok_or_else(|| Error::at(self.line, "expected a slot name after '&'"))?;
+                self.pos = end;
                 let name = String::from_utf8_lossy(&self.bytes[start..self.pos]).into_owned();
                 Ok(Expr::Slot(name))
             }
@@ -301,6 +298,10 @@ mod tests {
         );
         let e = parse_expr("&a+&b", 1).unwrap();
         assert_eq!(e.slots(), vec!["a", "b"]);
+        // Dotted identifiers scan the full dotted name and stop before `+`.
+        assert_eq!(parse_expr("&o1.env+1", 1).unwrap().slots(), vec!["o1.env"]);
+        assert!(parse_expr("&.a", 1).is_err());
+        assert!(parse_expr("&a.", 1).is_err());
     }
 
     #[test]

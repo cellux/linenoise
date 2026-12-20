@@ -1,0 +1,318 @@
+//! Band-limited oscillator with split detune, thru-zero FM, hard sync, PWM,
+//! and deterministic noise.
+
+use crate::util::splitmix64;
+
+/// Oscillator waveform.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OscWave {
+    Sine,
+    Tri,
+    Saw,
+    Pulse,
+    Noise,
+}
+
+impl OscWave {
+    /// Parse a waveform name.
+    pub fn parse(name: &str) -> Option<OscWave> {
+        match name {
+            "sine" => Some(OscWave::Sine),
+            "tri" => Some(OscWave::Tri),
+            "saw" => Some(OscWave::Saw),
+            "pulse" => Some(OscWave::Pulse),
+            "noise" => Some(OscWave::Noise),
+            _ => None,
+        }
+    }
+}
+
+/// A 2-tap PolyBLEP step residual for normalized phase `t` and step size
+/// `dt = freq / sr`.
+fn poly_blep(t: f64, dt: f64) -> f64 {
+    if dt <= 0.0 || dt >= 0.5 {
+        return 0.0;
+    }
+    if t < dt {
+        let x = t / dt;
+        x + x - x * x - 1.0
+    } else if t > 1.0 - dt {
+        let x = (t - 1.0) / dt;
+        x * x + x + x + 1.0
+    } else {
+        0.0
+    }
+}
+
+/// A 2-tap PolyBLAMP slope-discontinuity residual for normalized phase `t`.
+fn poly_blamp(t: f64, dt: f64) -> f64 {
+    if dt <= 0.0 || dt >= 0.5 {
+        return 0.0;
+    }
+    if t < dt {
+        let x = t / dt;
+        -1.0 / 3.0 * (x - 1.0).powi(3)
+    } else if t > 1.0 - dt {
+        let x = (t - 1.0) / dt;
+        1.0 / 3.0 * (x + 1.0).powi(3)
+    } else {
+        0.0
+    }
+}
+
+/// One bipolar triangle cycle.
+fn naive_tri(p: f64) -> f64 {
+    if p < 0.25 {
+        4.0 * p
+    } else if p < 0.75 {
+        2.0 - 4.0 * p
+    } else {
+        4.0 * p - 4.0
+    }
+}
+
+/// Split-detuned, optionally FM/sync-modulated oscillator.
+#[derive(Debug, Clone)]
+pub struct Osc {
+    wave: OscWave,
+    sr: f64,
+    phase_hi: f64,
+    phase_lo: f64,
+    master: f64,
+    rng: u64,
+    seed: u64,
+}
+
+impl Osc {
+    /// Create an oscillator with initial phase in cycles and a PRNG seed state.
+    pub fn new(wave: OscWave, sr: f64, initial_phase: f64, seed: u64) -> Self {
+        let phase = initial_phase.rem_euclid(1.0);
+        Osc {
+            wave,
+            sr,
+            phase_hi: phase,
+            phase_lo: phase,
+            master: 0.0,
+            rng: seed,
+            seed,
+        }
+    }
+
+    fn noise_sample(&mut self) -> f64 {
+        self.rng = splitmix64(self.rng);
+        let unit = (self.rng >> 11) as f64 / (1u64 << 53) as f64;
+        unit * 2.0 - 1.0
+    }
+
+    /// Render one sample.
+    ///
+    /// `freq` is the base frequency in Hz, `detune` the split-detune spread in
+    /// semitones, `pw` the pulse width, `fm` the phase-modulation index and
+    /// `mod_mono` the (already downmixed) modulator sample. `sync_freq` drives
+    /// the hard-sync master ramp when `sync` is true.
+    #[allow(clippy::too_many_arguments)]
+    pub fn process(
+        &mut self,
+        freq: f64,
+        detune: f64,
+        pw: f64,
+        fm: f64,
+        mod_mono: f64,
+        sync: bool,
+        sync_freq: f64,
+    ) -> f64 {
+        if self.wave == OscWave::Noise {
+            if sync {
+                let dt_master = sync_freq / self.sr;
+                self.master += dt_master;
+                if self.master >= 1.0 {
+                    self.master = self.master.rem_euclid(1.0);
+                    self.rng = self.seed;
+                }
+            }
+            return self.noise_sample();
+        }
+
+        let f_hi = freq * 2f64.powf(detune / 2.0 / 12.0);
+        let f_lo = freq * 2f64.powf(-detune / 2.0 / 12.0);
+        let dt_hi = f_hi / self.sr;
+        let dt_lo = f_lo / self.sr;
+
+        // Sample the current phase first (so a fresh voice starts at the
+        // configured initial phase), then advance and wrap into `[0, 1)`.
+        let p_hi = (self.phase_hi + fm * mod_mono).rem_euclid(1.0);
+        let p_lo = (self.phase_lo + fm * mod_mono).rem_euclid(1.0);
+        let out = 0.5 * (self.wave_value(p_hi, dt_hi, pw) + self.wave_value(p_lo, dt_lo, pw));
+
+        self.phase_hi = (self.phase_hi + dt_hi).rem_euclid(1.0);
+        self.phase_lo = (self.phase_lo + dt_lo).rem_euclid(1.0);
+
+        if sync {
+            let dt_master = sync_freq / self.sr;
+            self.master += dt_master;
+            if self.master >= 1.0 {
+                let wrapped = self.master.rem_euclid(1.0);
+                let frac = if dt_master > 0.0 {
+                    wrapped / dt_master
+                } else {
+                    0.0
+                };
+                self.master = wrapped;
+                self.phase_hi = (frac * dt_hi).rem_euclid(1.0);
+                self.phase_lo = (frac * dt_lo).rem_euclid(1.0);
+            }
+        }
+        out
+    }
+
+    fn wave_value(&self, p: f64, dt: f64, pw: f64) -> f64 {
+        match self.wave {
+            OscWave::Sine => (std::f64::consts::TAU * p).sin(),
+            OscWave::Saw => 2.0 * p - 1.0 - poly_blep(p, dt),
+            OscWave::Pulse => {
+                // Clamp pulse width per sub-oscillator whenever PolyBLEP is
+                // active (`0 < dt < 0.5`) so the two step residuals never
+                // overlap and overshoot `[-1, 1]`.
+                let pw_eff = if dt > 0.0 && dt < 0.5 {
+                    pw.clamp(dt.max(0.01), (1.0 - dt).min(0.99))
+                } else {
+                    pw.clamp(0.01, 0.99)
+                };
+                let base = if p < pw_eff { 1.0 } else { -1.0 };
+                base + poly_blep(p, dt) - poly_blep((p - pw_eff).rem_euclid(1.0), dt)
+            }
+            OscWave::Tri => {
+                // `poly_blamp` is positive near each corner: subtract at the
+                // +1 peak (`p = 0.25`, slope change `-8`) and add at the -1
+                // trough (`p = 0.75`, slope change `+8`) to round both corners.
+                let slope_change = 8.0 * dt;
+                let value = naive_tri(p)
+                    - poly_blamp((p - 0.25).rem_euclid(1.0), dt) * slope_change
+                    + poly_blamp((p - 0.75).rem_euclid(1.0), dt) * slope_change;
+                value.clamp(-1.0, 1.0)
+            }
+            OscWave::Noise => unreachable!("noise is handled before wave_value"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render(wave: OscWave, freq: f64, sr: f64, n: usize) -> Vec<f64> {
+        let mut osc = Osc::new(wave, sr, 0.0, 1234);
+        (0..n)
+            .map(|_| osc.process(freq, 0.0, 0.5, 0.0, 0.0, false, freq))
+            .collect()
+    }
+
+    #[test]
+    fn all_waves_stay_in_range() {
+        for wave in [
+            OscWave::Sine,
+            OscWave::Tri,
+            OscWave::Saw,
+            OscWave::Pulse,
+            OscWave::Noise,
+        ] {
+            for &freq in &[1.0, 55.0, 440.0, 5000.0, 20000.0] {
+                for &sr in &[8.0, 8000.0, 48000.0] {
+                    for value in render(wave, freq, sr, 500) {
+                        assert!(
+                            (-1.0001..=1.0001).contains(&value),
+                            "{wave:?} freq={freq} sr={sr}: {value}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sine_matches_a_reference() {
+        // With no detune, `sine` is `sin(2π * phase)` with phase advancing
+        // `freq / sr` per sample.
+        let sr = 48000.0;
+        let freq = 1000.0;
+        let mut osc = Osc::new(OscWave::Sine, sr, 0.0, 0);
+        for step in 0..200 {
+            let expected = (std::f64::consts::TAU * (step as f64 * freq / sr)).sin();
+            let value = osc.process(freq, 0.0, 0.5, 0.0, 0.0, false, freq);
+            assert!(
+                (value - expected).abs() < 1e-9,
+                "{step}: {value} vs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn detune_spreads_the_two_sub_oscillators() {
+        let sr = 48000.0;
+        let mut plain = Osc::new(OscWave::Saw, sr, 0.0, 0);
+        let mut spread = Osc::new(OscWave::Saw, sr, 0.0, 0);
+        let mut differs = false;
+        for _ in 0..5000 {
+            let a = plain.process(220.0, 0.0, 0.5, 0.0, 0.0, false, 220.0);
+            let b = spread.process(220.0, 0.25, 0.5, 0.0, 0.0, false, 220.0);
+            if (a - b).abs() > 1e-9 {
+                differs = true;
+            }
+        }
+        assert!(differs, "detune had no effect");
+    }
+
+    #[test]
+    fn noise_is_deterministic_and_seed_dependent() {
+        let a = render(OscWave::Noise, 440.0, 48000.0, 64);
+        let b = render(OscWave::Noise, 440.0, 48000.0, 64);
+        assert_eq!(a, b);
+        let mut other = Osc::new(OscWave::Noise, 48000.0, 0.0, 99);
+        let c: Vec<f64> = (0..64)
+            .map(|_| other.process(440.0, 0.0, 0.5, 0.0, 0.0, false, 440.0))
+            .collect();
+        assert_ne!(a, c);
+    }
+
+    #[test]
+    fn fm_and_sync_produce_bounded_output() {
+        let mut osc = Osc::new(OscWave::Saw, 48000.0, 0.0, 7);
+        for step in 0..2000 {
+            let mod_mono = (step as f64 * 0.01).sin();
+            let value = osc.process(440.0, 0.5, 0.5, 3.0, mod_mono, true, 660.0);
+            assert!(value.is_finite() && (-1.0001..=1.0001).contains(&value));
+        }
+    }
+
+    #[test]
+    fn tri_polyblamp_rounds_corners_instead_of_clipping() {
+        // At `p = 0.25` with `dt = 0.05`, PolyBLAMP rounds the peak downward
+        // to `1.0 - (8/3) * dt`, rather than overshooting and clipping at 1.0.
+        let mut osc = Osc::new(OscWave::Tri, 100.0, 0.25, 0);
+        let peak = osc.process(5.0, 0.0, 0.5, 0.0, 0.0, false, 5.0);
+        let expected = 1.0 - (8.0 / 3.0) * 0.05;
+        assert!((peak - expected).abs() < 1e-9, "{peak} vs {expected}");
+        let mut osc = Osc::new(OscWave::Tri, 100.0, 0.75, 0);
+        let trough = osc.process(5.0, 0.0, 0.5, 0.0, 0.0, false, 5.0);
+        assert!(
+            (trough + expected).abs() < 1e-9,
+            "{trough} vs {}",
+            -expected
+        );
+    }
+
+    #[test]
+    fn pulse_pw_clamp_stays_in_range_near_nyquist() {
+        let sr = 1000.0;
+        for &freq in &[450.0, 492.0, 498.0, 500.0] {
+            let mut osc = Osc::new(OscWave::Pulse, sr, 0.0, 0);
+            for _ in 0..200 {
+                let v = osc.process(freq, 0.5, 0.01, 0.0, 0.0, false, freq);
+                assert!(
+                    (-1.0..=1.0).contains(&v),
+                    "pulse overshoot at freq={freq}: {v}"
+                );
+            }
+        }
+    }
+}
