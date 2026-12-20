@@ -23,7 +23,9 @@ use crate::expr::{self, Expr};
 use crate::params::{self, SeqKind, SlotSeq, StepExpr, TimedExpr, TimedValue};
 use crate::scale::{self, degree_to_midi, Scale};
 use crate::score::{self, Block, BlockLine, Command, Item, Statement};
-use crate::signal::{Curve, EnvelopeRecipe, LfoRecipe, LfoShape, LfoSync, SlideDir, SlideRecipe};
+use crate::signal::{
+    Curve, EnvelopeMode, EnvelopeRecipe, LfoRecipe, LfoShape, LfoSync, SlideDir, SlideRecipe,
+};
 use crate::signal_expr::{self, RawSignalExpr};
 use crate::util::{exact_int, is_identifier, scan_identifier};
 
@@ -122,27 +124,28 @@ impl ResolvedSignal {
         }
     }
 
-    /// The longest release among the envelopes referenced in this signal.
-    fn max_release(&self) -> Option<f64> {
-        self.max_release_with_amp(None)
+    /// The longest active envelope duration in this signal for voice `gate`.
+    fn max_env_duration(&self, gate: f64) -> Option<f64> {
+        self.max_env_duration_with_amp(gate, None)
     }
 
-    /// The longest release among envelopes in this signal, resolving
-    /// [`ResolvedSignal::VoiceAmp`] to `amp_release` when present.
-    fn max_release_with_amp(&self, amp_release: Option<f64>) -> Option<f64> {
+    /// The longest active envelope duration in this signal for voice `gate`,
+    /// resolving [`ResolvedSignal::VoiceAmp`] to `amp_dur` when present.
+    fn max_env_duration_with_amp(&self, gate: f64, amp_dur: Option<f64>) -> Option<f64> {
         let mut max: Option<f64> = None;
-        self.collect_release(&mut max, amp_release);
+        self.collect_env_duration(&mut max, gate, amp_dur);
         max
     }
 
-    fn collect_release(&self, max: &mut Option<f64>, amp_release: Option<f64>) {
+    fn collect_env_duration(&self, max: &mut Option<f64>, gate: f64, amp_dur: Option<f64>) {
         match self {
             ResolvedSignal::Env(recipe) => {
-                *max = Some(max.map_or(recipe.release, |value| value.max(recipe.release)));
+                let duration = recipe.duration(gate);
+                *max = Some(max.map_or(duration, |value| value.max(duration)));
             }
             ResolvedSignal::VoiceAmp => {
-                if let Some(release) = amp_release {
-                    *max = Some(max.map_or(release, |value| value.max(release)));
+                if let Some(duration) = amp_dur {
+                    *max = Some(max.map_or(duration, |value| value.max(duration)));
                 }
             }
             ResolvedSignal::Num(_)
@@ -150,13 +153,13 @@ impl ResolvedSignal {
             | ResolvedSignal::Lfo(_)
             | ResolvedSignal::VoicePitch
             | ResolvedSignal::Slide { .. } => {}
-            ResolvedSignal::Neg(e) => e.collect_release(max, amp_release),
+            ResolvedSignal::Neg(e) => e.collect_env_duration(max, gate, amp_dur),
             ResolvedSignal::Add(a, b)
             | ResolvedSignal::Sub(a, b)
             | ResolvedSignal::Mul(a, b)
             | ResolvedSignal::Div(a, b) => {
-                a.collect_release(max, amp_release);
-                b.collect_release(max, amp_release);
+                a.collect_env_duration(max, gate, amp_dur);
+                b.collect_env_duration(max, gate, amp_dur);
             }
         }
     }
@@ -308,11 +311,11 @@ impl SignalParam {
         }
     }
 
-    /// The longest release among the envelopes referenced in this parameter.
-    fn max_release(&self) -> Option<f64> {
+    /// The longest active envelope duration in this parameter for voice `gate`.
+    fn max_env_duration(&self, gate: f64) -> Option<f64> {
         match self {
             SignalParam::Rest => None,
-            SignalParam::Expr(signal) => signal.max_release(),
+            SignalParam::Expr(signal) => signal.max_env_duration(gate),
         }
     }
 }
@@ -829,30 +832,36 @@ impl CommandRecipe {
         let pitch = self.build_pitch_track(group, notes, gate_seconds)?;
         let transpose = self.build_transpose_track(group, notes, gate_seconds)?;
         let amp = self.build_amp_track(group, notes, gate_seconds)?;
-        // For `: sine`, voice lifetime follows `amp`'s longest ADSR release.
-        // For blocks, voice lifetime follows only ADSR envelopes referenced in
-        // pre-bus `gain level` expressions (including those arriving via
-        // `$amp`); an unused command `amp=~env` does not extend the voice.
-        let release = match &self.dsp {
-            None => self.amp.max_release().unwrap_or(0.0),
+        // For `: sine`, voice lifetime follows `amp`'s longest envelope
+        // duration. For blocks, voice lifetime follows only envelopes
+        // referenced in pre-bus `gain level` expressions (including those
+        // arriving via `$amp`); an unused command `amp=~env` does not extend
+        // the voice. Gated envelopes report `gate + release`, one-shot
+        // envelopes report `attack + hold + decay`, and non-amp envelopes do
+        // not extend the voice on their own.
+        let env_dur = match &self.dsp {
+            None => self.amp.max_env_duration(gate),
             Some(dsp) => {
-                let amp_release = self.amp.max_release();
-                let mut max_rel = 0.0f64;
+                let amp_dur = self.amp.max_env_duration(gate);
+                let mut max_dur: Option<f64> = None;
                 for node in &dsp.pre_bus.nodes {
                     if node.kind == DspKind::Gain {
                         if let Some(index) = node.mod_index(0) {
                             if let Some(value) =
-                                dsp.pre_bus.mods[index].max_release_with_amp(amp_release)
+                                dsp.pre_bus.mods[index].max_env_duration_with_amp(gate, amp_dur)
                             {
-                                max_rel = max_rel.max(value);
+                                max_dur = Some(max_dur.map_or(value, |prev| prev.max(value)));
                             }
                         }
                     }
                 }
-                max_rel
+                max_dur
             }
         };
-        let end_seconds = gate_seconds + release;
+        let end_seconds = match env_dur {
+            Some(dur) => gate_seconds.max(first.onset_seconds + dur),
+            None => gate_seconds,
+        };
         let end = to_sample_index(end_seconds * self.sample_rate, self.line)?;
         let program = match &self.dsp {
             Some(template) => {
@@ -3506,9 +3515,7 @@ impl Evaluator {
             .next()
             .ok_or_else(|| Error::at(decl.line, "empty signal declaration"))?;
         match constructor {
-            "adsr" => Ok(ResolvedSignal::Env(
-                self.parse_adsr(tokens, decl.line, bpm)?,
-            )),
+            "env" | "adsr" => Ok(ResolvedSignal::Env(self.parse_env(tokens, decl.line, bpm)?)),
             "lfo" => Ok(ResolvedSignal::Lfo(self.parse_lfo(tokens, decl.line, bpm)?)),
             "slide" => Err(Error::at(
                 line,
@@ -3538,7 +3545,7 @@ impl Evaluator {
             .ok_or_else(|| Error::at(decl.line, "empty signal declaration"))?;
         match constructor {
             "slide" => self.parse_slide(tokens, decl.line, bpm),
-            "adsr" => Err(Error::at(
+            "env" | "adsr" => Err(Error::at(
                 line,
                 format!("signal '~{}' is an envelope, not a slide", name),
             )),
@@ -3704,52 +3711,138 @@ impl Evaluator {
             .ok_or_else(|| Error::at(line, format!("undefined signal '~{}'", name)))
     }
 
-    fn parse_adsr<'a>(
+    /// Parse an `env` (or `adsr` alias) declaration's arguments into a recipe.
+    ///
+    /// The five parameters may appear in any order. Which of them are present
+    /// selects one of three valid families: one-shot (`decay` only), gated
+    /// decay-sustain (`decay` and `sustain`), or gated attack-release
+    /// (`release` without `decay`). Every other combination is rejected with a
+    /// diagnostic at the declaration's line.
+    fn parse_env<'a>(
         &self,
         tokens: impl Iterator<Item = &'a str>,
         line: usize,
         bpm: f64,
     ) -> Result<EnvelopeRecipe> {
-        let mut attack = None;
-        let mut decay = None;
-        let mut sustain = None;
-        let mut release = None;
+        let mut attack: Option<(f64, Curve)> = None;
+        let mut hold: Option<f64> = None;
+        let mut decay: Option<(f64, Curve)> = None;
+        let mut sustain: Option<f64> = None;
+        let mut release: Option<(f64, Curve)> = None;
         for token in tokens {
             let (name, value) = token.split_once('=').ok_or_else(|| {
                 Error::at(line, format!("expected NAME=VALUE, found '{}'", token))
             })?;
             match name {
-                "attack" => attack = Some(self.curve_duration(value, line, bpm)?),
-                "decay" => decay = Some(self.curve_duration(value, line, bpm)?),
-                "release" => release = Some(self.curve_duration(value, line, bpm)?),
-                "sustain" => sustain = Some(self.parse_scalar(value, line)?),
+                "attack" => {
+                    if attack.is_some() {
+                        return Err(Error::at(line, "duplicate env parameter 'attack'"));
+                    }
+                    attack = Some(self.curve_duration(value, line, bpm)?);
+                }
+                "hold" => {
+                    if hold.is_some() {
+                        return Err(Error::at(line, "duplicate env parameter 'hold'"));
+                    }
+                    if value.contains(':') {
+                        return Err(Error::at(
+                            line,
+                            "env parameter 'hold' does not accept a curve modifier",
+                        ));
+                    }
+                    let expr = params::parse_timed_expr(value, line)?;
+                    hold = Some(self.const_duration_value(&expr, line, bpm)?);
+                }
+                "decay" => {
+                    if decay.is_some() {
+                        return Err(Error::at(line, "duplicate env parameter 'decay'"));
+                    }
+                    decay = Some(self.curve_duration(value, line, bpm)?);
+                }
+                "sustain" => {
+                    if sustain.is_some() {
+                        return Err(Error::at(line, "duplicate env parameter 'sustain'"));
+                    }
+                    sustain = Some(self.parse_scalar(value, line)?);
+                }
+                "release" => {
+                    if release.is_some() {
+                        return Err(Error::at(line, "duplicate env parameter 'release'"));
+                    }
+                    release = Some(self.curve_duration(value, line, bpm)?);
+                }
                 other => {
                     return Err(Error::at(
                         line,
-                        format!("unknown adsr parameter '{}'", other),
+                        format!("unknown env parameter '{}'", other),
                     ))
                 }
             }
         }
-        let (attack, attack_curve) = attack
-            .ok_or_else(|| Error::at(line, "adsr requires attack, decay, sustain, and release"))?;
-        let (decay, decay_curve) = decay
-            .ok_or_else(|| Error::at(line, "adsr requires attack, decay, sustain, and release"))?;
-        let sustain = sustain
-            .ok_or_else(|| Error::at(line, "adsr requires attack, decay, sustain, and release"))?;
-        let (release, release_curve) = release
-            .ok_or_else(|| Error::at(line, "adsr requires attack, decay, sustain, and release"))?;
-        if !sustain.is_finite() {
-            return Err(Error::at(line, "sustain must be finite"));
+        if let Some(value) = sustain {
+            if !value.is_finite() {
+                return Err(Error::at(line, "sustain must be finite"));
+            }
         }
+
+        let has_attack = attack.is_some();
+        let has_hold = hold.is_some();
+        let has_decay = decay.is_some();
+        let has_sustain = sustain.is_some();
+        let has_release = release.is_some();
+        let any = has_attack || has_hold || has_decay || has_sustain || has_release;
+        if !any {
+            return Err(Error::at(line, "env requires at least one parameter"));
+        }
+        if has_hold && !has_decay {
+            return Err(Error::at(line, "env parameter 'hold' requires 'decay'"));
+        }
+        if has_sustain && !has_decay {
+            return Err(Error::at(line, "env parameter 'sustain' requires 'decay'"));
+        }
+        if has_decay && has_release && !has_sustain {
+            return Err(Error::at(
+                line,
+                "env with 'decay' and 'release' requires 'sustain'",
+            ));
+        }
+        if has_attack && !has_decay && !has_release {
+            return Err(Error::at(
+                line,
+                "env with 'attack' requires 'decay' or 'release'",
+            ));
+        }
+
+        let (attack, attack_curve) = attack.unwrap_or((0.0, Curve::Lin));
+        let hold = hold.unwrap_or(0.0);
+        let (decay, decay_curve) = decay.unwrap_or((0.0, Curve::Lin));
+        let mode = if has_release && !has_decay {
+            // Gated attack-release shapes: `R` and `AR`.
+            let (release, release_curve) = release.unwrap();
+            EnvelopeMode::Gated {
+                sustain: 1.0,
+                release,
+                release_curve,
+            }
+        } else if has_sustain {
+            // Gated decay-sustain shapes: `DS` through `AHDSR`.
+            let (release, release_curve) = release.unwrap_or((0.0, Curve::Lin));
+            EnvelopeMode::Gated {
+                sustain: sustain.unwrap(),
+                release,
+                release_curve,
+            }
+        } else {
+            // One-shot shapes: `D`, `AD`, `HD`, and `AHD`.
+            EnvelopeMode::OneShot
+        };
         Ok(EnvelopeRecipe {
             attack,
             attack_curve,
+            hold,
             decay,
             decay_curve,
-            sustain,
-            release,
-            release_curve,
+            mode,
         })
     }
 
@@ -3790,23 +3883,27 @@ impl Evaluator {
     /// Parse a `DURATION:CURVE` value that must be a constant duration.
     fn curve_duration(&self, value: &str, line: usize, bpm: f64) -> Result<(f64, Curve)> {
         let (expr, curve) = params::parse_duration_curve(value, line)?;
+        Ok((self.const_duration_value(&expr, line, bpm)?, curve))
+    }
+
+    /// Evaluate a signal duration expression that must be a constant
+    /// non-negative duration with a beat, second, or millisecond unit.
+    fn const_duration_value(&self, expr: &TimedExpr, line: usize, bpm: f64) -> Result<f64> {
         if !expr.slots().is_empty() {
             return Err(Error::at(
                 line,
                 "a signal duration cannot reference a sequence",
             ));
         }
-        match params::eval_timed(&expr, line, bpm, &|_| None)? {
-            Some(TimedValue::Dur(seconds)) if seconds.is_finite() && seconds >= 0.0 => {
-                Ok((seconds, curve))
-            }
+        match params::eval_timed(expr, line, bpm, &|_| None)? {
+            Some(TimedValue::Dur(seconds)) if seconds.is_finite() && seconds >= 0.0 => Ok(seconds),
             Some(TimedValue::Dur(_)) => Err(Error::at(
                 line,
                 "a signal duration must be a finite non-negative duration",
             )),
             Some(TimedValue::Num(_)) => Err(Error::at(
                 line,
-                "a signal duration must have a 'b' or 's' unit",
+                "a signal duration must have a 'b', 's', or 'ms' unit",
             )),
             None => Err(Error::at(line, "a signal duration must not be a rest")),
         }
@@ -4351,15 +4448,207 @@ mod tests {
         assert_eq!(render.samples.len(), 6);
     }
 
+    /// A one-command score whose `env` declaration uses `params`.
+    fn env_score(constructor: &str, params: &str) -> String {
+        format!("bpm=120 step=1b sr=8\n~env: {constructor} {params}\n: sine pitch=C4 amp=~env\n")
+    }
+
     #[test]
-    fn envelope_requires_all_four_parameters() {
-        assert!(
-            render("~env: adsr attack=0s:lin decay=0s:lin sustain=1\n: sine amp=~env\n").is_err()
-        );
-        assert!(render(
-            "~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\n: sine amp=~env\n"
-        )
+    fn env_accepts_all_fourteen_valid_combinations() {
+        let valid = [
+            // One-shot.
+            "decay=0.1s",
+            "attack=0.1s decay=0.1s",
+            "hold=0.1s decay=0.1s",
+            "attack=0.1s hold=0.1s decay=0.1s",
+            // Gated decay+sustain.
+            "decay=0.1s sustain=0.5",
+            "attack=0.1s decay=0.1s sustain=0.5",
+            "hold=0.1s decay=0.1s sustain=0.5",
+            "attack=0.1s hold=0.1s decay=0.1s sustain=0.5",
+            "decay=0.1s sustain=0.5 release=0.1s",
+            "attack=0.1s decay=0.1s sustain=0.5 release=0.1s",
+            "hold=0.1s decay=0.1s sustain=0.5 release=0.1s",
+            "attack=0.1s hold=0.1s decay=0.1s sustain=0.5 release=0.1s",
+            // Gated attack-release.
+            "release=0.1s",
+            "attack=0.1s release=0.1s",
+        ];
+        assert_eq!(valid.len(), 14);
+        for params in valid {
+            assert!(render(&env_score("env", params)).is_ok(), "env {params}");
+        }
+        // The `adsr` alias accepts the same declarations, including `ADS` and
+        // a full `AHDSR`.
+        assert!(render(&env_score("adsr", "decay=0.1s")).is_ok());
+        assert!(render(&env_score(
+            "adsr",
+            "attack=0.1s hold=0.05s decay=0.1s sustain=0.5 release=0.2s"
+        ))
         .is_ok());
+    }
+
+    #[test]
+    fn env_rejects_all_eighteen_invalid_combinations() {
+        let invalid = [
+            ("", "env requires at least one parameter"),
+            ("hold=0.1s", "env parameter 'hold' requires 'decay'"),
+            (
+                "attack=0.1s hold=0.1s",
+                "env parameter 'hold' requires 'decay'",
+            ),
+            (
+                "hold=0.1s release=0.1s",
+                "env parameter 'hold' requires 'decay'",
+            ),
+            (
+                "attack=0.1s hold=0.1s release=0.1s",
+                "env parameter 'hold' requires 'decay'",
+            ),
+            (
+                "hold=0.1s sustain=0.5",
+                "env parameter 'hold' requires 'decay'",
+            ),
+            (
+                "attack=0.1s hold=0.1s sustain=0.5",
+                "env parameter 'hold' requires 'decay'",
+            ),
+            (
+                "hold=0.1s sustain=0.5 release=0.1s",
+                "env parameter 'hold' requires 'decay'",
+            ),
+            (
+                "attack=0.1s hold=0.1s sustain=0.5 release=0.1s",
+                "env parameter 'hold' requires 'decay'",
+            ),
+            ("sustain=0.5", "env parameter 'sustain' requires 'decay'"),
+            (
+                "attack=0.1s sustain=0.5",
+                "env parameter 'sustain' requires 'decay'",
+            ),
+            (
+                "sustain=0.5 release=0.1s",
+                "env parameter 'sustain' requires 'decay'",
+            ),
+            (
+                "attack=0.1s sustain=0.5 release=0.1s",
+                "env parameter 'sustain' requires 'decay'",
+            ),
+            (
+                "decay=0.1s release=0.1s",
+                "env with 'decay' and 'release' requires 'sustain'",
+            ),
+            (
+                "attack=0.1s decay=0.1s release=0.1s",
+                "env with 'decay' and 'release' requires 'sustain'",
+            ),
+            (
+                "hold=0.1s decay=0.1s release=0.1s",
+                "env with 'decay' and 'release' requires 'sustain'",
+            ),
+            (
+                "attack=0.1s hold=0.1s decay=0.1s release=0.1s",
+                "env with 'decay' and 'release' requires 'sustain'",
+            ),
+            (
+                "attack=0.1s",
+                "env with 'attack' requires 'decay' or 'release'",
+            ),
+        ];
+        assert_eq!(invalid.len(), 18);
+        for (params, expected) in invalid {
+            let err = render(&env_score("env", params)).unwrap_err();
+            assert_eq!(err.line, Some(2), "{params}");
+            assert_eq!(err.message, expected, "{params}");
+        }
+    }
+
+    #[test]
+    fn env_parameter_errors_are_reported_at_the_declaration() {
+        // `hold` rejects any curve modifier.
+        for params in ["hold=0.1s:lin decay=0.1s", "hold=0.1s:exp decay=0.1s"] {
+            let err = render(&env_score("env", params)).unwrap_err();
+            assert_eq!(err.line, Some(2), "{params}");
+            assert!(
+                err.message.contains("does not accept a curve modifier"),
+                "{params}: {}",
+                err.message
+            );
+        }
+        for (params, expected) in [
+            (
+                "attack=0.1s attack=0.2s decay=0.1s",
+                "duplicate env parameter 'attack'",
+            ),
+            (
+                "decay=0.1s sustain=0.5 sustain=0.4",
+                "duplicate env parameter 'sustain'",
+            ),
+            ("nope=1", "unknown env parameter 'nope'"),
+        ] {
+            let err = render(&env_score("env", params)).unwrap_err();
+            assert_eq!(err.line, Some(2), "{params}");
+            assert_eq!(err.message, expected, "{params}");
+        }
+        // A token without `=` is malformed.
+        let err = render(&env_score("env", "decay")).unwrap_err();
+        assert_eq!(err.line, Some(2));
+        assert!(
+            err.message.contains("expected NAME=VALUE"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn env_durations_and_sustain_are_checked() {
+        // Negative, unitless, rest, slot, and division-by-zero values fail.
+        for params in [
+            "decay=-0.1s",
+            "decay=1",
+            "decay=.",
+            "decay=&0",
+            "hold=&0 decay=0.1s",
+            "sustain=1/0",
+        ] {
+            assert!(render(&env_score("env", params)).is_err(), "{params}");
+        }
+    }
+
+    #[test]
+    fn env_declarations_expand_variables() {
+        let per_param = render_ok(
+            "bpm=120 step=1b sr=8\n~env: env decay=$d sustain=$s release=$r\n: sine pitch=C4 d=0.1s s=0.5 r=0.2s amp=~env\n",
+        );
+        let whole = render_ok(
+            "bpm=120 step=1b sr=8\n~env: env $d sustain=0.5 release=0.2s\n: sine pitch=C4 d=decay=0.1s amp=~env\n",
+        );
+        let literal = render_ok(
+            "bpm=120 step=1b sr=8\n~env: env decay=0.1s sustain=0.5 release=0.2s\n: sine pitch=C4 amp=~env\n",
+        );
+        assert_eq!(per_param.samples, literal.samples);
+        assert_eq!(whole.samples, literal.samples);
+    }
+
+    #[test]
+    fn env_signal_misuse_is_reported() {
+        // Slide syntax on an env is an envelope/slide mix-up.
+        for target in ["~e<C4", "~e>C4"] {
+            let err = render(&format!(
+                "bpm=120 step=1b sr=8\n~e: env decay=0.1s\n: sine pitch={target} amp=0.5\n"
+            ))
+            .unwrap_err();
+            assert!(
+                err.message.contains("envelope, not a slide"),
+                "{target}: {}",
+                err.message
+            );
+        }
+        // Post-bus use in an instrument block is forbidden.
+        assert!(render(
+            "bpm=120 step=1b sr=8000\n~e: env decay=0.1s\nblk:\nosc\nbus\ngain level=~e\n\n: blk pitch=C4 amp=0.5\n"
+        )
+        .is_err());
     }
 
     #[test]
@@ -5065,6 +5354,106 @@ mod tests {
             "bpm=120 step=1b sr=8\n~env: adsr attack=0.1s:lin decay=0s:lin sustain=1 release=0.5s:lin\n~amp: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.5s:lin\n: sine pitch=C4+~env*12 amp=~amp\n",
         );
         assert_eq!(extended.samples.len(), 8);
+    }
+
+    #[test]
+    fn one_shot_envelope_longer_than_gate_extends_the_buffer() {
+        // Logical step 0.1 s; a one-shot decay of 0.5 s rings the voice out to
+        // 0.5 s (4 samples), past the logical end.
+        let render = render_ok(
+            "bpm=120 step=0.1s sr=8\n~pluck: env decay=0.5s\n: sine pitch=C4 amp=~pluck\n",
+        );
+        assert_eq!(render.samples.len(), 4);
+        assert!(render.samples.iter().any(|&s| s != 0.0));
+
+        // A tiny positive `dur` rounds the gate to zero samples but still rings
+        // out to the one-shot duration.
+        let tiny = render_ok(
+            "bpm=120 step=0.1s sr=8\n~pluck: env decay=0.5s\n: sine pitch=C4 dur=0.01s amp=~pluck\n",
+        );
+        assert_eq!(tiny.samples.len(), 4);
+    }
+
+    #[test]
+    fn one_shot_envelope_shorter_than_gate_keeps_the_voice_alive() {
+        // A 0.2 s one-shot inside a 1 s gate stays until the gate, silent
+        // after the one-shot finishes.
+        let render = render_ok(
+            "bpm=120 step=0.1s sr=8\n~pluck: env decay=0.2s\n: sine pitch=C4 dur=1s amp=~pluck\n",
+        );
+        assert_eq!(render.samples.len(), 8);
+        assert!(
+            render.samples[2..].iter().all(|&s| s == 0.0),
+            "{:?}",
+            render.samples
+        );
+    }
+
+    #[test]
+    fn mixed_one_shot_and_gated_envelopes_extend_to_the_maximum() {
+        // Gate 0.1 s; one-shot 0.5 s; gated 0.1 + 0.25 s. The voice lives until
+        // the maximum, 0.5 s (4 samples).
+        let render = render_ok(
+            "bpm=120 step=0.1s sr=8\n~pluck: env decay=0.5s\n~pad: env decay=0.1s sustain=0.5 release=0.25s\n: sine pitch=C4 amp=(~pluck+~pad)*0.4\n",
+        );
+        assert_eq!(render.samples.len(), 4);
+    }
+
+    #[test]
+    fn one_shot_amp_in_a_block_gain_extends_the_voice() {
+        // Forwarding a one-shot envelope via `$amp` into `gain level` extends
+        // the voice to 0.5 s (4 samples).
+        let via_amp = render_ok(
+            "bpm=120 step=0.1s sr=8\n~pluck: env decay=0.5s\nblk:\nosc wave=sine pitch=$pitch\ngain level=$amp*0.5\n\n: blk pitch=C4 amp=~pluck\n",
+        );
+        assert_eq!(via_amp.samples.len(), 4);
+        assert!(via_amp.samples.iter().any(|&s| s != 0.0));
+
+        // The block's `gain level` may also reference the envelope directly.
+        let direct = render_ok(
+            "bpm=120 step=0.1s sr=8\n~pluck: env decay=0.5s\nblk:\nosc wave=sine pitch=$pitch\ngain level=~pluck*0.5\n\n: blk pitch=C4 amp=1\n",
+        );
+        assert_eq!(direct.samples.len(), 4);
+        assert_eq!(direct.samples, via_amp.samples);
+
+        // A block that ignores the one-shot amp stays at the gate (one sample).
+        let unused = render_ok(
+            "bpm=120 step=0.1s sr=8\n~pluck: env decay=0.5s\nfixed:\nosc wave=sine pitch=$pitch\ngain level=0.2\n\n: fixed pitch=C4 amp=~pluck\n",
+        );
+        assert_eq!(unused.samples.len(), 1);
+    }
+
+    #[test]
+    fn one_shot_envelope_outside_amp_does_not_extend_the_voice() {
+        for param in ["pitch=C4+~pluck*12", "transpose=~pluck*12"] {
+            let render = render_ok(&format!(
+                "bpm=120 step=0.1s sr=8\n~pluck: env decay=0.5s\n: sine {param} amp=0.5\n"
+            ));
+            assert_eq!(render.samples.len(), 1, "{param}");
+        }
+    }
+
+    #[test]
+    fn tied_notes_do_not_retrigger_a_one_shot_envelope() {
+        // Two tied notes over 1 s; the one-shot triggers once at the first
+        // onset and matches a single 1 s note sample-for-sample.
+        let tied = render_ok(
+            "bpm=120 step=0.5s sr=8\n~pluck: env decay=1s\n&t: 01\n: sine pitch=C4 tie=&t amp=~pluck\n",
+        );
+        let single = render_ok(
+            "bpm=120 step=0.5s sr=8\n~pluck: env decay=1s\n: sine pitch=C4 dur=1s amp=~pluck\n",
+        );
+        assert_eq!(tied.samples.len(), 8);
+        assert_eq!(tied.samples, single.samples);
+
+        // A shorter 0.5 s one-shot finishes before the tied onset and stays
+        // silent across the second note rather than retriggering.
+        let short = render_ok(
+            "bpm=120 step=0.5s sr=8\n~pluck: env decay=0.5s\n&t: 01\n: sine pitch=C4 tie=&t amp=~pluck\n",
+        );
+        assert_eq!(short.samples.len(), 8);
+        assert!(short.samples[..4].iter().any(|&s| s != 0.0));
+        assert!(short.samples[4..].iter().all(|&s| s == 0.0));
     }
 
     // --- Division by zero and non-finite results ---

@@ -425,7 +425,7 @@ A step is a rest when `pitch`, `degree`, or `transpose` is `.`, or when any
 `&slot` referenced anywhere in that parameter resolves to `.` on that step.
 (`amp` never rests: a `.` in an `amp` slot is `0.0`.) On a tied rest each
 parameter holds independently: slots and slide targets belonging to a resting
-parameter skip the step and keep their preceding values, while an `adsr`
+parameter skip the step and keep their preceding values, while an `env`
 envelope in that parameter keeps running and the other parameters still update.
 
 ### Signal expressions
@@ -460,26 +460,45 @@ A time-varying signal is declared with a `~` sigil, a name, and a colon, and is
 recalled with `~NAME`:
 
 ```text
-~env: adsr attack=0.01s:lin decay=0.1s:exp sustain=0.7 release=0.2s:exp
+~env: env attack=0.01s:lin decay=0.1s:exp sustain=0.7 release=0.2s:exp
+~pluck: env attack=0.01s hold=0.05s decay=0.4s
 ~glide: slide dur=0.1s:lin
 ```
 
 The first whitespace-separated token of the body must be a recognized
-constructor (`adsr`, `slide`, or `lfo`); an empty body or an unknown
+constructor (`env`, `adsr`, `slide`, or `lfo`); an empty body or an unknown
 constructor is an error at parse time. Signals share a namespace distinct from variables (`$`)
 and slots (`&`), so a signal, a slot, and a variable may all be named `env`. A
 signal declaration is resolved in the current command scope when the command is
 prepared, and each voice instantiates independent signal state, so one envelope
 definition can drive many voices without sharing phase or lifecycle.
 
-`adsr` requires all four of `attack`, `decay`, `sustain`, and `release`.
-`attack`, `decay`, and `release` are duration expressions, each with an optional
-`:CURVE` suffix defaulting to `lin`; `sustain` is a finite level. The shape is
-`0 -> 1` during attack, `1 -> sustain` during decay, sustain until the gate
-closes at the voice's final `dur`, and `sustain -> 0` during release. If the
-gate closes during attack or decay, release begins immediately from the current
-value. The `exp` curve is the endpoint-safe ease-out
-`(1 - e^(-5t)) / (1 - e^(-5))`.
+`env` declares an envelope from `attack`, `hold`, `decay`, `sustain`, and
+`release`; `adsr` is an exact alias for `env`. `attack`, `decay`, and `release`
+are duration expressions, each with an optional `:CURVE` suffix defaulting to
+`lin`. `hold` is a plain duration that does not accept a curve suffix, and
+`sustain` is a finite level. The parameters may appear in any order, and which
+of them are present selects one of three families:
+
+- **One-shot** (`decay`, with optional `attack` and `hold`): runs
+  `0 -> 1 -> 1 -> 0` over `attack -> hold -> decay` and ignores the gate. The
+  shapes are `D`, `AD`, `HD`, and `AHD`.
+- **Gated decay-sustain** (`decay` and `sustain`, with optional `attack`,
+  `hold`, and `release`): rises and decays to `sustain`, holds it until the gate
+  closes at the voice's final `dur`, then releases `sustain -> 0`. The shapes
+  are `DS`, `ADS`, `HDS`, `AHDS`, `DSR`, `ADSR`, `HDSR`, and `AHDSR`. `release`
+  defaults to `0s:lin`, which drops straight to zero at the gate.
+- **Gated attack-release** (`release` without `decay`): holds `1.0` until the
+  gate, then releases. The shapes are `R` and `AR` (with an implicit
+  `sustain = 1.0`).
+
+`attack` defaults to `0s:lin` and `hold` defaults to `0s` in every family. An
+envelope must belong to one of these families: `hold` or `sustain` without
+`decay`, `decay` and `release` without `sustain`, and an `attack` with neither
+`decay` nor `release` are compile errors at the declaration. If the gate closes
+during attack, hold, or decay, release begins immediately from the current
+value (for example `1.0` during hold). The `exp` curve is the endpoint-safe
+ease-out `(1 - e^(-5t)) / (1 - e^(-5))`.
 
 `slide` requires `dur` (a duration with an optional curve). A slide is applied
 as a value modifier in the consuming parameter's type:
@@ -505,14 +524,19 @@ A slide binds tightly to its target: `slide_op` is a `primary`, so
 `~glide<C4+&0` is `(~glide<C4) + &0`, `~glide<1/2` is `(~glide<1) / 2`, and a
 compound target must be parenthesized (`~glide<(C4+&0)`). A slide target is a
 scalar expression in the consuming parameter's type; it may reference slots but
-may not contain `~` signals. An `adsr` signal used with `<` or `>`, or a
-`slide` signal used without one, is a compile error.
+may not contain `~` signals. An `env` (or `adsr`) signal used with `<` or `>`,
+or a `slide` signal used without one, is a compile error.
 
 A signal participates in the surrounding arithmetic, so `amp=~env*$modamount`
-scales an envelope and `amp=~e1+~e2` sums two of them. The voice's lifetime is
-`gate + max(release)` over every `adsr` referenced anywhere in `amp` (or just
-`gate` when `amp` has no envelope); envelopes in `pitch` or `transpose` do not
-extend it on their own but keep evaluating whenever `amp` extends the voice.
+scales an envelope and `amp=~e1+~e2` sums two of them. A voice lives for at
+least `gate`, extended to the longest active envelope duration over every
+envelope referenced in `amp`: `gate + release` for a gated envelope (or just
+`gate` when it has no release), and `attack + hold + decay` for a one-shot
+envelope, so a one-shot tail may outlive the gate (while a shorter one-shot
+still keeps the voice alive until `gate`, outputting `0` once finished). When
+`amp` references no envelope the voice lives for `gate`. Envelopes in `pitch`
+or `transpose` do not extend it on their own but keep evaluating whenever `amp`
+extends the voice.
 
 Division by zero and non-finite results are compile errors. Pure scalar/slot
 subexpressions (including slide targets) are checked when the command is
@@ -636,7 +660,7 @@ the command is split across physical lines with trailing backslashes.
 
 `examples/modulation.ln` demonstrates time-varying signals inside general
 signal expressions: a compound `~glide<(C4+&notes)` pitch target, an independent
-`~glide<&shift` transpose, and an `adsr` envelope scaled by a scalar.
+`~glide<&shift` transpose, and an `env` envelope scaled by a scalar.
 
 `examples/multiline.ln` demonstrates backslash line continuation in a long
 command.

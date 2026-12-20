@@ -18,7 +18,7 @@
 use crate::error::{Error, Result};
 use crate::util::is_identifier;
 
-const SIGNAL_CONSTRUCTORS: &[&str] = &["adsr", "slide", "lfo"];
+const SIGNAL_CONSTRUCTORS: &[&str] = &["env", "adsr", "slide", "lfo"];
 
 /// Built-in command and DSP/stack word names that cannot name a block.
 pub const RESERVED_WORDS: &[&str] = &[
@@ -786,6 +786,33 @@ mod tests {
             &items[2],
             Item::Statement(Statement::Signal { name, .. }) if name == "s"
         ));
+    }
+
+    #[test]
+    fn env_and_adsr_signal_declarations_parse() {
+        let items = parse("~e: env decay=0.1s\n~a: adsr release=0.1s\n").unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(matches!(
+            &items[0],
+            Item::Statement(Statement::Signal { name, .. }) if name == "e"
+        ));
+        assert!(matches!(
+            &items[1],
+            Item::Statement(Statement::Signal { name, .. }) if name == "a"
+        ));
+        // An empty body and an unknown constructor remain parse errors.
+        let err = parse("~e:\n").unwrap_err();
+        assert!(
+            err.message.contains("empty signal declaration"),
+            "{}",
+            err.message
+        );
+        let err = parse("~e: unknown a=1\n").unwrap_err();
+        assert!(
+            err.message.contains("unknown signal constructor"),
+            "{}",
+            err.message
+        );
     }
 
     #[test]

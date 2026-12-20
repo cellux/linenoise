@@ -1,10 +1,11 @@
 //! Time-varying signals: curves, envelopes, and slides.
 //!
-//! A signal is a recipe that produces a value as a function of time. The first
-//! version exposes two constructors, `adsr` and `slide`, both built on a small
-//! extensible [`Curve`] type. Signal recipes are parsed once per command
-//! preparation with the current dynamic scope resolved, then instantiated
-//! independently for each voice so voices never share envelope or slide state.
+//! A signal is a recipe that produces a value as a function of time. The
+//! constructors are `env` (with `adsr` as its exact alias), `lfo`, and `slide`,
+//! all built on a small extensible [`Curve`] type. Signal recipes are parsed
+//! once per command preparation with the current dynamic scope resolved, then
+//! instantiated independently for each voice so voices never share envelope or
+//! slide state.
 
 use crate::error::{Error, Result};
 
@@ -40,57 +41,91 @@ impl Curve {
     }
 }
 
-/// A parsed ADSR envelope recipe.
+/// How an envelope responds to its voice gate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EnvelopeMode {
+    /// Holds `sustain` until `gate`, then releases over `release`.
+    Gated {
+        sustain: f64,
+        release: f64,
+        release_curve: Curve,
+    },
+    /// Runs `attack -> hold -> decay` (`0 -> 1 -> 1 -> 0`) ignoring `gate`.
+    OneShot,
+}
+
+/// A parsed envelope recipe.
 ///
-/// Segment durations are absolute seconds; `sustain` is a finite level. The
-/// shape is `0 -> 1` during attack, `1 -> sustain` during decay, sustain until
-/// the gate closes, and `sustain -> 0` during release.
+/// Segment durations are absolute seconds. The shared prefix is `0 -> 1`
+/// during attack and flat `1.0` during hold; what follows depends on the mode.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EnvelopeRecipe {
     pub attack: f64,
     pub attack_curve: Curve,
+    pub hold: f64,
     pub decay: f64,
     pub decay_curve: Curve,
-    pub sustain: f64,
-    pub release: f64,
-    pub release_curve: Curve,
+    pub mode: EnvelopeMode,
 }
 
 impl EnvelopeRecipe {
     /// Envelope value `t` seconds after the voice onset, releasing at `gate`.
     ///
-    /// When the gate closes during attack or decay, release begins immediately
-    /// from the current value rather than waiting for those phases.
+    /// A [`EnvelopeMode::OneShot`] envelope ignores `gate` and runs its full
+    /// `attack -> hold -> decay`. A [`EnvelopeMode::Gated`] envelope holds its
+    /// sustain level until `gate`, then releases from the current value; when
+    /// the gate closes during attack, hold, or decay, release begins
+    /// immediately from the level reached at `t = gate`.
     pub fn value(&self, t: f64, gate: f64) -> f64 {
-        if t < gate {
-            return self.before_release(t);
+        match self.mode {
+            EnvelopeMode::OneShot => self.before_release(t, 0.0),
+            EnvelopeMode::Gated {
+                sustain,
+                release,
+                release_curve,
+            } => {
+                if t < gate {
+                    return self.before_release(t, sustain);
+                }
+                let start = self.before_release(gate, sustain);
+                if release <= 0.0 {
+                    return 0.0;
+                }
+                let progress = (t - gate) / release;
+                if progress >= 1.0 {
+                    return 0.0;
+                }
+                start + (0.0 - start) * release_curve.eval(progress)
+            }
         }
-        let start = self.before_release(gate);
-        if self.release <= 0.0 {
-            return 0.0;
-        }
-        let progress = (t - gate) / self.release;
-        if progress >= 1.0 {
-            return 0.0;
-        }
-        start + (0.0 - start) * self.release_curve.eval(progress)
     }
 
-    /// The pre-release value at `t` seconds after onset.
-    fn before_release(&self, t: f64) -> f64 {
-        if t < self.attack {
+    /// The value at `t` seconds after onset before the release begins,
+    /// interpolating from `1.0` down to `target` during decay.
+    fn before_release(&self, t: f64, target: f64) -> f64 {
+        if t < 0.0 {
+            return 0.0;
+        }
+        if self.attack > 0.0 && t < self.attack {
             return self.attack_curve.eval(t / self.attack);
         }
         let after_attack = t - self.attack;
-        if after_attack < self.decay {
-            let progress = if self.decay <= 0.0 {
-                1.0
-            } else {
-                self.decay_curve.eval(after_attack / self.decay)
-            };
-            return 1.0 + (self.sustain - 1.0) * progress;
+        if self.hold > 0.0 && after_attack < self.hold {
+            return 1.0;
         }
-        self.sustain
+        let after_hold = after_attack - self.hold;
+        if self.decay > 0.0 && after_hold < self.decay {
+            return 1.0 + (target - 1.0) * self.decay_curve.eval(after_hold / self.decay);
+        }
+        target
+    }
+
+    /// The active duration from voice onset for a voice `gate`.
+    pub fn duration(&self, gate: f64) -> f64 {
+        match self.mode {
+            EnvelopeMode::Gated { release, .. } => gate + release,
+            EnvelopeMode::OneShot => self.attack + self.hold + self.decay,
+        }
     }
 }
 
@@ -242,17 +277,35 @@ mod tests {
         assert_eq!(err.line, Some(3));
     }
 
+    fn one_shot(attack: f64, hold: f64, decay: f64) -> EnvelopeRecipe {
+        EnvelopeRecipe {
+            attack,
+            attack_curve: Curve::Lin,
+            hold,
+            decay,
+            decay_curve: Curve::Lin,
+            mode: EnvelopeMode::OneShot,
+        }
+    }
+
+    fn gated(attack: f64, hold: f64, decay: f64, sustain: f64, release: f64) -> EnvelopeRecipe {
+        EnvelopeRecipe {
+            attack,
+            attack_curve: Curve::Lin,
+            hold,
+            decay,
+            decay_curve: Curve::Lin,
+            mode: EnvelopeMode::Gated {
+                sustain,
+                release,
+                release_curve: Curve::Lin,
+            },
+        }
+    }
+
     #[test]
     fn envelope_segments_and_endpoints() {
-        let env = EnvelopeRecipe {
-            attack: 1.0,
-            attack_curve: Curve::Lin,
-            decay: 1.0,
-            decay_curve: Curve::Lin,
-            sustain: 0.5,
-            release: 1.0,
-            release_curve: Curve::Lin,
-        };
+        let env = gated(1.0, 0.0, 1.0, 0.5, 1.0);
         // Attack endpoint.
         approx(env.value(0.0, 10.0), 0.0);
         approx(env.value(1.0, 10.0), 1.0);
@@ -269,15 +322,7 @@ mod tests {
 
     #[test]
     fn release_starts_from_the_current_value() {
-        let env = EnvelopeRecipe {
-            attack: 1.0,
-            attack_curve: Curve::Lin,
-            decay: 1.0,
-            decay_curve: Curve::Lin,
-            sustain: 0.5,
-            release: 1.0,
-            release_curve: Curve::Lin,
-        };
+        let env = gated(1.0, 0.0, 1.0, 0.5, 1.0);
         // Gate closes mid-attack at 0.5, where the value is 0.5.
         approx(env.value(0.5, 0.5), 0.5);
         approx(env.value(1.0, 0.5), 0.25);
@@ -359,17 +404,165 @@ mod tests {
 
     #[test]
     fn zero_length_segments_do_not_divide_by_zero() {
-        let env = EnvelopeRecipe {
-            attack: 0.0,
-            attack_curve: Curve::Lin,
-            decay: 0.0,
-            decay_curve: Curve::Lin,
-            sustain: 0.8,
-            release: 0.0,
-            release_curve: Curve::Lin,
-        };
+        let env = gated(0.0, 0.0, 0.0, 0.8, 0.0);
         approx(env.value(0.0, 1.0), 0.8);
         approx(env.value(0.5, 1.0), 0.8);
         approx(env.value(1.5, 1.0), 0.0);
+        // Every combination of zero-length segments stays finite.
+        for shape in [
+            one_shot(0.0, 0.0, 0.0),
+            one_shot(0.0, 0.0, 0.5),
+            one_shot(0.2, 0.0, 0.0),
+            gated(0.0, 0.0, 0.0, 0.5, 0.0),
+            gated(0.0, 0.0, 0.0, 1.0, 0.5),
+        ] {
+            for t in [-0.5, 0.0, 0.25, 1.0, 10.0] {
+                for gate in [0.0, 0.5, 10.0] {
+                    let value = shape.value(t, gate);
+                    assert!(value.is_finite(), "{value} at t={t} gate={gate}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_shot_envelopes_run_their_segments_and_ignore_the_gate() {
+        // D.
+        let d = one_shot(0.0, 0.0, 0.5);
+        approx(d.value(0.0, 100.0), 1.0);
+        approx(d.value(0.25, 100.0), 0.5);
+        approx(d.value(0.5, 100.0), 0.0);
+        approx(d.value(0.6, 100.0), 0.0);
+        // AD.
+        let ad = one_shot(0.25, 0.0, 0.25);
+        approx(ad.value(0.0, 100.0), 0.0);
+        approx(ad.value(0.25, 100.0), 1.0);
+        approx(ad.value(0.375, 100.0), 0.5);
+        approx(ad.value(0.5, 100.0), 0.0);
+        // HD.
+        let hd = one_shot(0.0, 0.2, 0.1);
+        approx(hd.value(0.1, 100.0), 1.0);
+        approx(hd.value(0.2, 100.0), 1.0);
+        approx(hd.value(0.25, 100.0), 0.5);
+        approx(hd.value(0.3, 100.0), 0.0);
+        // AHD.
+        let ahd = one_shot(0.1, 0.1, 0.1);
+        approx(ahd.value(0.05, 100.0), 0.5);
+        approx(ahd.value(0.2, 100.0), 1.0);
+        approx(ahd.value(0.25, 100.0), 0.5);
+        approx(ahd.value(0.3, 100.0), 0.0);
+        // The gate is ignored: values do not change with `gate`.
+        for gate in [0.0, 0.15, 100.0] {
+            approx(ahd.value(0.15, gate), 1.0);
+            approx(ahd.value(0.25, gate), 0.5);
+        }
+        // Degenerate zero-length decays fall straight to zero.
+        approx(one_shot(0.0, 0.0, 0.0).value(0.0, 1.0), 0.0);
+        approx(one_shot(0.0, 0.2, 0.0).value(0.1, 1.0), 1.0);
+        approx(one_shot(0.0, 0.2, 0.0).value(0.2, 1.0), 0.0);
+    }
+
+    #[test]
+    fn one_shot_envelopes_follow_their_curves() {
+        let lin_attack = one_shot(1.0, 0.0, 0.0);
+        let exp_attack = EnvelopeRecipe {
+            attack: 1.0,
+            attack_curve: Curve::Exp,
+            hold: 0.0,
+            decay: 0.0,
+            decay_curve: Curve::Lin,
+            mode: EnvelopeMode::OneShot,
+        };
+        approx(lin_attack.value(0.25, 10.0), 0.25);
+        approx(exp_attack.value(0.25, 10.0), Curve::Exp.eval(0.25));
+        assert!(exp_attack.value(0.25, 10.0) > lin_attack.value(0.25, 10.0));
+
+        let lin_decay = one_shot(0.0, 0.0, 1.0);
+        let exp_decay = EnvelopeRecipe {
+            attack: 0.0,
+            attack_curve: Curve::Lin,
+            hold: 0.0,
+            decay: 1.0,
+            decay_curve: Curve::Exp,
+            mode: EnvelopeMode::OneShot,
+        };
+        approx(lin_decay.value(0.25, 10.0), 0.75);
+        approx(exp_decay.value(0.25, 10.0), 1.0 - Curve::Exp.eval(0.25));
+        assert!(exp_decay.value(0.25, 10.0) < lin_decay.value(0.25, 10.0));
+    }
+
+    #[test]
+    fn gated_envelopes_hit_their_segments() {
+        // ADS with sustain and no release: holds sustain then drops at the gate.
+        let ads = gated(0.2, 0.0, 0.2, 0.5, 0.0);
+        approx(ads.value(0.1, 1.0), 0.5);
+        approx(ads.value(0.2, 1.0), 1.0);
+        approx(ads.value(0.4, 1.0), 0.5);
+        approx(ads.value(0.9, 1.0), 0.5);
+        approx(ads.value(1.0, 1.0), 0.0);
+        // AHDSR hits every segment, including a flat hold.
+        let ahdsr = gated(0.1, 0.1, 0.1, 0.5, 0.2);
+        approx(ahdsr.value(0.15, 1.0), 1.0);
+        approx(ahdsr.value(0.2, 1.0), 1.0);
+        approx(ahdsr.value(0.25, 1.0), 0.75);
+        approx(ahdsr.value(0.3, 1.0), 0.5);
+        approx(ahdsr.value(0.5, 1.0), 0.5);
+        approx(ahdsr.value(1.0, 1.0), 0.5);
+        approx(ahdsr.value(1.1, 1.0), 0.25);
+        approx(ahdsr.value(1.2, 1.0), 0.0);
+    }
+
+    #[test]
+    fn earlier_gate_releases_from_the_current_value() {
+        // Mid-attack: gate at 0.5 where the value is 0.5.
+        let mid_attack = gated(1.0, 0.0, 1.0, 0.5, 1.0);
+        approx(mid_attack.value(0.5, 0.5), 0.5);
+        approx(mid_attack.value(1.0, 0.5), 0.25);
+        // During hold: releases from 1.0.
+        let mid_hold = gated(0.1, 0.5, 1.0, 0.5, 1.0);
+        approx(mid_hold.value(0.3, 0.3), 1.0);
+        approx(mid_hold.value(0.8, 0.3), 0.5);
+        // During decay: releases from the mid-decay value.
+        let mid_decay = gated(0.0, 0.0, 1.0, 0.0, 1.0);
+        approx(mid_decay.value(0.5, 0.5), 0.5);
+        approx(mid_decay.value(1.0, 0.5), 0.25);
+    }
+
+    #[test]
+    fn gated_attack_release_shapes_hold_until_the_gate() {
+        // R: no attack, sustain 1.0, no decay.
+        let r = gated(0.0, 0.0, 0.0, 1.0, 0.5);
+        approx(r.value(0.0, 1.0), 1.0);
+        approx(r.value(0.9, 1.0), 1.0);
+        approx(r.value(1.0, 1.0), 1.0);
+        approx(r.value(1.25, 1.0), 0.5);
+        approx(r.value(1.5, 1.0), 0.0);
+        // A zero gate releases from 1.0 immediately.
+        approx(r.value(0.25, 0.0), 0.5);
+        // AR: rises during attack, holds until the gate.
+        let ar = gated(0.25, 0.0, 0.0, 1.0, 0.5);
+        approx(ar.value(0.0, 1.0), 0.0);
+        approx(ar.value(0.25, 1.0), 1.0);
+        approx(ar.value(1.0, 1.0), 1.0);
+        approx(ar.value(1.25, 1.0), 0.5);
+        // Early gate-off mid-attack.
+        approx(ar.value(0.125, 0.125), 0.5);
+        approx(ar.value(0.375, 0.125), 0.25);
+        // A zero gate on an AR never rises.
+        approx(ar.value(0.0, 0.0), 0.0);
+        approx(ar.value(0.1, 0.0), 0.0);
+    }
+
+    #[test]
+    fn negative_time_is_silent() {
+        approx(one_shot(0.5, 0.5, 0.5).value(-1.0, 10.0), 0.0);
+        approx(gated(0.5, 0.5, 0.5, 0.5, 1.0).value(-1.0, 10.0), 0.0);
+    }
+
+    #[test]
+    fn envelope_duration_reports_active_time() {
+        approx(one_shot(0.1, 0.2, 0.3).duration(10.0), 0.6);
+        approx(gated(0.1, 0.2, 0.3, 0.5, 0.4).duration(2.0), 2.4);
+        approx(gated(0.0, 0.0, 0.0, 1.0, 0.5).duration(0.0), 0.5);
     }
 }

@@ -626,6 +626,28 @@ fn envelope_release_tails_extend_the_wav() {
 }
 
 #[test]
+fn env_shapes_render_to_wav() {
+    let dir = tempfile::tempdir().unwrap();
+    // Pattern one: a one-shot `AHD` rings 0.6 s past a 0.25 s gate. Pattern
+    // two: a gated `AHDSR` releases 0.5 s after its 0.25 s gate, ending at
+    // 0.25 + 0.25 + 0.5 = 1 s into the score.
+    let source = write_score(
+        dir.path(),
+        "env_shapes.ln",
+        "bpm=120 step=0.25s sr=8000\n~pluck: env attack=0.1s hold=0.1s decay=0.4s\n: sine pitch=C4 dur=0.25s amp=~pluck*0.4\n\n~pad: env attack=0.1s hold=0.05s decay=0.1s sustain=0.5 release=0.5s\n: sine pitch=E4 dur=0.25s amp=~pad*0.4\n",
+    );
+    let wav = dir.path().join("env_shapes.wav");
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let reader = hound::WavReader::open(&wav).unwrap();
+    assert_eq!(reader.spec().channels, 2);
+    assert_eq!(reader.duration(), 8000);
+    let samples: Vec<i16> = reader.into_samples::<i16>().map(|s| s.unwrap()).collect();
+    assert!(samples.iter().any(|&s| s != 0));
+}
+
+#[test]
 fn tied_voices_render_to_wav() {
     let dir = tempfile::tempdir().unwrap();
     let source = write_score(

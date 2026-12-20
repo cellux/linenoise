@@ -93,29 +93,29 @@ delay type=pingpong time=1/2b feedback=0.32 tone=-0.2 mix=0.3
 
 # --- Envelopes and LFOs ------------------------------------------------------
 
-~k.pitch: adsr attack=0s:lin decay=55ms:exp sustain=0 release=0s:lin
-~k.amp: adsr attack=2ms:lin decay=160ms:exp sustain=0 release=25ms:exp
+~k.pitch: env decay=55ms:exp
+~k.amp: env attack=2ms decay=160ms:exp
 
-~s.pitch: adsr attack=0s:lin decay=40ms:exp sustain=0 release=0s:lin
-~s.amp: adsr attack=1ms:lin decay=135ms:exp sustain=0 release=20ms:exp
+~s.pitch: env decay=40ms:exp
+~s.amp: env attack=1ms decay=135ms:exp
 
-~h.amp: adsr attack=1ms:lin decay=42ms:exp sustain=0 release=10ms:exp
+~h.amp: env attack=1ms decay=42ms:exp
 
-~p.pitch: adsr attack=0s:lin decay=35ms:exp sustain=0 release=0s:lin
-~p.env: adsr attack=2ms:lin decay=95ms:exp sustain=0 release=20ms:exp
+~p.pitch: env decay=35ms:exp
+~p.env: env attack=2ms decay=95ms:exp
 
-~b.amp: adsr attack=4ms:lin decay=90ms:exp sustain=0.55 release=45ms:exp
-~b.flt: adsr attack=2ms:lin decay=120ms:exp sustain=0.18 release=40ms:exp
+~b.amp: adsr attack=4ms decay=90ms:exp sustain=0.55 release=45ms:exp
+~b.flt: adsr attack=2ms decay=120ms:exp sustain=0.18 release=40ms:exp
 
-~l.amp: adsr attack=8ms:lin decay=110ms:exp sustain=0.65 release=180ms:exp
-~l.flt: adsr attack=6ms:lin decay=190ms:exp sustain=0.28 release=160ms:exp
-~l.mod: adsr attack=4ms:lin decay=130ms:exp sustain=0 release=0s:lin
+~l.amp: adsr attack=8ms decay=110ms:exp sustain=0.65 release=180ms:exp
+~l.flt: adsr attack=6ms decay=190ms:exp sustain=0.28 release=160ms:exp
+~l.mod: env attack=4ms decay=130ms:exp
 
-~pad.amp: adsr attack=220ms:lin decay=350ms:exp sustain=0.75 release=450ms:exp
-~pad.flt: adsr attack=300ms:lin decay=600ms:exp sustain=0.35 release=400ms:exp
+~pad.amp: adsr attack=220ms decay=350ms:exp sustain=0.75 release=450ms:exp
+~pad.flt: adsr attack=300ms decay=600ms:exp sustain=0.35 release=400ms:exp
 
-~fx.rise: adsr attack=3.4s:lin decay=0.4s:exp sustain=0 release=0.2s:exp
-~fx.zap: adsr attack=5ms:lin decay=160ms:exp sustain=0 release=40ms:exp
+~fx.rise: env attack=3.4s decay=0.4s:exp
+~fx.zap: env attack=5ms decay=160ms:exp
 
 ~trem: lfo shape=sine period=1b sync=free
 ~vib: lfo shape=tri rate=5.5hz sync=key

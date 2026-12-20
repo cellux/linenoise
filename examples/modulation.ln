@@ -1,7 +1,7 @@
 # Envelopes, slides, and general signal expressions.
 #
-# A time-varying signal is declared with `~NAME: adsr ...` or `~NAME: slide
-# ...` and recalled with `~NAME`. Signals live in their own namespace, so a
+# A time-varying signal is declared with `~NAME: env ...` (or its `adsr`
+# alias) or `~NAME: slide ...` and recalled with `~NAME`. Signals live in their own namespace, so a
 # signal and an ordinary slot may share a spelling. Envelopes and slides are
 # ordinary operands in a signal expression: `~env`, `~glide<target`, scalars,
 # and slots combine with `+ - * /`, parentheses, and unary signs. A slide binds
@@ -13,11 +13,11 @@
 
 bpm=120 step=0.5b
 
-~env: adsr attack=0.05s:lin decay=0.2s:exp sustain=0.5 release=0.4s:exp
+~env: env attack=0.05s:lin decay=0.2s:exp sustain=0.5 release=0.4s:exp
 ~glide: slide dur=0.15s:lin
 
 # A tied phrase: each tied note arrives at its target over a short slide while
-# the amplitude follows an ADSR envelope scaled by 0.4. The pitch target is a
+# the amplitude follows an env envelope scaled by 0.4. The pitch target is a
 # compound `C4+&notes` and the transpose adds a second, independent slide.
 &notes: 0479
 &ties: 0111
