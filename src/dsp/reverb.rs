@@ -45,9 +45,9 @@ const DATTORRO_D1: [f64; 2] = [4453.0, 4217.0];
 const DATTORRO_AP2: [f64; 2] = [1800.0, 2656.0];
 const DATTORRO_D2: [f64; 2] = [3720.0, 3163.0];
 /// Left-channel output taps from Dattorro (1997) Table 2 as
-/// `(half, line, offset, sign)`; the right channel swaps the halves. `line` is
-/// `0` for tank delay 1, `1` for decay allpass 2, and `2` for tank delay 2.
-const DATTORRO_TAPS: [(usize, usize, f64, f64); 7] = [
+/// `(half, line, offset, sign)`. `line` is `0` for tank delay 1, `1` for decay
+/// allpass 2, and `2` for tank delay 2.
+const DATTORRO_TAPS_L: [(usize, usize, f64, f64); 7] = [
     (1, 0, 266.0, 1.0),
     (1, 0, 2974.0, 1.0),
     (1, 1, 1913.0, -1.0),
@@ -55,6 +55,16 @@ const DATTORRO_TAPS: [(usize, usize, f64, f64); 7] = [
     (0, 0, 1990.0, -1.0),
     (0, 1, 187.0, -1.0),
     (0, 2, 1066.0, -1.0),
+];
+/// Right-channel output taps from Dattorro (1997) Table 2.
+const DATTORRO_TAPS_R: [(usize, usize, f64, f64); 7] = [
+    (0, 0, 353.0, 1.0),
+    (0, 0, 3627.0, 1.0),
+    (0, 1, 1228.0, -1.0),
+    (0, 2, 2673.0, 1.0),
+    (1, 0, 2111.0, -1.0),
+    (1, 1, 335.0, -1.0),
+    (1, 2, 121.0, -1.0),
 ];
 
 /// Single-channel linearly interpolated delay line for one FDN tank path.
@@ -383,12 +393,14 @@ impl DattorroReverb {
             self.d2[h].write(ap2_out);
         }
 
-        // 5. Seven-tap stereo output summation (right mirrors left across halves).
+        // 5. Seven-tap stereo output summation (Dattorro 1997 Table 2).
         let mut wet_l = 0.0;
         let mut wet_r = 0.0;
-        for &(half, line, offset, sign) in &DATTORRO_TAPS {
+        for &(half, line, offset, sign) in &DATTORRO_TAPS_L {
             wet_l += sign * self.tap(half, line, offset);
-            wet_r += sign * self.tap(1 - half, line, offset);
+        }
+        for &(half, line, offset, sign) in &DATTORRO_TAPS_R {
+            wet_r += sign * self.tap(half, line, offset);
         }
         wet_l *= DATTORRO_WET_SCALE / 7.0;
         wet_r *= DATTORRO_WET_SCALE / 7.0;
@@ -730,6 +742,21 @@ mod tests {
             ratio > 20.0,
             "decay=2s must decay slower than decay=1s, energy ratio {ratio}"
         );
+    }
+
+    #[test]
+    fn dattorro_table2_taps_fit_their_delay_lines() {
+        for &(half, line, offset, _) in DATTORRO_TAPS_L.iter().chain(DATTORRO_TAPS_R.iter()) {
+            let max_len = match line {
+                0 => DATTORRO_D1[half],
+                1 => DATTORRO_AP2[half],
+                _ => DATTORRO_D2[half],
+            };
+            assert!(
+                offset < max_len,
+                "tap ({half}, {line}, {offset}) exceeds line length {max_len}"
+            );
+        }
     }
 
     #[test]

@@ -475,9 +475,72 @@ fn ramp_signal_renders_pre_and_post_bus() {
     assert!(!pre.samples.is_empty());
 
     let post = render_ok(
-        "bpm=120 step=1b sr=8000 ch=2\n~r: ramp dur=0.2s from=0 to=1 sync=free\nblk:\nosc pitch=C4 amp=0.3\nbus\ngain level=~r\n\n: blk\n",
+        "bpm=120 step=1b sr=8000 ch=2\n~r: ramp dur=0.2s from=0 to=1 sync=free\nblk:\nosc pitch=C4 amp=0.3\nbus tail=0s\ngain level=~r\n\n: blk\n",
     );
     assert!(!post.samples.is_empty());
+    let late_peak = post.samples[post.samples.len() / 2..]
+        .iter()
+        .fold(0.0f64, |m, s| m.max(s.abs()));
+    assert!(
+        late_peak > 0.2,
+        "post-bus ramp must actually ramp up to 1.0 (late_peak={late_peak})"
+    );
+
+    // Score-level `@bus:` blocks also evaluate `ramp` tracks.
+    let bus_ramp = render_ok(
+        "bpm=120 step=1b sr=8000 ch=2\n~r: ramp dur=0.2s from=0 to=1 sync=free\n@master:\ngain level=~r\n\n: osc pitch=C4 amp=0.3\n",
+    );
+    let bus_late_peak = bus_ramp.samples[bus_ramp.samples.len() / 2..]
+        .iter()
+        .fold(0.0f64, |m, s| m.max(s.abs()));
+    assert!(
+        bus_late_peak > 0.2,
+        "score bus ramp must actually ramp up to 1.0 (bus_late_peak={bus_late_peak})"
+    );
+}
+
+#[test]
+fn slide_spans_across_inline_sustain_steps() {
+    // At 120 BPM, `step=1/4b` is 0.125 s; 4 steps (`C4 - - -`) span 0.5 s.
+    // A 0.3 s arriving or departing slide exceeds a single step (0.125 s) but
+    // fits comfortably inside the 0.5 s sustained span.
+    let arriving = render_ok(&format!(
+        "bpm=120 step=1/4b sr=1000\n~sl: slide dur=0.3s:lin\n{PROBE_BLOCK}&p: [C4 - - - G4 - - -]\n&t: 0000 1000\n: probe pitch=~sl<&p tie=&t\n"
+    ));
+    assert_eq!(arriving.samples.len(), 1000);
+    // Still at C4 (60) at 0.1 s before the 0.3 s arriving slide starts at 0.2 s.
+    assert_close(arriving.samples[100], 0.60);
+    // Halfway through the arriving slide (0.35 s): midway between 60 and 67.
+    assert_close(arriving.samples[350], 0.635);
+    // Arrived at G4 (67) by 0.5 s and held through the sustain.
+    assert_close(arriving.samples[500], 0.67);
+    assert_close(arriving.samples[999], 0.67);
+
+    let departing = render_ok(&format!(
+        "bpm=120 step=1/4b sr=1000\n~sl: slide dur=0.3s:lin\n{PROBE_BLOCK}&p: [C4 - - - G4 - - -]\n&t: 0000 1000\n: probe pitch=~sl>&p tie=&t\n"
+    ));
+    assert_eq!(departing.samples.len(), 1000);
+    // Held at C4 until 0.5 s, then departs over 0.5 s..0.8 s.
+    assert_close(departing.samples[499], 0.60);
+    assert_close(departing.samples[650], 0.635);
+    assert_close(departing.samples[850], 0.67);
+}
+
+#[test]
+fn division_by_zero_over_chord_or_rest_slot_fails_eagerly() {
+    let chord_err =
+        render("bpm=120 step=1b sr=8\n&ch: [C3:m]\n: osc pitch=&ch/0 transpose=.\n").unwrap_err();
+    assert!(
+        chord_err.message.contains("division by zero"),
+        "{}",
+        chord_err.message
+    );
+    let rest_err = render("bpm=120 step=1b sr=8\n&r: .\n: osc pitch=&r/0\n").unwrap_err();
+    assert!(
+        rest_err.message.contains("division by zero"),
+        "{}",
+        rest_err.message
+    );
 }
 
 #[test]

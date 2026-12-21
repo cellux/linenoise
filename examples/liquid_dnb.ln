@@ -1,0 +1,256 @@
+# Atmospheric liquid drum & bass in the style of LTJ Bukem (Good Looking Records).
+#
+# A 170 BPM E minor floating liquid journey (`Em9 -> Cmaj9 -> Am9 -> D13/Bm7`):
+#   - `%dnb_break:`: classic 170 BPM rolling breakbeat (syncopated `0, 10` kick,
+#     crisp pitched-up snare on 2 & 4, delicate 16th ghost snares, silky hats,
+#     and shimmering jazz ride cymbal)
+#   - `sub_808`: velvety gliding 808 sine/triangle sub-bass (`~sub.sl<`) gently
+#     sidechained against `@kick`
+#   - `bukem_pad`: vast Good Looking Records-style atmospheric string/synth pad
+#     voiced with named jazz chords (`E3:m9`, `C3:maj9`, `A2:m9`, `D3:13`, `B2:m7`)
+#   - `rhodes_ep`: warm Mark I Fender Rhodes with FM bell tines, stereo suitcase
+#     autopan tremolo, dotted-eighth delay, and soulful late-night leads
+#   - `angel_vox`: ethereal morphing-formant vocal shimmer floating inside a
+#     5.2 s Dattorro `@horizon:` reverb hall
+
+bpm=170 step=1/4b ch=2 scale=minor root=E4
+
+# --- Envelopes, Slides, Ramps, and LFOs ---
+~k.amp:   env  attack=1ms:lin   decay=170ms:exp
+~k.pit:   env  attack=1ms:lin   decay=36ms:exp
+~sn.amp:  env  attack=1ms:lin   decay=105ms:exp
+~sn.body: env  attack=1ms:lin   decay=44ms:exp
+~gh.amp:  env  attack=1ms:lin   decay=52ms:exp
+~ht.amp:  env  attack=1ms:lin   decay=30ms:exp
+~rd.amp:  env  attack=1ms:lin   decay=145ms:exp
+
+~sub.amp: adsr attack=14ms:lin  decay=220ms:exp sustain=0.84 release=260ms:exp
+~sub.sl:  slide dur=110ms:s
+
+~pad.amp: adsr attack=900ms:in  decay=0s        sustain=1    release=2.0s:exp
+~pad.flt: lfo  shape=sine       period=16b      sync=free
+
+~ep.amp:  adsr attack=4ms:lin   decay=1.2s:exp  sustain=0.20 release=320ms:exp
+~ep.tine: env  attack=1ms:lin   decay=150ms:exp
+~ep.pan:  lfo  shape=sine       rate=2.4hz      sync=free
+
+~vx.amp:  adsr attack=1.4s:in   decay=0s        sustain=1    release=2.4s:exp
+~vx.vow:  lfo  shape=sine       period=12b      sync=free
+
+~intro.f: ramp dur=16b:in       from=0.25 to=1.0 sync=pattern
+
+# --- Instruments ---
+
+# Punchy, tight liquid DnB breakbeat kick (180 Hz -> 56 Hz).
+break_kick:
+osc wave=sine freq=56+~k.pit*124
+distort type=soft drive=0.18 cutoff=2400 level=0.95
+gain level=$amp*~k.amp
+
+# Crisp pitched-up breakbeat snare (235 Hz body + airy snare wire snap).
+break_snare:
+osc wave=sine freq=235+~sn.body*95 phase=free | gain level=0.58*~sn.body
+osc wave=pink seed=41 | filter type=hp12 freq=1800 q=0.7 | filter type=bp12 freq=3800 q=1.1 | gain level=0.88*~sn.amp
+add
+distort type=soft drive=0.16 cutoff=7800 level=0.92
+gain level=$amp
+pan pos=-0.06
+
+# Delicate 16th-note ghost snare giving the breakbeat its rolling liquid flow.
+ghost_snare:
+osc wave=sine freq=245 phase=free | gain level=0.35*~gh.amp
+osc wave=pink seed=53 | filter type=bp12 freq=3600 q=1.2 | gain level=0.85*~gh.amp
+add
+gain level=$amp
+pan pos=-0.10
+
+# Silky 16th-note "Think"-style hi-hat / shaker shimmer.
+think_hat:
+osc wave=pulse pitch=G6+0.21  pw=0.5 phase=free
+osc wave=pulse pitch=C#7-0.29 pw=0.5 phase=free
+mix balance=0.5
+osc wave=pink seed=29 | gain level=0.80
+add
+filter type=hp12 freq=6800 q=0.8
+filter type=lp12 freq=11800 q=0.8
+gain level=$amp*~ht.amp
+pan pos=0.24
+
+# Shimmering liquid jazz ride cymbal for peak-section lift.
+ride_dnb:
+osc wave=pulse pitch=A#6+0.33 pw=0.5 phase=free
+osc wave=pulse pitch=F7-0.19  pw=0.5 phase=free
+mix balance=0.5
+osc wave=pink seed=71 | filter type=hp12 freq=5200 q=0.8 | gain level=0.65
+add
+filter type=bp12 freq=8200 q=1.2
+gain level=$amp*~rd.amp
+pan pos=0.40
+
+# Deep, velvety gliding 808 sub-bass.
+sub_808:
+osc wave=sine pitch=$pitch             phase=0
+osc wave=tri  pitch=$pitch detune=0.02 phase=0
+mix balance=0.24
+filter type=lp12 freq=145 q=0.85
+distort type=soft drive=0.14 cutoff=420 level=0.95
+gain level=$amp*~sub.amp
+
+# Vast Good Looking Records ethereal string/synth pad (polyphonic chords).
+bukem_pad:
+osc wave=saw pitch=$pitch    detune=0.06 phase=free
+osc wave=tri pitch=$pitch+12 detune=0.05 phase=free
+mix balance=0.34
+filter type=hp12 freq=220 q=0.7
+filter type=lp24 freq=680+(~pad.flt+1)*1150 q=1.15 drive=0.06 track=0.38
+gain level=$amp*~pad.amp
+bus unison=4 detune=0.18 spread=1.0 tail=0.6s
+chorus voices=3 delay=16ms depth=0.42 rate=0.28 feedback=0.14 level=0.38
+send to=@horizon level=0.80
+
+# Mark I Fender Rhodes electric piano: warm sine/tri body + FM bell tine +
+# stereo suitcase autopan tremolo + dotted-eighth delay.
+rhodes_ep:
+osc wave=sine pitch=$pitch+24 phase=free
+osc wave=sine pitch=$pitch fm=0.85*~ep.tine phase=free
+osc wave=tri  pitch=$pitch detune=0.02 phase=free
+mix balance=0.26
+filter type=hp12 freq=180 q=0.7
+filter type=lp24 freq=720+~ep.tine*2600 q=0.90 track=0.55
+distort type=soft drive=0.08 cutoff=5400 level=0.94
+gain level=$amp*~ep.amp
+bus tail=2.2s
+pan pos=~ep.pan*0.52
+delay type=pingpong time=3/4b feedback=0.42 tone=-0.22 mix=0.36
+send to=@horizon level=0.54
+
+# Ethereal morphing vowel vocal shimmer floating high in the mix.
+angel_vox:
+osc wave=saw pitch=$pitch    detune=0.06 phase=free
+osc wave=tri pitch=$pitch+12 detune=0.04 phase=free
+mix balance=0.38
+formant vowel=1.5+~vx.vow*1.4 shift=4 q=2.4 mix=0.76
+filter type=hp12 freq=340 q=0.7
+filter type=lp24 freq=3200 q=0.9
+gain level=$amp*~vx.amp
+bus unison=3 detune=0.16 spread=0.95 tail=0.8s
+chorus voices=2 delay=14ms depth=0.35 rate=0.30 level=0.30
+send to=@horizon level=0.85
+
+# --- Liquid Mix Buses & Smooth Mastering ---
+
+@kick: tail=0.1s
+transient attack=0.20 sustain=-0.06 speed=1.4
+
+@drums: tail=0.4s
+compress threshold=-14 ratio=2.6 attack=6ms release=75ms level=1.08
+eq type=highshelf freq=8500 gain=1.4 q=0.7
+send to=@horizon level=0.24
+
+@sub: tail=0.3s
+@kick >>sc
+filter type=hp12 freq=30 q=0.7
+compress threshold=-24 ratio=5.5 attack=2ms release=95ms sidechain=$sc level=1.06
+
+@horizon: tail=2.2s
+diffuse size=1.65 decay=0.54 mix=0.32
+reverb type=dattorro decay=4.4s size=1.80 predelay=34ms damp=0.34 mod=0.32 width=1.0 mix=0.90 level=0.94
+eq type=lowshelf  freq=200  gain=-3.0 q=0.7
+eq type=highshelf freq=7800 gain=-1.2 q=0.7
+
+@master:
+dcblock freq=20
+eq type=lowshelf  freq=62   gain=1.4 q=0.7
+eq type=highshelf freq=9500 gain=0.8 q=0.7
+width amount=1.18 bass.mono=125
+compress threshold=-12 ratio=2.1 knee=6 attack=20ms release=120ms sc.hpf=105 mix=0.44 level=1.10
+limit ceiling=-0.4 release=65ms
+
+# --- Shared Liquid Breakbeat & Atmospheric Patterns ---
+# Classic 2-bar liquid DnB breakbeat (32 sixteenths = 2 bars at 170 BPM)
+&k.1:  1... .... ..1. .... | 1... ..1. ..1. ....
+&k.2:  1... .... ..1. .... | 1... ..1. ..1. ..1.
+&sn.1: .... 1... .... 1... | .... 1... .... 1...
+&sn.2: .... 1... .... 1... | .... 1... ..1. 1...
+&gh.1: .... ...1 .1.. ...1 | .... ...1 .1.. .1.1
+&gh.v: .... ...j .m.. ...k | .... ...i .n.. .j.l
+&ht.1: 1111 1111 1111 1111
+&ht.v: plmo qlmo plmo qlmp
+&rd.1: 1.1. 1.1. 1.1. 1.1.
+&rd.v: o.k. p.l. o.k. q.l.
+
+# 4-bar Good Looking harmonic progression (Em9 | Cmaj9 | Am9 | D13 -> Bm7)
+&pad.ch: [E3:m9 - - - | C3:maj9 - - - | A2:m9 - - - | D3:13 - B2:m7 -]
+&sub.p:  [E1 - - - | C2 - - - | A1 - - - | D2 - B1 -]
+&sub.t:  0000 | 0000 | 0000 | 0010
+
+# Syncopated Rhodes jazz comping (64 sixteenths = 4 bars)
+&ep.c: [E3:m9 . . . . . E3:m9 . . . . . . . . . | C3:maj9 . . . . . . . . . C3:maj9 . . . . . | A2:m9 . . . . . A2:m9 . . . . . . . . . | D3:13 . . . . . . . B2:m7 . . . . . . .]
+&ep.v: r... ..m. .... .... | q... .... ..n. .... | r... ..m. .... .... | p... .... q... ....
+
+# Soulful Rhodes lead phrases (64 sixteenths = 4 bars)
+&rm.1: [. . B4 - - - D5 - E5 - - - F#5 - . . | G5 - - - - - E5 - D5 - - - B4 - . . | . . C5 - - - E5 - G5 - - - F#5 - . . | E5 - - - D5 - B4 - - - . . . . . .]
+&rm.2: [. . E5 - - - F#5 - G5 - - - A5 - . . | G5 - - - - - F#5 - E5 - - - D5 - . . | . . E5 - - - D5 - C5 - - - B4 - . . | A4 - - - B4 - D5 - E5 - - - . . . .]
+
+# Reusable breakbeat & atmosphere blocks
+%dnb_break:
+: break_kick  pitch=E1+&k.1  dur=1/2b amp=0.42        >>@kick
+: break_snare pitch=C4+&sn.1 dur=1/2b amp=0.35        >>@drums
+: ghost_snare pitch=C4+&gh.1 dur=1/4b amp=&gh.v*0.20  >>@drums
+: think_hat   pitch=C4+&ht.1 dur=1/4b amp=&ht.v*0.15  >>@drums
+
+%atmo_bed:
+: bukem_pad pitch=&pad.ch step=1b dur=1b amp=0.22 >>@master
+: rhodes_ep pitch=&ep.c   dur=3/4b amp=&ep.v*0.24 >>@master
+
+# ============================================================================
+# Pattern 1 (4 bars): Horizons Intro
+# Ethereal Em9->Cmaj9->Am9->D13/Bm7 pad, Rhodes chord sparkles, angel vocal
+# shimmer, and rising 16th hats introducing the 170 BPM liquid pulse.
+# ============================================================================
+: %atmo_bed
+: angel_vox pitch=B4,E5   step=16b dur=16b amp=0.16 >>@master
+: think_hat pitch=C4+&ht.1 dur=1/4b amp=&ht.v*~intro.f*0.15 >>@drums
+
+# ============================================================================
+# Pattern 2 (4 bars): Liquid Roll-In
+# Crisp 170 BPM rolling breakbeat and velvety gliding 808 sub-bass drop in!
+# ============================================================================
+: %dnb_break
+: sub_808   pitch=~sub.sl<&sub.p tie=&sub.t step=1b dur=1b amp=0.30 >>@sub
+: %atmo_bed
+
+# ============================================================================
+# Pattern 3 (4 bars): Logical Progression (Full Liquid Peak)
+# Shimmering jazz ride cymbal, soulful Rhodes lead, and floating angel choir.
+# ============================================================================
+: %dnb_break
+: ride_dnb  pitch=C4+&rd.1 dur=1/4b amp=&rd.v*0.18 >>@drums
+: sub_808   pitch=~sub.sl<&sub.p tie=&sub.t step=1b dur=1b amp=0.31 >>@sub
+: %atmo_bed
+: rhodes_ep pitch=&rm.1    dur=1/2b amp=0.33 >>@master
+: angel_vox pitch=B4,E5    step=16b dur=16b amp=0.16 >>@master
+
+# ============================================================================
+# Pattern 4 (4 bars): Liquid Ride & Break Variation
+# Syncopated drum fill variation with soaring answering Rhodes melody.
+# ============================================================================
+: break_kick  pitch=E1+&k.2  dur=1/2b amp=0.42       >>@kick
+: break_snare pitch=C4+&sn.2 dur=1/2b amp=0.35       >>@drums
+: ghost_snare pitch=C4+&gh.1 dur=1/4b amp=&gh.v*0.20 >>@drums
+: think_hat   pitch=C4+&ht.1 dur=1/4b amp=&ht.v*0.15 >>@drums
+: ride_dnb    pitch=C4+&rd.1 dur=1/4b amp=&rd.v*0.19 >>@drums
+: sub_808     pitch=~sub.sl<&sub.p tie=&sub.t step=1b dur=1b amp=0.31 >>@sub
+: %atmo_bed
+: rhodes_ep   pitch=&rm.2    dur=1/2b amp=0.34 >>@master
+: angel_vox   pitch=B4,E5    step=16b dur=16b amp=0.16 >>@master
+
+# ============================================================================
+# Pattern 5 (2 bars): Floating Sunset Outro
+# Breakbeat drops away cleanly; deep E1 sub, Em9 Rhodes chord, pad, and vocal
+# shimmer drift weightlessly into the 4.4 s Dattorro horizon reverb.
+# ============================================================================
+: sub_808   pitch=E1     step=8b dur=6b amp=0.25 >>@sub
+: bukem_pad pitch=E3:m9  step=8b dur=6b amp=0.20 >>@master
+: rhodes_ep pitch=E3:m9  step=8b dur=5b amp=0.24 >>@master
+: angel_vox pitch=B4,E5  step=8b dur=6b amp=0.16 >>@master

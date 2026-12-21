@@ -1,0 +1,280 @@
+# 1990s Frankfurt acid trance in the spirit of Sven Väth at Omen (Eye Q / Harthouse).
+#
+# A 138 BPM E minor hypnotic peak-hour journey (`Em9 -> Cmaj7 -> D6 -> Bm7`):
+#   - `kick_909` (`osc freq=50+~k.pit*165`) + `@kick:` driving sidechained
+#     octave bass (`trance_bass`) and euphoric club reverb (`@omen:`)
+#   - `acid_303`: screaming Harthouse/Hardfloor TB-303 acid line with resonant
+#     `lp24`, per-step accents (`$acc`), tied glides (`~ac.sl<`), and pattern-
+#     synced `ramp` cutoff builds (`~ac.sweep`)
+#   - `trance_arp`: sparkling 90s Juno/JP 16th-note arpeggio opening via a
+#     smooth S-curve `ramp` (`~arp.open`) into dotted-eighth ping-pong delay
+#   - `omen_pad`: lush Eye Q-style supersaw chords voiced with named chords
+#     (`[E3:m9 ... C3:maj7 ... D3:6 ... B2:m7 ...]`) through Dattorro hall reverb
+#   - Classic Omen breakdown with an accelerating 4-bar 909 snare roll rising on
+#     `~sn.rise: ramp dur=16b:in` into a crashing peak-hour drop
+
+bpm=138 step=1/4b ch=2 scale=minor root=E2
+
+# --- Envelopes, Slides, Ramps, and LFOs ---
+~k.amp:    env  attack=1ms:lin  decay=210ms:exp
+~k.pit:    env  attack=1ms:lin  decay=46ms:exp
+~k.clk:    env  attack=0ms:lin  decay=5ms:exp
+
+~tb.amp:   env  attack=2ms:lin  decay=125ms:exp
+~tb.flt:   env  attack=1ms:lin  decay=95ms:exp
+
+~ac.amp:   adsr attack=2ms:lin  decay=145ms:exp sustain=0.38 release=35ms:exp
+~ac.env:   env  attack=1ms:lin  decay=115ms:exp
+~ac.sl:    slide dur=70ms:exp
+~ac.sweep: ramp dur=16b:in from=0 to=1 sync=pattern
+
+~arp.amp:  env  attack=2ms:lin  decay=165ms:exp
+~arp.flt:  env  attack=1ms:lin  decay=130ms:exp
+~arp.open: ramp dur=16b:s from=0 to=1 sync=pattern
+~arp.pan:  lfo  shape=sine period=8b sync=pattern
+
+~pad.amp:  adsr attack=450ms:in decay=0s sustain=1 release=1.4s:exp
+~pad.rise: ramp dur=16b:in from=0.25 to=1.0 sync=pattern
+~pad.flt:  lfo  shape=sine period=16b sync=free
+
+~ch.amp:   env  attack=1ms:lin  decay=30ms:exp
+~oh.amp:   env  attack=2ms:lin  decay=155ms:exp
+~cp.amp:   env  attack=2ms:lin  decay=125ms:exp
+~sn.amp:   env  attack=1ms:lin  decay=115ms:exp
+~sn.body:  env  attack=1ms:lin  decay=55ms:exp
+~sn.rise:  ramp dur=16b:in from=0.18 to=1.0 sync=pattern
+~cr.amp:   env  attack=4ms:lin  decay=2.2s:exp
+
+# --- Instruments ---
+
+# Punchy 909 club kick (215 Hz -> 50 Hz) with crisp beater click.
+kick_909:
+osc wave=sine freq=50+~k.pit*165
+osc wave=noise seed=13 | filter type=bp12 freq=2600 q=1.2 | gain level=0.32*~k.clk
+add
+distort type=soft drive=0.22 cutoff=3600 level=0.95
+gain level=$amp*~k.amp
+
+# Classic 90s Frankfurt rolling SH-101/Moog offbeat octave bass.
+trance_bass:
+osc wave=saw   pitch=$pitch    detune=0.03 phase=0
+osc wave=pulse pitch=$pitch-12 pw=0.45     phase=0
+mix balance=0.42
+filter type=lp24 freq=190+~tb.flt*1650 q=1.8 drive=0.18 track=0.35
+distort type=soft drive=0.14 cutoff=4200 level=0.92
+gain level=$amp*~tb.amp
+
+# Screaming Harthouse/Hardfloor TB-303 acid line with per-step accents (`$acc`).
+acid_303:
+osc wave=saw   pitch=$pitch phase=free
+osc wave=pulse pitch=$pitch pw=0.44 detune=0.02 phase=free
+mix balance=0.24
+filter type=hp12 freq=90 q=0.7
+filter type=lp24 freq=${cut=320}+~ac.sweep*${sweep=900}+~ac.env*(${env=1350}+$acc*2300) q=${res=8.6} drive=0.46 track=0.35
+distort type=asym drive=0.36+$acc*0.24 cutoff=7600 level=0.80
+gain level=$amp*(0.82+$acc*0.36)*~ac.amp
+bus tail=2b
+delay type=pingpong time=3/4b feedback=0.40 tone=-0.20 mix=0.32
+pan pos=-0.08
+send to=@omen level=0.32
+
+# Sparkling 90s Frankfurt trance 16th-note pluck arpeggio.
+trance_arp:
+osc wave=saw   pitch=$pitch    detune=0.06 phase=free
+osc wave=pulse pitch=$pitch+12 pw=0.36 detune=-0.05 phase=free
+mix balance=0.30
+filter type=hp12 freq=240 q=0.7
+filter type=lp24 freq=580+~arp.open*2800+~arp.flt*2400 q=2.2 drive=0.14 track=0.45
+gain level=$amp*~arp.amp
+bus unison=2 detune=0.12 spread=0.70 tail=2b
+pan pos=~arp.pan*0.55
+delay type=pingpong time=3/4b feedback=0.44 tone=-0.15 mix=0.38
+send to=@omen level=0.42
+
+# Euphoric Eye Q-style supersaw trance pad (played with named chords).
+omen_pad:
+osc wave=saw pitch=$pitch    detune=0.08 phase=free
+osc wave=tri pitch=$pitch+12 detune=0.05 phase=free
+mix balance=0.26
+filter type=hp12 freq=190 q=0.7
+filter type=lp24 freq=480+(~pad.flt+1)*950+${pad.open=0}*2200 q=1.25 drive=0.08 track=0.35
+gain level=$amp*~pad.amp
+bus unison=3 detune=0.20 spread=0.95 tail=1s
+chorus voices=3 delay=14ms depth=0.40 rate=0.32 feedback=0.15 level=0.34
+send to=@omen level=0.68
+
+# 909 Percussion Kit.
+hat_cl:
+osc wave=pulse pitch=F#6+0.21 pw=0.5 phase=free
+osc wave=pulse pitch=B6-0.33  pw=0.5 phase=free
+mix balance=0.5
+osc wave=noise seed=29 | gain level=0.75
+add
+filter type=hp12 freq=7600 q=0.8
+gain level=$amp*~ch.amp
+pan pos=0.24
+
+hat_op:
+osc wave=pulse pitch=G6+0.17  pw=0.5 phase=free
+osc wave=pulse pitch=C#7-0.27 pw=0.5 phase=free
+mix balance=0.5
+osc wave=noise seed=43 | gain level=0.80
+add
+filter type=hp12 freq=6600 q=0.8
+filter type=bp12 freq=9600 q=1.1
+gain level=$amp*~oh.amp
+pan pos=-0.26
+
+clap_909:
+osc wave=noise seed=67
+filter type=bp12 freq=1750 q=1.2
+distort type=soft drive=0.22 cutoff=6800 level=0.92
+gain level=$amp*~cp.amp
+bus tail=0.3s
+diffuse size=0.35 decay=0.40 mix=0.30
+pan pos=0.08
+send to=@omen level=0.38
+
+snare_909:
+osc wave=sine freq=185+~sn.body*95 phase=free | gain level=0.55*~sn.body
+osc wave=noise seed=51 | filter type=bp12 freq=2600 q=1.0 | gain level=0.85*~sn.amp
+add
+distort type=soft drive=0.24 cutoff=7200 level=0.92
+gain level=$amp
+bus tail=0s
+pan pos=-0.04
+send to=@omen level=0.36
+
+crash_909:
+osc wave=pulse pitch=E6+0.29  pw=0.5 phase=free
+osc wave=pulse pitch=A#6-0.23 pw=0.5 phase=free
+mix balance=0.5
+osc wave=pink seed=73 | filter type=hp12 freq=3400 q=0.7 | gain level=0.85
+add
+filter type=lp12 freq=10200 q=0.8
+gain level=$amp*~cr.amp
+pan pos=0.32
+
+# --- Omen Club Mix Buses & 90s Trance Mastering ---
+
+@kick: tail=0.1s
+transient attack=0.22 sustain=-0.08 speed=1.4
+clip ceiling=-1.2 drive=1.2 knee=0.25
+
+@bass: tail=0.3s
+@kick >>sc
+filter type=hp12 freq=34 q=0.7
+compress threshold=-22 ratio=7 attack=1ms release=95ms sidechain=$sc level=1.08
+
+@pads: tail=1s
+@kick >>sc
+compress threshold=-20 ratio=4.5 attack=2ms release=115ms sidechain=$sc level=1.05
+
+@omen: tail=1.8s
+@kick >>sc
+diffuse size=1.45 decay=0.52 mix=0.30
+reverb type=dattorro decay=3.6s size=1.65 predelay=28ms damp=0.38 mod=0.32 width=1.0 mix=0.88 level=0.95
+filter type=hp12 freq=220 q=0.7
+eq type=highshelf freq=6800 gain=-1.4 q=0.7
+compress threshold=-18 ratio=3.5 attack=2ms release=110ms sidechain=$sc level=1.08
+
+@master:
+dcblock freq=20
+eq type=lowshelf  freq=68   gain=1.4 q=0.7
+eq type=highshelf freq=9000 gain=1.4 q=0.7
+width amount=1.20 bass.mono=130
+compress threshold=-12 ratio=2.8 knee=5 attack=14ms release=95ms sc.hpf=110 mix=0.52 level=1.24
+clip ceiling=-0.6 drive=1.15 knee=0.25
+limit ceiling=-0.3 gain=1.5 release=55ms
+
+# --- Shared Rhythm & Harmonic Patterns ---
+&k.1:  1... 1... 1... 1...
+&oh.1: ..1. ..1. ..1. ..1.
+&ch.1: 11.1 11.1 11.1 11.1
+&ch.v: rj.m kj.o rj.m kj.q
+&cp.1: .... 1... .... 1...
+&cr.1: 1... .... .... .... | .... .... .... .... | .... .... .... .... | .... .... .... ....
+
+# Classic Frankfurt octave rolling bass (Em | C | D | Bm)
+&tb.d: 0.70 .707 0.70 .707 | 5.c5 .c5c 5.c5 .c5c | 6.d6 .d6d 6.d6 .d6d | 4.b4 .b4b 4.b4 .b4b
+&tb.v: o.zq .zrj o.zq .zrj | o.zq .zrj o.zq .zrj | o.zq .zrj o.zq .zrj | o.zq .zrj o.zq .zrj
+
+# Euphoric Eye Q chord progression (1 chord per bar, held 4 beats)
+&pad.ch: [E3:m9 - - - | C3:maj7 - - - | D3:6 - - - | B2:m7 - - -]
+
+# Hypnotic 16th-note Frankfurt trance arpeggios
+&arp.1: 0.2. 4.7. 9.7. 4.2. | 5.7. 9.c. b.9. 7.5. | 6.8. a.d. c.a. 8.6. | 4.6. 8.b. 9.8. 6.4.
+&arp.2: 7.9. b.e. d.b. 9.7. | 5.9. c.e. d.c. 9.7. | 6.a. d.f. e.d. a.8. | 4.8. b.d. c.b. 8.6.
+
+# Screaming 303 acid lines (inline `-` sustains + `tie=` for pitch glides)
+&a1.d: 0-.0 790. 6-.0 420. | 0-.0 79.0 7-6. 420.
+&a1.t: 0000 1100 0000 0100 | 0000 1100 0010 0100
+&a1.a: 0000 1100 0000 1000 | 0000 1100 0010 1000
+
+&a2.d: 0-79 7-64 0-7b 9-76 | 5-c9 7-54 6-db 9-74
+&a2.t: 0011 0011 0011 0011 | 0011 0011 0011 0011
+&a2.a: 0011 0010 0011 1010 | 0011 0010 0011 1010
+
+# Reusable 909 drum & bass blocks
+%drums_base:
+: kick_909 pitch=E1+&k.1  dur=1/2b amp=0.52 >>@kick
+: hat_op   pitch=C4+&oh.1 dur=1/2b amp=0.17 >>@master >@omen*0.26
+
+%drums_full:
+: %drums_base
+: hat_cl   pitch=C4+&ch.1 dur=1/4b amp=&ch.v*0.14 >>@master >@omen*0.22
+: clap_909 pitch=C4+&cp.1 dur=1/2b amp=0.26       >>@master
+
+# ============================================================================
+# Pattern 1 (4 bars): Omen Lock-In
+# 909 kick + offbeat open hat + rolling octave bass + dark climbing 303 acid.
+# ============================================================================
+: %drums_base
+: trance_bass root=E2 degree=&tb.d dur=1/4b amp=&tb.v*0.50 >>@bass
+: acid_303    root=E2 degree=~ac.sl<&a1.d tie=&a1.t dur=1/4b cut=280 sweep=680 env=1250 res=8.4 acc=&a1.a amp=0.42 >>@master
+
+# ============================================================================
+# Pattern 2 (4 bars): Hypnotic Arpeggio Lift
+# Full 909 hats/clap enter, sparkling trance arpeggio opens, 303 snarls wider.
+# ============================================================================
+: %drums_full
+: trance_bass root=E2 degree=&tb.d dur=1/4b amp=&tb.v*0.52 >>@bass
+: trance_arp  root=E4 degree=&arp.1 dur=1/4b amp=0.30      >>@master
+: acid_303    root=E2 degree=~ac.sl<&a1.d tie=&a1.t dur=1/4b cut=460 sweep=920 env=1600 res=8.8 acc=&a1.a amp=0.44 >>@master
+
+# ============================================================================
+# Pattern 3 (4 bars): Hands-in-the-Air Omen Breakdown
+# Kick drops out: lush Em9->Cmaj7->D6->Bm7 supersaw pad swells over echoing
+# arpeggio, rising 303 acid, and a 4-bar accelerating 909 snare roll!
+# ============================================================================
+&sn.roll: .... .... .... .... | 1... 1... 1... 1... | 1.1. 1.1. 1.1. 1.1. | 1111 1111 1111 1111
+
+: omen_pad   pitch=&pad.ch step=1b dur=1b pad.open=~pad.rise amp=~pad.rise*0.22 >>@pads
+: trance_arp root=E4 degree=&arp.1 dur=1/4b amp=0.32 >>@master
+: acid_303   root=E2 degree=~ac.sl<&a2.d tie=&a2.t dur=1/4b cut=360 sweep=1600 env=1900 res=9.2 acc=&a2.a amp=0.40 >>@master
+: snare_909  pitch=C4+&sn.roll dur=1/4b amp=~sn.rise*0.46 >>@master
+
+# ============================================================================
+# Pattern 4 (4 bars): Peak-Hour Frankfurt Drop
+# Crash explodes! Pounding 909 kick, pumping bass, full screaming 303 acid,
+# soaring supersaw chords, and blazing high trance arpeggio!
+# ============================================================================
+: %drums_full
+: crash_909   pitch=C4+&cr.1 dur=4b   amp=0.26 >>@master >@omen*0.55
+: trance_bass root=E2 degree=&tb.d dur=1/4b amp=&tb.v*0.54 >>@bass
+: omen_pad    pitch=&pad.ch step=1b dur=1b pad.open=0.85 amp=0.18 >>@pads
+: trance_arp  root=E4 degree=&arp.2 dur=1/4b amp=0.34 >>@master
+: acid_303    root=E2 degree=~ac.sl<&a2.d tie=&a2.t dur=1/4b cut=640 sweep=1250 env=2050 res=9.0 acc=&a2.a amp=0.46 >>@master
+
+# ============================================================================
+# Pattern 5 (1 bar): Omen Echo Out
+# Final crash + Em9 chord + echoing 303 & trance ping-pong dissolving into hall.
+# ============================================================================
+&end.1: 1... .... .... ....
+&end.a: 7... .... .... ....
+&end.c: 1000 0000 0000 0000
+
+: kick_909  pitch=E1+&end.1 dur=1/2b amp=0.52 >>@kick
+: crash_909 pitch=C4+&end.1 dur=4b   amp=0.28 >>@master >@omen*0.60
+: omen_pad  pitch=E3:m9 step=4b dur=2b pad.open=0.7 amp=0.18 >>@pads
+: acid_303  root=E2 degree=&end.a dur=1/2b cut=780 sweep=400 env=2100 res=9.0 acc=&end.c amp=0.44 >>@master

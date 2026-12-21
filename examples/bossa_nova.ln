@@ -1,0 +1,195 @@
+# Twilight Rio de Janeiro Bossa Nova in the style of Stan Getz & João Gilberto.
+#
+# A 124 BPM straight-feel F major Jobim-inspired bossa (`Fmaj9 -> G9 -> Gm9 ->
+# C7b9 | Fmaj9 -> D7b9 -> Gm9 -> C13/C7b9 | Fmaj9`):
+#   - `tenor_sax`: Stan Getz's warm, breathy, velvety "The Sound" tenor sax
+#     (soft saw/pulse reed through woody formant EQ, continuous pitch-tracked
+#     pink-noise breath, ease-in phrasing, delayed vibrato, S-curve scoops)
+#   - `nylon_gtr`: João Gilberto-style nylon-string classical guitar comping the
+#     authentic 2-bar Bossa Nova batida (`1, &-of-2, 4 | &-of-1, 3, &-of-4`)
+#     with rich named jazz-bossa chords (`F3:maj9`, `G3:9`, `D3:7b9`, `C3:13`)
+#   - `bossa_bass`: warm wooden upright bass playing the dotted-quarter + eighth
+#     root-fifth Bossa Nova heartbeat (`[F2 . . . . . C2 . ...]`)
+#   - `%bossa_kit:`: Milton Banana-style brushed percussion (woody cross-stick
+#     bossa clave `bossa_rim`, silky 16th cabasa `bossa_shaker`, feathered kick)
+#   - `@studio:` & `@master:`: warm 1964 analog studio Dattorro plate reverb and
+#     silky vintage tape/ribbon-mic sheen
+
+bpm=124 step=1/4b ch=2 scale=major root=F4
+
+# --- Envelopes, Slides, and Vibrato ---
+~sx.amp:  adsr attack=52ms:in   decay=260ms:exp sustain=0.78 release=160ms:exp
+~sx.flt:  adsr attack=65ms:in   decay=320ms:exp sustain=0.58 release=180ms:exp
+~sx.air:  env  attack=8ms:lin   decay=85ms:exp
+~sx.vd:   adsr attack=220ms:in  decay=0s        sustain=1    release=120ms:lin
+~sx.vib:  lfo  shape=sine       rate=4.9hz      sync=key
+~sx.sl:   slide dur=75ms:s
+
+~ng.amp:  adsr attack=6ms:lin   decay=440ms:exp sustain=0.10 release=140ms:exp
+~ng.flt:  env  attack=2ms:lin   decay=150ms:exp
+~ng.plk:  env  attack=1ms:lin   decay=24ms:exp
+
+~bb.amp:  adsr attack=10ms:lin  decay=560ms:exp sustain=0.22 release=150ms:exp
+~bb.flt:  env  attack=2ms:lin   decay=130ms:exp
+~bb.pit:  env  attack=1ms:lin   decay=28ms:exp
+
+~rm.amp:  env  attack=0ms:lin   decay=32ms:exp
+~sh.amp:  env  attack=4ms:lin   decay=36ms:exp
+~bk.amp:  env  attack=4ms:lin   decay=190ms:exp
+~bk.pit:  env  attack=1ms:lin   decay=44ms:exp
+
+~sh.sway: lfo  shape=rand.smooth rate=0.4hz sync=free seed=1964
+
+# --- Instruments ---
+
+# Stan Getz-style breathy, velvety tenor saxophone.
+tenor_sax:
+osc wave=saw   pitch=$pitch detune=0.025 phase=free
+osc wave=pulse pitch=$pitch pw=0.38 detune=-0.02 phase=free
+mix balance=0.36
+filter type=hp12 freq=165 q=0.7
+filter type=lp24 freq=580+~sx.flt*1350 q=1.30 drive=0.08 track=0.62
+eq type=peak freq=920 gain=2.4 q=1.5
+# Whisper-soft reed breath stream tracked to the horn's register.
+osc wave=pink seed=64 | filter type=bp12 freq=1900 q=2.0 track=0.55 | gain level=0.055+~sx.air*0.045
+add
+eq type=highshelf freq=3600 gain=-3.5 q=0.7
+distort type=soft drive=0.08 cutoff=4800 level=0.95
+gain level=$amp*~sx.amp*(1+~sx.vd*~sx.vib*0.04)
+pan pos=0.14
+
+# João Gilberto-style warm nylon-string classical guitar (polyphonic chords).
+nylon_gtr:
+osc wave=tri pitch=$pitch detune=0.02 phase=free
+osc wave=saw pitch=$pitch detune=-0.02 phase=free
+mix balance=0.34
+filter type=hp12 freq=110 q=0.7
+filter type=lp24 freq=380+~ng.flt*1650 q=0.85 track=0.55
+osc wave=brown seed=19 | filter type=bp12 freq=950 q=1.5 | gain level=0.14*~ng.plk
+add
+distort type=soft drive=0.06 cutoff=4200 level=0.95
+gain level=$amp*~ng.amp
+bus unison=2 detune=0.04 spread=0.28
+pan pos=-0.34
+
+# Warm wooden upright bass playing the Bossa Nova root-fifth heartbeat.
+bossa_bass:
+osc wave=tri pitch=$pitch+~bb.pit*0.18 phase=free
+osc wave=saw pitch=$pitch+~bb.pit*0.18 detune=0.02 phase=free
+mix balance=0.32
+filter type=lp12 freq=195+~bb.flt*480 q=1.0 drive=0.08 track=0.40
+distort type=soft drive=0.08 cutoff=1800 level=0.95
+gain level=$amp*~bb.amp
+pan pos=-0.10
+
+# Woody cross-stick rim click (bossa nova clave).
+bossa_rim:
+osc wave=tri  freq=620  phase=free
+osc wave=sine freq=1840 phase=free | gain level=0.45
+add
+filter type=bp12 freq=1350 q=2.6
+gain level=$amp*~rm.amp
+pan pos=0.28
+
+# Breezy 16th-note cabasa / shaker.
+bossa_shaker:
+osc wave=pink seed=41
+filter type=hp12 freq=5200 q=0.8
+filter type=bp12 freq=8400+~sh.sway*450 q=1.3
+gain level=$amp*~sh.amp
+pan pos=0.42
+
+# Feather-light acoustic Bossa Nova kick / surdo pulse.
+bossa_kick:
+osc wave=sine freq=56+~bk.pit*52
+filter type=lp12 freq=210 q=0.8
+gain level=$amp*~bk.amp
+pan pos=0.02
+
+# --- 1964 Vintage Studio Plate Reverb & Warm Tape Mastering ---
+
+@studio: tail=2.4s
+diffuse size=1.10 decay=0.44 mix=0.26
+reverb type=dattorro decay=1.85s size=1.15 predelay=24ms damp=0.56 mod=0.22 width=0.92 mix=0.84 level=0.88
+eq type=lowshelf  freq=190  gain=-2.6 q=0.7
+eq type=highshelf freq=4600 gain=-3.2 q=0.7
+
+@master:
+dcblock freq=20
+eq type=lowshelf  freq=105  gain=1.2 q=0.7
+eq type=highshelf freq=6500 gain=-1.6 q=0.7
+distort type=soft drive=0.06 cutoff=7800 level=0.98
+width amount=1.14 bass.mono=120
+compress threshold=-14 ratio=1.9 knee=6 attack=26ms release=160ms sc.hpf=100 mix=0.42 level=1.08
+limit ceiling=-0.5 release=80ms
+
+# --- Shared 2-Bar Bossa Nova Rhythm Kit (32 sixteenths = 2 bars) ---
+# Authentic 3-2 bossa clave rimshot: beat 1, &-of-2, 4 | &-of-1, &-of-3
+&rim.g: 1... ..1. .... 1... | ..1. .... ..1. ....
+&rim.v: r... ..o. .... p... | ..o. .... ..n. ....
+# Silky 16th cabasa with gentle Brazilian pulse accents
+&shk.g: 1111 1111 1111 1111
+&shk.v: plol qlol plol qlmo
+# Soft feathered surdo/kick matching the dotted-quarter + eighth bass
+&bkk.g: 1... ..1. 1... ..1.
+&bkk.v: o... ..k. n... ..j.
+
+%bossa_kit:
+: bossa_rim    pitch=C4+&rim.g dur=1/4b amp=&rim.v*0.18 >>@master >@studio*0.42
+: bossa_shaker pitch=C4+&shk.g dur=1/4b amp=&shk.v*0.09 >>@master >@studio*0.36
+: bossa_kick   pitch=C4+&bkk.g dur=1/2b amp=&bkk.v*0.24 >>@master >@studio*0.14
+
+# ============================================================================
+# Pattern 1 (4 bars, 64 sixteenths): Phrase A -- Ipanema Breeze
+# Harmony: Fmaj9 | G9 | Gm9 | C7b9
+# ============================================================================
+&b1: [F2 . . . . . C2 . F2 . . . . . C2 . | G2 . . . . . D2 . G2 . . . . . D2 . | G2 . . . . . D2 . G2 . . . . . D2 . | C2 . . . . . G2 . C2 . . . . . G2 .]
+&b1.v: u... ..q. s... ..p. | u... ..q. s... ..p. | u... ..q. s... ..p. | u... ..q. s... ..p.
+
+# Classic 2-bar João Gilberto batida comping: 1, &-of-2, 4 | &-of-1, 3, &-of-4
+&g1: [F3:maj9 . . . . . F3:maj9 . . . . . F3:maj9 . . . | . . G3:9 . . . . . G3:9 . . . . . G3:m9 . | G3:m9 . . . . . G3:m9 . . . . . G3:m9 . . . | . . C3:7b9 . . . . . C3:7b9 . . . . . F3:maj9 .]
+&g1.v: r... ..n. .... p... | ..o. .... q... ..n. | r... ..n. .... p... | ..o. .... q... ..n.
+
+# Stan Getz breathy tenor melody with inline `-` sustains & subtle scoops
+&s1: [. . G4 - - - E4 - - - D4 - E4 - G4 - | A4 - - - - - F4 - E4 - D4 - . . . . | . . F4 - A4 - G4 - - - F4 - D4 - . . | . . E4 - - - Db4 - C4 - . . E4 - G4 -]
+&s1.t: 0000 0010 0000 0010 | 0000 0000 0010 0000 | 0000 0010 0000 0000 | 0000 0010 0000 0010
+&s1.v: ..q- --o- --n- o-r- | t--- --p- o-n- .... | ..o- r-q- --o- m-.. | ..p- --n- m-.. o-q-
+
+: bossa_bass pitch=&b1 dur=5/4b amp=&b1.v*0.36 >>@master >@studio*0.22
+: nylon_gtr  pitch=&g1 dur=3/4b amp=&g1.v*0.14 >>@master >@studio*0.48
+: tenor_sax  pitch=~sx.sl<&s1 tie=&s1.t dur=1/4b transpose=~sx.vd*~sx.vib*0.14 amp=&s1.v*0.34 >>@master >@studio*0.58
+: %bossa_kit
+
+# ============================================================================
+# Pattern 2 (4 bars, 64 sixteenths): Phrase B -- Twilight Turnaround
+# Harmony: Fmaj9 | D7b9 | Gm9 | C13 -> C7b9
+# ============================================================================
+&b2: [F2 . . . . . C2 . F2 . . . . . C2 . | D2 . . . . . A2 . D2 . . . . . A2 . | G2 . . . . . D2 . G2 . . . . . D2 . | C2 . . . . . G2 . C2 . . . . . G2 .]
+&g2: [F3:maj9 . . . . . F3:maj9 . . . . . F3:maj9 . . . | . . D3:7b9 . . . . . D3:7b9 . . . . . G3:m9 . | G3:m9 . . . . . G3:m9 . . . . . G3:m9 . . . | . . C3:13 . . . . . C3:7b9 . . . . . F3:maj9 .]
+
+&s2: [A4 - - - C5 - A4 - - - G4 - E4 - . . | . . F#4 - A4 - Eb4 - - - D4 - C4 - . . | D4 - F4 - A4 - Bb4 - A4 - G4 - F4 - . . | A4 - - - G4 - E4 - - - Db4 - . . E4 -]
+&s2.t: 0000 0010 0000 0000 | 0000 0010 0000 0000 | 0000 0010 0010 0000 | 0000 0010 0000 0000
+&s2.v: r--- t-r- --p- n-.. | ..p- r-o- --n- m-.. | n-o- r-t- r-p- n-.. | s--- q-o- --m- ..o-
+
+: bossa_bass pitch=&b2 dur=5/4b amp=&b1.v*0.36 >>@master >@studio*0.22
+: nylon_gtr  pitch=&g2 dur=3/4b amp=&g1.v*0.14 >>@master >@studio*0.48
+: tenor_sax  pitch=~sx.sl<&s2 tie=&s2.t dur=1/4b transpose=~sx.vd*~sx.vib*0.15 amp=&s2.v*0.35 >>@master >@studio*0.58
+: %bossa_kit
+
+# ============================================================================
+# Pattern 3 (2 bars, 32 sixteenths): Rio Sunset Resolution
+# Breathy tenor sax resting on the 9th (G4) over a warm Fmaj9 chord and fading
+# cabasa dissolving into the 1964 studio plate reverb.
+# ============================================================================
+&end.s: [G4 - - - - - A4 - | G4 - - - - - - - | - - - - - - - - | . . . . . . . .]
+&end.t: 0000 0010 | 0000 0000 | 0000 0000 | 0000 0000
+&end.v: q--- --r- | p--- ---- | ---- ---- | .... ....
+&end.k: 1... .... | .... .... | .... .... | .... ....
+&end.sh: 1111 1111 | 1111 1111 | .... .... | .... ....
+&end.sv: plol qlol | mjih gfed | .... .... | .... ....
+
+: bossa_bass   pitch=F2       step=8b dur=6b   amp=0.32 >>@master >@studio*0.24
+: nylon_gtr    pitch=F3:maj9  step=8b dur=6b   amp=0.13 >>@master >@studio*0.54
+: tenor_sax    pitch=~sx.sl<&end.s tie=&end.t dur=1/4b transpose=~sx.vd*~sx.vib*0.16 amp=&end.v*0.33 >>@master >@studio*0.62
+: bossa_shaker pitch=C4+&end.sh dur=1/4b amp=&end.sv*0.08 >>@master >@studio*0.36
+: bossa_kick   pitch=C4+&end.k  dur=1/2b amp=0.22 >>@master >@studio*0.14

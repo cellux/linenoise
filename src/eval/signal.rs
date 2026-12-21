@@ -166,17 +166,13 @@ impl ResolvedSignal {
             ResolvedSignal::Sub(a, b) => scalar_combine(a, b, index, slot_map, line, |x, y| x - y),
             ResolvedSignal::Mul(a, b) => scalar_combine(a, b, index, slot_map, line, |x, y| x * y),
             ResolvedSignal::Div(a, b) => {
-                match (
-                    a.eval_scalar(index, slot_map, line)?,
-                    b.eval_scalar(index, slot_map, line)?,
-                ) {
-                    (Some(x), Some(y)) => {
-                        if y == 0.0 {
-                            Err(Error::at(line, "division by zero"))
-                        } else {
-                            Ok(Some(x / y))
-                        }
-                    }
+                let lhs = a.eval_scalar(index, slot_map, line)?;
+                let rhs = b.eval_scalar(index, slot_map, line)?;
+                if matches!(rhs, Some(0.0)) {
+                    return Err(Error::at(line, "division by zero"));
+                }
+                match (lhs, rhs) {
+                    (Some(x), Some(y)) => Ok(Some(x / y)),
                     _ => Ok(None),
                 }
             }
@@ -701,12 +697,27 @@ pub(crate) fn slide_track(
         .flatten()
         .ok_or_else(|| Error::at(line, "a slide needs a target on its first note"))?;
 
+    // Collect active slide transitions, skipping pure `-` sustain holds
+    // (`auto_tie && !explicit_tie && target == current`) so slides across
+    // sustained notes (`[C4 - - - G4 - - -]` with `tie=0000 1000`) measure
+    // available time across the full sustained span rather than one step.
+    let mut transitions: Vec<(usize, f64)> = Vec::new();
+    let mut tracked = current;
     for (position, &index) in group.iter().enumerate().skip(1) {
-        let note = &notes[index];
         let Some(target) = targets[position] else {
             continue;
         };
-        let previous_onset = notes[group[position - 1]].onset_seconds;
+        let note = &notes[index];
+        if note.auto_tie && !note.explicit_tie && target == tracked {
+            continue;
+        }
+        transitions.push((index, target));
+        tracked = target;
+    }
+
+    let mut previous_onset = notes[group[0]].onset_seconds;
+    for (t_pos, &(index, target)) in transitions.iter().enumerate() {
+        let note = &notes[index];
         match dir {
             SlideDir::Arriving => {
                 let start_seconds = note.onset_seconds - slide;
@@ -738,10 +749,9 @@ pub(crate) fn slide_track(
             }
             SlideDir::Departing => {
                 let end_seconds = note.onset_seconds + slide;
-                let limit = if position == group.len() - 1 {
-                    gate_seconds
-                } else {
-                    notes[group[position + 1]].onset_seconds
+                let limit = match transitions.get(t_pos + 1) {
+                    Some(&(next_index, _)) => notes[next_index].onset_seconds,
+                    None => gate_seconds,
                 };
                 if end_seconds > limit + 1e-9 {
                     return Err(Error::at(line, "a departing slide crosses the next onset"));
@@ -767,6 +777,7 @@ pub(crate) fn slide_track(
                 current = target;
             }
         }
+        previous_onset = note.onset_seconds;
     }
 
     let gate_sample = to_sample_index(gate_seconds * sample_rate, line)?;
@@ -787,7 +798,7 @@ pub(crate) fn slide_track(
 }
 
 /// Build runtime tracks for a post-bus section's resolved modulatable
-/// parameters. Post-bus expressions may reference only literals, LFOs,
+/// parameters. Post-bus expressions may reference only literals, LFOs, ramps,
 /// post-bus taps, and arithmetic over them.
 pub(crate) fn build_post_bus_tracks(signals: &[ResolvedSignal]) -> Vec<SignalTrack> {
     signals.iter().map(build_post_bus_track).collect()
@@ -797,6 +808,7 @@ fn build_post_bus_track(signal: &ResolvedSignal) -> SignalTrack {
     match signal {
         ResolvedSignal::Num(value) => SignalTrack::Const(*value),
         ResolvedSignal::Lfo(recipe) => SignalTrack::Lfo(*recipe),
+        ResolvedSignal::Ramp(recipe) => SignalTrack::Ramp(*recipe),
         ResolvedSignal::Tap { id, .. } => SignalTrack::Tap(*id),
         ResolvedSignal::Neg(e) => build_post_bus_track(e).fold_neg(),
         ResolvedSignal::Add(a, b) => build_post_bus_track(a).fold_add(build_post_bus_track(b)),

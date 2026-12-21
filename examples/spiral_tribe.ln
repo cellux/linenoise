@@ -1,0 +1,282 @@
+# Underground UK/European free-party acid tekno in the style of Spiral Tribe (SP23).
+#
+# A 154 BPM F Phrygian (`scale=phrygian`) warehouse sound-system assault:
+#   - `tribe_kick`: pounded, hard-driven 909 tekno kick (`osc freq=48+~k.pit*175`)
+#     slamming 4-on-the-floor and double-kick tekno fills
+#   - Polyrhythmic tribal percussion (`tribe_tom` 12-step & `tribe_bongo` 10-step
+#     loops cycling polymorphically against the 16-step 4/4 kick!) through 12-bit
+#     Akai sampler grit (`crush`) on `@drums:`
+#   - `acid_tek`: feral, screaming TB-303 acid line with accented glides
+#     (`~ac.sl<`), pattern-synced `ramp` cutoff twist (`~ac.rise`), and hard clip
+#   - `rave_siren`: classic free-party dub sound-system siren howling through
+#     dotted-eighth feedback delay into `@warehouse:` (`reverb type=dattorro`)
+#   - `mentasm_stab`: dark Hoover/rave Phrygian power stabs (`F3:m`, `Gb3:5`)
+
+bpm=154 step=1/4b ch=2 scale=phrygian root=F2
+
+# --- Envelopes, Slides, Ramps, and LFOs ---
+~k.amp:   env  attack=1ms:lin decay=220ms:exp
+~k.pit:   env  attack=1ms:lin decay=44ms:exp
+~k.clk:   env  attack=0ms:lin decay=5ms:exp
+
+~tm.amp:  env  attack=1ms:lin decay=155ms:exp
+~tm.pit:  env  attack=1ms:lin decay=48ms:exp
+~bg.amp:  env  attack=1ms:lin decay=95ms:exp
+~bg.pit:  env  attack=1ms:lin decay=32ms:exp
+~sh.amp:  env  attack=1ms:lin decay=32ms:exp
+~oh.amp:  env  attack=2ms:lin decay=140ms:exp
+~sn.amp:  env  attack=1ms:lin decay=120ms:exp
+~sn.body: env  attack=1ms:lin decay=50ms:exp
+~rm.amp:  env  attack=0ms:lin decay=28ms:exp
+
+~ac.amp:  adsr attack=2ms:lin decay=135ms:exp sustain=0.38 release=30ms:exp
+~ac.env:  env  attack=1ms:lin decay=105ms:exp
+~ac.sl:   slide dur=62ms:exp
+~ac.rise: ramp dur=16b:in from=0 to=1 sync=pattern
+
+~sr.amp:  adsr attack=12ms:lin decay=200ms:exp sustain=0.82 release=180ms:exp
+~sr.lfo:  lfo  shape=saw rate=5.2hz sync=key
+~sr.dive: ramp dur=4b:in from=1.0 to=0.25 sync=key
+
+~mt.amp:  env  attack=3ms:lin decay=220ms:exp
+~mt.flt:  env  attack=2ms:lin decay=160ms:exp
+~mt.pit:  env  attack=1ms:lin decay=85ms:exp
+
+# --- Instruments ---
+
+# Pounded free-party freetekno kick (223 Hz -> 48 Hz) with brutal drive.
+tribe_kick:
+osc wave=sine freq=48+~k.pit*175
+osc wave=noise seed=23 | filter type=bp12 freq=2500 q=1.2 | gain level=0.38*~k.clk
+add
+distort type=hard drive=0.42 cutoff=3600 level=0.95
+gain level=$amp*~k.amp
+
+# Hypnotic analog tribal floor tom (polyrhythmic 12-step loop).
+tribe_tom:
+osc wave=sine pitch=$pitch+~tm.pit*12
+osc wave=tri  pitch=$pitch+~tm.pit*12 detune=0.05
+mix balance=0.32
+distort type=soft drive=0.30 cutoff=2200 level=0.92
+filter type=lp12 freq=860 q=1.3
+gain level=$amp*~tm.amp
+pan pos=-0.34
+
+# Snappy high wooden/analog tribal bongo (polyrhythmic 10-step loop).
+tribe_bongo:
+osc wave=tri  pitch=$pitch+~bg.pit*10
+osc wave=pink seed=37 | filter type=bp12 freq=2200 q=2.0 | gain level=0.28*~bg.pit
+add
+distort type=soft drive=0.24 cutoff=3200 level=0.92
+filter type=bp12 freq=1100 q=1.1 track=0.55
+gain level=$amp*~bg.amp
+pan pos=0.36
+
+# Relentless 16th-note metallic shaker / closed hat.
+shaker_16:
+osc wave=noise seed=19
+filter type=hp12 freq=6800 q=0.8
+filter type=bp12 freq=9800 q=1.1
+gain level=$amp*~sh.amp
+pan pos=0.22
+
+# Sizzling 909 offbeat open hi-hat.
+hat_op:
+osc wave=pulse pitch=G6+0.19  pw=0.5 phase=free
+osc wave=pulse pitch=C#7-0.29 pw=0.5 phase=free
+mix balance=0.5
+osc wave=noise seed=43 | gain level=0.82
+add
+filter type=hp12 freq=6200 q=0.8
+gain level=$amp*~oh.amp
+pan pos=-0.26
+
+# Raw gritty 909 snare / break hit.
+snare_raw:
+osc wave=sine freq=190+~sn.body*110 phase=free | gain level=0.60*~sn.body
+osc wave=noise seed=61 | filter type=bp12 freq=2300 q=1.0 | gain level=0.90*~sn.amp
+add
+distort type=hard drive=0.32 cutoff=6200 level=0.92
+gain level=$amp
+pan pos=0.06
+
+# Crisp 909 rimshot for syncopated tekno accents.
+rim_909:
+osc wave=tri  freq=460 phase=free
+osc wave=sine freq=1680 phase=free | gain level=0.55
+add
+filter type=bp12 freq=1450 q=2.2
+distort type=hard drive=0.35 cutoff=5200 level=0.92
+gain level=$amp*~rm.amp
+pan pos=-0.18
+
+# Feral overdriven TB-303 tekno acid line with accents (`$acc`) and filter ramp.
+acid_tek:
+osc wave=saw   pitch=$pitch phase=free
+osc wave=pulse pitch=$pitch pw=0.42 detune=0.03 phase=free
+mix balance=0.28
+filter type=hp12 freq=95 q=0.7
+filter type=lp24 freq=${cut=340}+~ac.rise*${sweep=900}+~ac.env*(${env=1450}+$acc*2400) q=${res=9.0} drive=0.55 track=0.35
+distort type=hard drive=0.45+$acc*0.26 cutoff=7200 level=0.82
+gain level=$amp*(0.82+$acc*0.38)*~ac.amp
+bus tail=2b
+delay type=pingpong time=3/8b feedback=0.36 tone=-0.25 mix=0.28
+pan pos=-0.06
+send to=@warehouse level=0.30
+
+# Free-party sound-system dub siren howling into dotted-eighth tape delay.
+rave_siren:
+osc wave=saw   freq=420*~sr.dive+~sr.lfo*240 phase=free
+osc wave=pulse freq=424*~sr.dive+~sr.lfo*240 pw=0.35 phase=free
+mix balance=0.45
+filter type=bp24 freq=1500 q=2.4 drive=0.25
+distort type=hard drive=0.38 cutoff=5800 level=0.85
+gain level=$amp*~sr.amp
+bus tail=2.2s
+delay type=pingpong time=3/8b feedback=0.54 tone=-0.28 mix=0.52
+pan pos=0.20
+send to=@warehouse level=0.58
+
+# Dark Phrygian Hoover / Mentasm warehouse rave chord stab.
+mentasm_stab:
+osc wave=saw   pitch=$pitch+~mt.pit*2.5 detune=0.14 phase=free
+osc wave=pulse pitch=$pitch-12          pw=0.32 detune=0.10 phase=free
+mix balance=0.40
+filter type=hp12 freq=220 q=0.7
+filter type=lp24 freq=480+~mt.flt*3200 q=2.8 drive=0.30
+distort type=hard drive=0.38 cutoff=6400 level=0.85
+gain level=$amp*~mt.amp
+bus unison=3 detune=0.28 spread=0.88 tail=1.8s
+delay type=pingpong time=3/8b feedback=0.44 tone=-0.25 mix=0.40
+send to=@warehouse level=0.52
+
+# --- Sound-System Buses (12-bit Sampler Grit & Warehouse Space) ---
+
+@kick: tail=0.1s
+transient attack=0.28 sustain=-0.05 speed=1.5
+clip ceiling=-1.0 drive=1.8 knee=0.20
+
+@drums: tail=0.4s
+crush rate=26000 bits=11 mix=0.32
+compress threshold=-12 ratio=3.2 attack=4ms release=75ms level=1.08
+send to=@warehouse level=0.22
+
+@warehouse: tail=2.2s
+@kick >>sc
+diffuse size=1.35 decay=0.48 mix=0.32
+reverb type=dattorro decay=2.8s size=1.50 predelay=22ms damp=0.42 mod=0.22 width=0.95 mix=0.84 level=0.85
+filter type=hp12 freq=240 q=0.7
+eq type=highshelf freq=6000 gain=-2.2 q=0.7
+compress threshold=-18 ratio=4.0 attack=2ms release=95ms sidechain=$sc level=1.05
+
+@master:
+dcblock freq=20
+eq type=lowshelf  freq=65   gain=1.6 q=0.7
+eq type=highshelf freq=8500 gain=-0.8 q=0.7
+distort type=soft drive=0.12 cutoff=9200 level=0.98
+width amount=1.14 bass.mono=135
+compress threshold=-11 ratio=2.8 knee=4 attack=12ms release=85ms sc.hpf=110 mix=0.52 level=1.18
+clip ceiling=-0.5 drive=1.20 knee=0.22
+limit ceiling=-0.3 gain=1.2 release=50ms
+
+# --- Polyrhythmic Tribal Loops & Tekno Patterns ---
+# Kick patterns (16-step / 32-step)
+&k.4:   1... 1... 1... 1...
+&k.tek: 1... 1... 1... 1... | 1... 1..1 ..1. 1.1.
+
+# 12-step tribal floor tom & 10-step high bongo (cycle polymorphically vs 4/4!)
+&tom.d: 0.4. .7.2 .0.4
+&tom.v: z.r. .u.o .q.s
+&bng.d: .2.5 ..7. 4.
+&bng.v: .o.s ..v. p.
+
+&sh.1:  1111 1111 1111 1111
+&sh.v:  zkmo zkmr zkmo zkqr
+&oh.1:  ..1. ..1. ..1. ..1.
+&sn.1:  .... 1... .... 1... | .... 1... ..1. 1..1
+&rm.1:  ..1. ...1 ..1. .1..
+
+# Feral 32-step F Phrygian 303 acid lines
+&a1.d: 0-.0 170. 0-.0 640. | 0-.0 187. 0-1. 640.
+&a1.t: 0000 0100 0000 0100 | 0000 0110 0010 0100
+&a1.a: 0000 1100 0000 1000 | 0000 1100 0010 1000
+
+&a2.d: 0-78 1-70 0897 6107 | 0-78 1-87 2987 61-0
+&a2.t: 0011 0010 0111 0101 | 0011 0011 0111 0100
+&a2.a: 0011 1010 0110 1011 | 0011 1010 1110 1010
+
+# Dark Phrygian rave stabs (64 steps = 4 bars)
+&mt.1: [. . . F3:m | . . . . | . . Gb3:5 . | . . . . | . . . F3:m | . . . . | . . . . | . . Eb3:5 . | . . . F3:m | . . . . | . . Gb3:5 . | . . . . | . . . F3:m | . . Gb3:5 . | . . Eb3:5 . | . . . .]
+
+# Siren cue (64 steps = 4 bars)
+&sr.1: 1... .... .... .... | .... .... .... .... | .... .... .... .... | .... .... .... ....
+&sr.2: 1... .... .... .... | .... .... .... .... | .... .... 1... .... | .... .... .... ....
+
+# Reusable tribal percussion blocks
+%tribe_perc:
+: tribe_tom   root=F2 degree=&tom.d dur=1/2b amp=&tom.v*0.28 >>@drums
+: tribe_bongo root=F3 degree=&bng.d dur=1/4b amp=&bng.v*0.20 >>@drums
+: shaker_16   pitch=C4+&sh.1        dur=1/4b amp=&sh.v*0.14  >>@drums
+: hat_op      pitch=C4+&oh.1        dur=1/2b amp=0.18        >>@drums
+
+%tek_break:
+: snare_raw pitch=C4+&sn.1 dur=1/2b amp=0.30 >>@drums
+: rim_909   pitch=C4+&rm.1 dur=1/4b amp=0.22 >>@drums
+
+# ============================================================================
+# Pattern 1 (4 bars): Sound-System Ignition
+# Pounded tekno kick, shifting 12-vs-16 & 10-vs-16 tribal toms/bongos, and a
+# distant dub siren howling across the warehouse.
+# ============================================================================
+: tribe_kick pitch=F1+&k.4  dur=1/2b amp=0.54 >>@kick
+: %tribe_perc
+: rave_siren pitch=C4+&sr.1 dur=2b   amp=0.22 >>@master
+
+# ============================================================================
+# Pattern 2 (4 bars): Breach the Peace
+# Raw 909 snares & rimshots slam in alongside the climbing F Phrygian 303 acid.
+# ============================================================================
+: tribe_kick pitch=F1+&k.4 dur=1/2b amp=0.56 >>@kick
+: %tribe_perc
+: %tek_break
+: acid_tek   root=F2 degree=~ac.sl<&a1.d tie=&a1.t dur=1/4b cut=320 sweep=900 env=1450 res=8.8 acc=&a1.a amp=0.36 >>@master
+: rave_siren pitch=C4+&sr.1 dur=1b  amp=0.16 >>@master
+
+# ============================================================================
+# Pattern 3 (4 bars): SP23 Warehouse Chaos (Peak-Hour Freetekno)
+# Double-kick tekno fills, screaming full-open 303 glides, dark Phrygian
+# Mentasm rave stabs, and howling sound-system dub siren!
+# ============================================================================
+: tribe_kick   pitch=F1+&k.tek dur=1/2b amp=0.58 >>@kick
+: %tribe_perc
+: %tek_break
+: acid_tek     root=F2 degree=~ac.sl<&a2.d tie=&a2.t dur=1/4b cut=620 sweep=1250 env=2050 res=9.4 acc=&a2.a amp=0.40 >>@master
+: mentasm_stab pitch=&mt.1     dur=1/2b amp=0.16 >>@master
+: rave_siren   pitch=C4+&sr.2  dur=1b   amp=0.20 >>@master
+
+# ============================================================================
+# Pattern 4 (2 bars): Tribal Drum Drop & Siren Cut
+# Kick drops out for bar 1 leaving raw polyrhythmic tribal drums + screaming
+# acid + Mentasm stab, then double-kick slams back in for bar 2!
+# ============================================================================
+&k.drop: .... .... .... .... | 1... 1..1 ..1. 1.1.
+&sr.3:   1... .... .... .... | .... .... .... ....
+
+: tribe_kick   pitch=F1+&k.drop dur=1/2b amp=0.58 >>@kick
+: %tribe_perc
+: %tek_break
+: acid_tek     root=F2 degree=~ac.sl<&a2.d tie=&a2.t dur=1/4b cut=760 sweep=950 env=2200 res=9.5 acc=&a2.a amp=0.42 >>@master
+: rave_siren   pitch=C4+&sr.3   dur=2b   amp=0.24 >>@master
+
+# ============================================================================
+# Pattern 5 (1 bar): Free-Party Dub Echo-Out
+# Final distorted kick + F3:m Mentasm stab + diving dub siren echoing out.
+# ============================================================================
+&end.1: 1... .... .... ....
+&end.a: 7... .... .... ....
+&end.c: 1000 0000 0000 0000
+
+: tribe_kick   pitch=F1+&end.1 dur=1/2b amp=0.58 >>@kick
+: mentasm_stab pitch=F3:m      step=4b dur=1/2b amp=0.18 >>@master
+: rave_siren   pitch=C4+&end.1 dur=2b   amp=0.26 >>@master
+: acid_tek     root=F2 degree=&end.a dur=1/2b cut=820 sweep=400 env=2200 res=9.5 acc=&end.c amp=0.38 >>@master
