@@ -1,0 +1,328 @@
+# Cygnus X — The Orange Theme, loop 01
+# Sixteen bars. The kick keeps time, the bass cycles over two beats,
+# and the third clap falls one sixteenth after the synth accent.
+# See the_orange_theme.md for listening exercises and the measurements.
+sr=44100 ch=2 bpm=151.153574259 step=1/4b
+
+# The thump is a falling sine. Three much shorter pitch sweeps
+# add the punch and the click in the first 24 milliseconds.
+~drop: env decay=190.99ms:exp
+~body: env attack=21.75ms:s decay=120ms:s
+~tail: env attack=60.97ms:s decay=190.46ms:s
+~strike: env attack=15.53ms:s decay=7.68ms:s
+~zip: ramp dur=24ms from=439.7 to=5.54 sync=key
+~click: ramp dur=15ms from=1624 to=141.4 sync=key
+~beater: env attack=9.4ms:s decay=4.25ms:s
+~knock: ramp dur=24ms from=668.45 to=286.03 sync=key
+~wood: env attack=18.6ms:s decay=5.03ms:s
+~tap: env attack=5ms:s decay=36ms:exp
+
+kick:
+osc freq=41.481+253.364*~drop phase=0.859
+gain level=0.321*~body+0.157*~tail
+osc freq=~zip phase=0.66 amp=0.483*~strike | add
+osc freq=~click phase=0.969 amp=0.115*~beater | add
+osc freq=~knock phase=0.665 amp=0.054*~wood | add
+osc wave=noise seed=386 | filter type=bp12 freq=1430 q=1.1
+gain level=0.195*~tap | add
+osc wave=noise seed=936 | filter type=bp12 freq=683 q=2.2
+gain level=0.32*~tap | add
+
+# Four sine waves at 1, 2, 3 and 4 times the note frequency.
+# A constant at the modulation input moves the starting phase in cycles.
+~one: ramp dur=1ms from=1 to=1
+~pluck: env attack=4ms:s decay=111ms sustain=0.66 release=17ms:s
+~bite: env attack=4ms hold=4ms decay=75ms:exp
+
+bass:
+~one | gain level=&p1
+osc pitch=$pitch phase=0 fm=1 amp=&g1
+~one | gain level=&p2
+osc pitch=$pitch+12 phase=0 fm=1 amp=&g2 | add
+~one | gain level=&p3
+osc pitch=$pitch+19.02 phase=0 fm=1 amp=&g3 | add
+~one | gain level=&p4
+osc pitch=$pitch+24 phase=0 fm=1 amp=&g4 | add
+osc wave=saw pitch=$pitch phase=free | filter type=bp12 freq=271+166*~bite q=1.6
+gain level=0.153+0.32*~bite | add
+gain level=$amp*~pluck
+
+# A stack of slightly detuned saws gives the moving, brass-like edge.
+# The filter closes as the note plays. The volume falls more slowly.
+~brass: env attack=17ms:s decay=140ms:s sustain=0.86 release=50ms:s
+~sweep: env attack=24ms:s decay=154ms:s sustain=0.31 release=45ms
+~drift: lfo shape=sine period=7b sync=free
+~rough: lfo shape=rand.smooth rate=6.7 seed=397 sync=free
+
+flare:
+osc wave=saw pitch=$pitch+0.185*~rough phase=free
+osc wave=pulse pw=0.36+0.09*~drift pitch=$pitch-0.09 phase=free
+mix balance=0.28
+filter type=hp12 freq=1240
+filter type=lp24 freq=2040+2370*~sweep+510*~drift q=1.92
+osc wave=saw pitch=$pitch+0.14 phase=free
+filter type=bp12 freq=1850+550*~sweep q=2.1
+gain level=0.49 | add
+osc wave=saw pitch=$pitch-0.11 phase=free
+filter type=bp12 freq=2660+490*~rough q=1.6
+gain level=0.93 | add
+gain level=$amp*~brass
+bus unison=5 detune=0.458 spread=0.94 phase=0.37 tail=0s
+chorus voices=3 delay=11ms depth=0.26 rate=0.49 level=0.45
+delay type=pingpong time=3/4b feedback=0.27 tone=0.08 mix=0.088
+width amount=1.47
+
+# The softer, sustained part underneath the repeated attacks.
+~pad: env attack=211ms:s decay=1.1s sustain=0.8 release=468ms:exp
+~pulse: lfo shape=sine period=1b sync=free
+~tide: lfo shape=sine period=11b sync=free
+
+glow:
+osc wave=saw pitch=$pitch phase=free detune=0.24
+osc wave=tri pitch=$pitch+12.05 phase=free
+mix balance=0.095
+filter type=lp12 freq=1430+430*~tide
+gain level=$amp*~pad
+bus unison=3 spread=0.91 detune=0.27 tail=0s
+chorus voices=4 delay=15ms rate=0.39 depth=0.36 level=0.72
+gain level=0.85-0.31*~pulse
+
+# The thinner voice starts on the same accents. A phaser shifts
+# little notches in the sound before the echoes repeat it.
+~spark: env attack=31ms:s decay=147ms sustain=0.81 release=48ms:s
+~shine: env attack=9ms:s decay=120ms:exp
+
+glint:
+osc wave=saw pitch=$pitch detune=0.29 phase=free
+osc wave=saw pitch=$pitch-12.14 phase=free
+mix balance=0.24
+filter type=hp12 freq=950
+filter type=bp12 freq=1350+780*~shine+319*~drift q=3.1
+gain level=$amp*~spark
+bus tail=0s
+phaser freq.min=410 freq.max=3210 rate=0.31 depth=0.65 feedback=0.37 mix=0.44
+haas time=-6.7ms mix=0.59
+delay type=cross time=1b feedback=0.34 mix=0.22
+
+# Give the attacks a raspy edge and a longer ring.
+~edge: env attack=11ms:s decay=83ms:exp sustain=0.21 release=43ms:exp
+
+rasp:
+osc wave=saw pitch=$pitch+0.19 phase=free
+osc wave=saw pitch=$pitch-0.18 phase=free | add
+osc wave=noise seed=118 amp=0.82 | add
+filter type=bp12 freq=1570+650*~rough q=1.28
+distort type=asym drive=0.43 cutoff=3940
+filter type=hp12 freq=550
+gain level=$amp*~edge
+bus tail=0s
+haas time=7.1ms mix=0.65
+delay type=pingpong time=1/4b feedback=0.36 mix=0.23
+
+# Short closed ticks and longer open offbeats. The hat has a few
+# ringing metallic partials in addition to the noise.
+~tick: env attack=3ms:s hold=11ms decay=83ms:exp
+~metal: env attack=8ms hold=4ms decay=73ms:s
+~dust: env attack=3ms hold=9ms decay=80ms:exp
+~air: env attack=6ms:s decay=140ms:exp sustain=0.48 release=14ms:s
+~ring: env attack=7ms:s decay=90ms:exp
+~chick: env attack=1ms decay=29ms:exp
+~roll: env attack=7ms:s decay=107ms:exp sustain=0.12 release=12ms:s
+
+hat:
+osc wave=noise seed=15
+osc wave=noise seed=61 amp=0.39
+ms.merge
+filter type=hp12 freq=6170
+filter type=lp24 freq=15300
+gain level=0.197*~tick+0.055*~metal
+osc freq=13146 detune=0.08 phase=free amp=0.029*~dust | add
+osc freq=8408 detune=0.19 phase=free amp=0.017*~tick | add
+osc wave=noise seed=11 | filter type=bp12 freq=4690 q=1.22
+gain level=0.064*~tick+0.03*~metal | add
+osc wave=noise seed=319 | filter type=bp12 freq=1430 q=2.2
+gain level=0.078*~metal | add
+gain level=$amp
+bus tail=0s
+delay time=100.8ms mix=1
+
+loose:
+osc wave=noise seed=29
+osc wave=noise seed=30 amp=0.46
+ms.merge
+filter type=hp12 freq=3100
+filter type=lp24 freq=13200
+gain level=0.132*~air
+osc freq=5177 detune=0.16 phase=free amp=0.024*~air | add
+osc freq=6410 detune=0.19 phase=free amp=0.043*~ring | add
+osc wave=noise seed=295 | filter type=bp12 freq=3640 q=1.16
+gain level=0.062*~air | add
+bus tail=0s
+delay time=99.5ms mix=1
+
+shaker:
+osc wave=noise seed=72
+osc wave=noise seed=74 amp=0.45
+ms.merge
+filter type=hp12 freq=4350
+filter type=lp24 freq=14600
+gain level=0.079*~roll+0.23*~chick
+osc freq=3978 detune=0.095 amp=0.029*~roll | add
+osc wave=noise seed=109 | filter type=bp12 freq=2480 q=1.14
+gain level=0.095*~roll+0.13*~chick | add
+gain level=$amp
+bus tail=0s
+delay time=95.7ms mix=1
+
+# A handclap over the bright notes. Use three short bursts and a
+# fourth, longer hiss. The spaces between them are about 10 ms.
+~pop: env attack=0.6ms hold=1.6ms decay=12ms:exp
+~hiss: env attack=1ms hold=7ms decay=104ms:exp
+
+snap:
+osc wave=noise seed=174
+filter type=bp12 freq=1570 q=1.53
+filter type=hp12 freq=914 >>noise
+$noise | gain level=~pop >>short
+$short | delay time=6ms mix=1 | gain level=0.32
+$short | delay time=15.4ms mix=1 | gain level=0.72 | add
+$short | delay time=26ms mix=1 | gain level=0.69 | add
+$noise | gain level=0.55*~hiss | delay time=35ms mix=1 | add
+gain level=$amp
+
+~clap: env attack=6ms hold=9ms decay=93ms:exp
+~wash: env attack=8ms hold=26ms decay=1170ms:exp
+
+clap:
+osc wave=noise seed=363 | filter type=bp12 freq=4260 q=1.16
+gain level=0.131*~clap
+bus tail=0s
+delay time=99ms mix=1
+
+crash:
+osc wave=noise seed=119
+osc wave=noise seed=111 amp=0.38
+ms.merge
+filter type=hp12 freq=3530
+filter type=lp24 freq=13360
+gain level=0.124*~wash+0.18*~tick
+osc freq=675 detune=0.21 amp=0.027*~wash | add
+osc freq=1350 detune=0.17 amp=0.031*~wash | add
+osc freq=2025 detune=0.13 amp=0.019*~wash | add
+
+@drums: tail=0s
+pan pos=0.21
+eq type=highshelf freq=10800 gain=-2.5
+
+@room: tail=0s
+filter type=hp12 freq=255
+reverb type=dattorro decay=1.46s size=0.89 predelay=19ms mod=0.27 damp=0.18 mix=1 level=0.86
+
+# Widen a quiet copy of the upper part of the bass.
+@space: tail=0s
+filter type=hp12 freq=166
+haas time=6.1ms mix=1
+width amount=1.9
+
+@low: tail=0s
+pan pos=0.088
+eq type=lowshelf freq=54 gain=1.97
+eq freq=191 gain=1.53 q=2.1
+eq freq=255 gain=-0.71 q=1.8
+eq freq=94 gain=-0.52 q=2.1
+eq freq=120 gain=0.38 q=2.1
+reverb type=dattorro decay=0.32s size=0.57 damp=0.54 mix=0.171 level=1.214
+
+@master: tail=0s
+filter type=lp24 freq=17500
+clip ceiling=-0.15 knee=0.1
+@seam | mul
+
+~fade: env attack=0.5ms release=2ms:s
+
+# Measured kick intervals in frames. The last includes the loop join.
+&spacing: [17475 17498 17524 17473 17526 17492 17493 17511 17492 17534 17480 17519 17504 17464 17543 17480 | \
+           17545 17468 17489 17523 17477 17527 17504 17469 17548 17479 17514 17477 17506 17520 17483 17530 | \
+           17943 17018 17531 17495 17523 17477 17508 17517 17470 17542 17510 17454 17534 17488 17518 17477 | \
+           17554 17484 17469 17533 17487 17514 17494 17497 17510 17485 17543 17480 17473 17566 17468 17715]
+
+# Ten bass attacks per bar. The five gaps below add up to eight
+# sixteenths. Read one group of ten characters for each bar.
+&stride: 23111
+&gate: [115 77 78 63 67]
+&root: aaaaaaaaaa 7777777777 5555555555 5555555555 | \
+       5555555555 1111111111 0000000000 0000000000 | \
+       cccccccccc 8888888888 7777777777 7777777777 | \
+       7777777777 3333333333 2222222222 2222222222
+
+# Starting phases and strengths of each harmonic, in the same order.
+# Each character is a fraction of 35. For a simpler bass, try a single
+# 0 in each phase row. Leave the g rows in place to keep the accents.
+&p1: nlstwqqrsv yu1x3yw1x1 317ba268ha 346fb558dc | \
+     448cb245ib aedjldgfml hhekmghhkk ggfjmggijm | \
+     cnwrxrsuqw yx4a7yz2a6 3152925639 6284823749 | \
+     325373685a dcd8lcgd7l iedupgifrr cff6pbeg6r
+&p2: 89mmtfiijs qmxr1qqzsz zuzfav46oa uy4lby35ia | \
+     xy4vbv25qe 7cern7dfvl ebkfnagjho echdnbehcr | \
+     hfvoynnwmw wr4k9vw3i8 xv5ycx571d 5yb2d2392d | \
+     3160c2693f bbk1p9ijxm geifofhifq fhhftghlfs
+&p3: 68tq1flnny tn5t8ss6s7 4x6zhz8d2j x2c2i56d5h | \
+     41c3h36e5m floayhmsbw okvnzlqxp1 mmumympul4 | \
+     ii94duubva 2xg8m23e6l 52h5p5fk7s f5n9pacl9q | \
+     a9j8oagl9w llxw6kvxv1 tnu23qrx75 qpy59qvy87
+&p4: af1onisuvr xsefix2h8k a2h8u4hovv 37m9xacnkv | \
+     95nmu8cofz qt1jbjw6n9 4p9vcyxbwe 2s7sc0w9og | \
+     xxq7qccv00 a9uqzbepm2 ccsr6dswl9 qf4m6kr348 | \
+     mnxy3kx01f wveynv7dyg 5xb3i65dyj 23evo56h1o
+&g1: ikijimkllj fkhhedhhkd bhbaa8e989 ae88abe8a9 | \
+     cfcccbhc5d 8be7d7ca78 597c67a8b4 7a8c68bbc9 | \
+     9rpnjrsmnk gkkgfehggf dedfdcfhed fhjiffjhig | \
+     dfiieejgfe 7a7b7697c7 57a855b648 afd9f9ee8e
+&g2: nnklltpkmm ksmjnmtnjl imobklslgo gnlalknkal | \
+     knk9nfqkbn aggbhahf8g 8ecbfabc9d abcbd9edcb | \
+     ckbdbikefb mqmfjrrofj ptrjolsplk lsnnljtmjn | \
+     lqoiojqljk emjahfigah fkehkejfjg amhijcnehh
+&g3: bbaabbca9b gkf9eghfcg llhgjjojdk kojiihojeh | \
+     hniejgojhh hslirlqmmq gvqoqexqnr gsporfuljr | \
+     4443564445 gfc9dffe7d gkgbfhigdf hkfaefhhbf | \
+     ekfaehggbf hrngohumin jsnhpfqlfo grogpiqngo
+&g4: 4555344542 7594479965 99a47a8a66 67a65a8a66 | \
+     97b4696936 bdg8ebee9f cfgcgbgicg 8cebfbdf9f | \
+     3553235442 6574476754 8795569944 8684467954 | \
+     7684585735 bbd97acd99 bdc598cd79 9bb5bccc9b
+
+# One long pitch per bar. The stabs start on steps 2, 6, 10 and 14,
+# counting from zero. The first 2 in &steps is the initial rest.
+&melody: [A4 G#4 A4 A4 | E4 A4 B4 B4 | B4 A4 F#4 F#4 | F#4 B4 C#5 C#5]
+&stabs: .5555 .4444 .5555 .5555 | .0000 .5555 .7777 .7777 | \
+        .7777 .5555 .2222 .2222 | .2222 .7777 .9999 .9999
+&steps: 24442
+&cut: [1 161 156 168 144]
+&accent: .xztz .zzsr .xzvv .tyxt | .klja .zrzx .xytv .ryqz | \
+         .zslf .zxzz .mmji .pqom | .mkhj .zvzz .yusz .zzuz
+&last: 0000 0000 0000 0001
+&level: zshr fytt xqjj gyvv
+
+# Move just the third clap to step 11. The other percussion lines
+# below are written one step early and delayed by about 99 ms.
+&snaps: ..1. ..1. ...1 ..1.
+&tick: .z.z .z.z .z.z .z.z
+&open: .1..
+&shaker: x.r. v.r. x.p. u.s.
+&claps: ...1 ....
+
+# Keep these commands together. The first sets the length and fades
+# the whole mix at the loop join. Leave it on when muting instruments.
+: step=64b dur=64b-2ms | ~fade | gain level=~fade >>@seam
+: kick step=64b*&spacing/1120344 dur=254ms >>@low
+: bass pitch=Eb1+&root transpose=0.36 step=1/4b*&stride dur=1ms*&gate amp=0.2 >>@low >@space*0.205
+: flare pitch=E4+&stabs transpose=-0.4 step=1/4b*&steps dur=1ms*&cut amp=0.186*&accent >@room*0.82
+: glint pitch=E4+&stabs transpose=-0.35 step=1/4b*&steps dur=1ms*&cut amp=0.151*&accent >@room*0.77
+: rasp pitch=E4+&stabs transpose=-0.4 step=1/4b*&steps dur=1ms*&cut amp=0.078*&accent >@room
+: glow pitch=&melody transpose=-0.4 step=4b dur=4b-468ms*&last amp=0.115*&level >@room
+: hat amp=&tick dur=98ms >>@drums >@room*0.25
+: loose pitch=&open dur=183ms >>@drums >@room*0.25
+: shaker amp=&shaker dur=81ms >>@drums >@room*0.25
+: snap pitch=&snaps dur=163ms amp=0.5 >>@drums >@room*0.68
+: clap pitch=&claps dur=112ms >>@drums >@room*0.25
+: crash step=64b dur=1230ms >>@drums >@room*0.25

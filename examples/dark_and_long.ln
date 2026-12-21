@@ -1,0 +1,221 @@
+# Underworld / Dark & Long
+# Eight bars. A two-bar chord figure under a syncopated low ostinato.
+sr=44100 ch=2 bpm=130.284057775 step=1/4b
+
+# The kick falls to 50 Hz. The offset lane places each hit just behind the grid.
+~drop: env decay=156.719ms:exp
+~knock: env decay=18.171ms:exp
+~skin: env attack=0.85ms hold=45ms decay=250ms
+~crack: env attack=1ms decay=23ms:exp
+
+kick:
+osc freq=49.748+207.685*~drop+17.31*~knock phase=0.288
+gain level=(0.353+0.16*~knock)*~skin
+osc wave=noise seed=43 | filter type=bp12 freq=1870 q=0.84
+gain level=0.265*~crack | add
+osc wave=noise seed=183 | filter type=hp12 freq=4900
+gain level=0.037*~glint | add
+osc freq=23+~skin*6 amp=0.022*~skin | add
+delay time=$pitch*1ms max=10ms mix=1
+
+# Layered, gently detuned strings. The lower notes stay put as the top two move.
+~bow: env attack=44ms:s decay=421ms:s sustain=0.67 release=${bow.release=331ms}:exp
+~bloom: env attack=124ms decay=340ms sustain=0.48 release=190ms
+~grain: lfo shape=rand.smooth rate=12.7 sync=key seed=407
+~drift: lfo shape=sine rate=0.61 sync=free
+~sweep: lfo shape=sine period=8b phase=0.56 sync=free
+~swim: lfo shape=rand.smooth rate=4.8 sync=free seed=33
+
+strings:
+osc wave=saw pitch=$pitch+0.095*~swim phase=free detune=0.26
+osc wave=saw pitch=$pitch+0.08+0.17*~drift+0.073*~grain phase=free detune=0.46
+mix balance=0.46
+osc wave=tri pitch=$pitch-0.09 phase=free detune=0.12
+mix balance=0.175
+filter type=lp12 freq=1320+~bloom*1350+320*~swim+415*~sweep q=0.76
+gain level=$amp*~bow*(1+0.10*~swim+0.07*~sweep)
+bus tail=0s
+chorus delay=16ms rate=0.48 voices=3 depth=0.69 level=0.48
+diffuse size=0.53 decay=0.62 mix=0.34
+
+# A softer layer holds through the gaps between bows.
+~veil: env attack=28ms:s release=8ms:s
+
+veil:
+osc wave=tri pitch=$pitch phase=free detune=0.23
+osc wave=saw pitch=$pitch+0.07*~drift phase=free detune=0.31
+mix balance=0.37
+filter type=lp12 freq=1430 q=0.7
+gain level=$amp*~veil
+bus tail=0s
+chorus delay=13ms rate=0.31 voices=4 depth=0.43 level=0.36
+
+# A high, sustained shimmer behind the gated voices.
+shimmer:
+osc wave=saw pitch=$pitch phase=free detune=0.38
+osc wave=saw pitch=$pitch+0.12*~grain phase=free detune=0.19
+mix balance=0.45
+filter type=hp12 freq=490 q=0.74
+filter type=lp12 freq=2400+~swim*580 q=0.8
+gain level=$amp*~veil
+bus tail=0s
+delay time=3/4b tone=-0.25 feedback=0.43 mix=0.37
+diffuse size=0.82 mix=0.59
+
+# Reedy low pulses, with an octave and a fifth above the sub.
+~bass: env attack=13ms decay=243ms:exp sustain=0.88 release=86ms:s
+~pluck: env attack=2ms decay=91ms:exp
+~sub: env attack=12ms hold=54ms decay=46ms
+
+reed:
+osc freq=168+~pluck*1.15 phase=0.35 amp=0.128
+osc freq=335.4 phase=0.06 amp=0.055 | add
+osc freq=503.1 phase=0.86 amp=0.02 | add
+osc freq=670.8 phase=0.17 amp=0.024 | add
+osc freq=223.6 phase=0.23 amp=0.055 | add
+osc freq=447.2 phase=0.71 amp=0.038 | add
+osc wave=saw freq=112.2 phase=free | filter type=bp12 freq=740+~pluck*260 q=1.6
+gain level=0.105 | add
+osc freq=787+~pluck*7 phase=free amp=0.011 | add
+gain level=$amp*~bass
+delay time=12ms mix=1
+
+low:
+osc freq=$hz phase=0.17 amp=0.101
+osc freq=$hz*2 phase=0.53 amp=0.064 | add
+gain level=$amp*~sub
+
+~pulse: env attack=12ms hold=69ms decay=33ms
+pulsebass:
+osc wave=tri freq=111.9 phase=free amp=0.162
+osc freq=224.5 phase=free amp=0.089 | add
+gain level=~pulse*$amp
+
+# Handclap, ticking sixteenths and an open hat on the offbeat.
+~palm: env attack=1ms hold=18ms decay=129ms:exp
+~wire: env attack=3ms hold=10ms decay=167ms:exp
+~bump: env attack=27ms:s decay=92ms:exp
+~glint: env attack=0.6ms decay=58ms:exp
+~hiss: env attack=9ms hold=15ms decay=373ms:exp sustain=0.11
+~tick: env attack=26ms decay=87ms:exp sustain=0.19
+
+clap:
+osc wave=noise seed=72 | filter type=bp12 freq=1320 q=1.9
+filter type=lp24 freq=3000
+gain level=0.47*~palm
+osc wave=tri freq=912 detune=0.21 amp=0.102*~palm | add
+osc wave=noise seed=48 | filter type=hp12 freq=3500
+gain level=0.118*~wire | add
+delay time=4ms mix=1
+
+hat:
+osc wave=noise seed=17 | filter type=hp12 freq=4750
+filter type=lp12 freq=12500
+eq freq=7100 gain=0.6 q=1.6
+gain level=$amp*~hiss
+osc wave=noise seed=76 | filter type=bp12 freq=1520 q=4
+gain level=0.19*~tap | add
+osc freq=1068+65*~ping amp=0.085*~tap*&ring | add
+osc freq=6560 detune=0.41 amp=0.012*~hiss | add
+osc freq=823+170*~ping amp=0.108*~tap | add
+osc freq=791 detune=0.2 amp=0.048*~hiss | add
+osc freq=1548 detune=0.24 amp=0.018*~hiss | add
+osc freq=3988 detune=0.19 amp=0.011*~hiss | add
+osc freq=922+145*~ping amp=0.138*~glint | add
+osc freq=28-9*~hiss amp=0.117*~bump | add
+osc freq=399 detune=0.23 amp=0.038*~hiss | add
+
+closed:
+osc wave=noise seed=27 | filter type=hp12 freq=4830
+gain level=$amp*~tick
+
+# Pitched taps and the little pair of liquid pops.
+~tap: env attack=2ms decay=38ms:exp
+~ping: env attack=0.4ms decay=16ms:exp
+~pop: env attack=6ms hold=8ms decay=52ms
+~lift: ramp dur=55ms:s sync=key
+
+wood:
+osc freq=477+~ping*51 amp=0.215
+osc freq=1023+~ping*59 amp=0.214 | add
+osc wave=noise seed=19 | filter type=bp12 freq=1350 q=1.8
+gain level=0.345 | add
+gain level=$amp*~tap
+diffuse size=0.18 mix=0.24 decay=0.43
+delay time=$pitch*1ms max=24ms mix=1
+
+bubble:
+osc wave=noise seed=78 | filter type=bp12 freq=960+~lift*75 q=3.7
+comb freq=35.3 feedback=0.73 damp=0.12 mix=0.45
+osc freq=936+~lift*158 amp=0.24 | add
+gain level=$amp*~pop
+delay time=$pitch*1ms max=24ms mix=1
+
+@room: tail=0s
+filter type=hp12 freq=310
+reverb type=dattorro decay=1.49s size=0.85 damp=0.21 mix=1 level=0.44
+
+@drums: tail=0s
+diffuse size=0.29 decay=0.56 mix=0.23
+reverb decay=0.48s size=0.44 damp=0.18 mix=0.24 level=1.37
+
+@master: tail=0s
+ms.split | swap >center | swap
+$center | filter type=hp12 freq=510 | diffuse size=0.64 decay=0.62
+gain level=0.112 | add | ms.merge
+eq freq=450 gain=1.1 q=2
+eq freq=4000 gain=3.3 q=1.2
+eq freq=790 gain=1.65 q=4
+pan pos=0.066
+filter type=lp24 freq=18200
+clip ceiling=-0.08 knee=0.22
+@seam | mul
+
+# End the room returns cleanly at the loop point.
+~edge: env attack=0.8ms:s release=3ms:s
+
+# Kick, wood and bubble use the pitch lane for the delay in milliseconds.
+&kick: [6.4 7.284 4.268 4.382 | 5.901 6.06 3.361 3.225 | 7.171 4.949 3.407 3.611 | 2.318 5.674 5.244 3.951 | \
+        6.627 5.062 2.795 3.044 | 3.157 6.037 3.339 4.745 | 4.745 4.926 3.883 3.452 | 5.039 6.967 5.742 5.221]
+&clap: .... 1... .... 1...
+&hat: ..1. ..1. ..1. ..1.
+&ring: ..6. ..z. ..6. ..z.
+&closed: mt.t .p.t mt.t .p.t
+&wood: ..4k ..4. ..4k ..4. | ..4k ..4. ..4k ..4. | 5.4k ..4. ..4k ..4. | ..4k ..4. ..4k ..4k
+&force: ..ju ..8. ..zu ..b. | ..ju ..8. ..zu ..b. | z.ju ..8. ..zu ..b. | ..ju ..8. ..zu ..ju
+&pop: .... .... .... .... | .... .... .... .... | .... .... .... .... | .... .... .... ...k . ||
+&last: .... .... | .... .... | .... .... | .... ...3
+
+&reed: .1.1 -.1. .1.1 -.1. | .1.1 -.1. .1.1 -.1.
+&rv:   .r.z -.z. .p.x -.x. | .z.z -.z. .q.x -.x.
+&sub:  ..jz .... ..jz ...p | ..iz .... ..gz ....
+&turn: .... .... .... .... | .... .... .k.. .p.i
+&bass: qmuu rg63 fqzu orut | irup rq23 b6qt pl8m
+
+&bed:  [G3,A3 - - - - . . . | G3,A3 - - - - . G3,A3 - | - - - - . . . . | . . . . . . . .]
+&top:  [C4,E4 - - - - . . . | C4,E4 - - - - . C4,E4 - | - - - - . . . . | . . . . . . . .]
+
+&smooth: [G3,A3,C4 G3,A3]
+&turn.chord: [. G3,A3,D4,F#4]
+&span: [6b 2b]
+&color: [0.086 0.09]
+&change: [. D4]
+
+: step=32b dur=32b-3ms | ~edge | gain level=~edge >>@seam
+: strings pitch=&turn.chord step=&span dur=2b-12ms bow.release=12ms transpose=0.35 amp=0.24 >@room*0.78
+: shimmer pitch=G4,A4,C5,E5,G5 transpose=0.32 step=8b dur=8b-8ms amp=0.05
+: veil pitch=&smooth transpose=0.35 amp=&color step=&span dur=&span-8ms
+: veil pitch=&change transpose=0.35 amp=0.125 step=&span dur=&span-8ms
+: kick pitch=&kick step=1b dur=300ms
+: clap pitch=&clap dur=173ms >>@drums >@room*0.68
+: hat pitch=&hat amp=0.095 dur=219ms >>@drums >@room*0.52
+: closed amp=&closed*0.054 dur=113ms >>@drums
+: wood pitch=&wood amp=1.07*&force dur=80ms >>@drums >@room*0.84
+: bubble pitch=&pop amp=0.77 dur=90ms | bus tail=0s | delay time=1/4b feedback=0.26 mix=0.155 >@room
+: bubble pitch=&last step=1/2b amp=0.41 dur=90ms >@room
+: reed pitch=&reed amp=&rv dur=107ms >@room*0.42
+: low amp=&sub hz=55.9 dur=113ms
+: low amp=&turn*1.35 hz=42.1 dur=113ms
+: pulsebass amp=&bass dur=114ms
+: strings pitch=&bed transpose=0.36 amp=0.338 dur=1/4b >@room*0.93
+: strings pitch=&top transpose=0.36 amp=0.221 dur=1/4b >@room*0.93

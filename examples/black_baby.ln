@@ -1,0 +1,338 @@
+# Kruder & Dorfmeister — Black Baby (DJ-Kicks)
+# See black_baby.md for the listening exercises.
+# Eight bars at the fast count. Tap every other beat for 83.91 BPM.
+sr=44100 ch=2 bpm=167.828175915 step=1/4b
+
+# The bass comes up slowly. The bend has a fast and a slow part.
+~drop: env decay=1188.08ms:exp
+~lip: env decay=82.06ms:exp
+~high: env attack=48.17ms:s decay=1534.6ms:exp sustain=0 release=46ms:s
+~fall: env decay=1936.14ms:exp
+~tip: env decay=107.47ms:exp
+~low: env attack=51.27ms:s decay=2138.35ms:exp sustain=0 release=46ms:s
+~head: env attack=56.5ms:s decay=117ms:s
+~push: env attack=20.8ms:s decay=9ms:s
+~box: env attack=10.9ms:s decay=61ms:s
+~hollow: env attack=26ms:s hold=49ms decay=99ms:s
+~bang: env attack=36ms:s decay=39ms:s
+~ring: env attack=7ms hold=8ms decay=134ms:exp
+
+upper:
+osc freq=65.70393+10.1686*~drop+27.8429*~lip phase=0.87426 amp=0.361*~high
+osc freq=142.98 phase=0.446 amp=0.092*~head | add
+osc freq=155.65 phase=0.258 amp=0.122*~push | add
+osc freq=99.76 phase=0.446 amp=0.067*~box | add
+osc freq=268+21*~drop phase=0.71 amp=0.031*~head | add
+osc freq=235+28*~lip amp=0.047*~ring | add
+gain level=$amp
+
+lower:
+osc freq=48.48023+7.96342*~fall+18.6943*~tip phase=0.27161 amp=0.366*~low
+osc freq=97.3+12.4*~fall+9.4*~tip phase=0.88 amp=0.044*~low | add
+osc freq=108.5 phase=0.965 amp=&punch*~hollow | add
+osc freq=169.89 phase=0.987 amp=0.059*~bang | add
+gain level=$amp
+
+# A much shorter pattern of knocks between the bass notes.
+~hit: env attack=21.3ms:s decay=18.1ms:s
+~rind: env attack=70ms:s decay=6.3ms:s
+~tail: env attack=74.8ms:s decay=91.2ms:s sustain=0 release=5ms
+~rim: env attack=17ms:s decay=37.4ms:s
+~kick: env decay=96ms:exp
+~tick: env attack=2ms decay=43ms:exp
+
+kick:
+osc freq=123.16 amp=0.202*~hit phase=0.29
+osc freq=150.94 amp=0.073*~rind phase=0.923 | add
+osc freq=108.57 amp=0.043*~tail phase=0.803 | add
+osc freq=176.05 amp=0.05*~rim phase=0.741 | add
+osc freq=240+96*~kick amp=0.069*~tick | add
+osc wave=noise seed=76 | filter type=bp12 freq=490 q=0.91
+gain level=0.167*~tick | add
+osc wave=noise seed=386 | filter type=bp12 freq=583 q=2
+gain level=0.128*~rim | add
+osc wave=noise seed=741 | filter type=bp12 freq=4524 q=2
+gain level=0.027*~rim | add
+gain level=$amp
+
+# The snare rings near 420 Hz. Its wire sound dies out first.
+~crack: env attack=2ms hold=19ms decay=80ms:s
+~skin: env attack=5ms hold=11ms decay=324ms:exp sustain=0 release=16ms:s
+~buzz: env attack=6ms hold=38ms decay=129ms:exp sustain=0 release=14ms:s
+~paper: env attack=3ms hold=10ms decay=72ms:exp
+
+snare:
+osc freq=411+17*~kick phase=0.2 amp=0.06*~skin
+osc freq=378+5*~kick amp=0.039*~buzz | add
+osc freq=310+22*~kick amp=0.045*~paper | add
+osc freq=474+29*~kick amp=0.035*~buzz | add
+osc freq=661 detune=0.17 amp=0.042*~skin | add
+osc freq=152+39*~kick amp=0.108*~paper | add
+osc wave=noise seed=49 | filter type=bp12 freq=887 q=1.28
+gain level=0.184*~buzz | add
+osc wave=noise seed=207 | filter type=bp12 freq=2420 q=2.1
+gain level=0.109*~crack | add
+osc wave=noise seed=379 | filter type=bp12 freq=4360 q=2.5
+gain level=0.072*~buzz | add
+osc wave=noise seed=477 | filter type=bp12 freq=4960 q=2.1
+gain level=0.111*~paper | delay time=19ms mix=1 | add
+osc freq=4897 detune=0.25 phase=free amp=0.022*~buzz | add
+osc freq=5905 detune=0.18 phase=free amp=0.016*~buzz | add
+osc wave=noise seed=11 | filter type=hp12 freq=4940
+filter type=lp24 freq=9210
+gain level=0.044*~crack | add
+osc wave=noise seed=772 | filter type=bp12 freq=912 q=3
+gain level=0.063*~skin | add
+osc freq=961 detune=0.106 amp=0.019*~buzz | add
+osc wave=noise seed=237 | filter type=bp12 freq=5830 q=2.3
+gain level=0.063*~paper | add
+osc freq=2456 detune=0.035 amp=0.013*~paper | add
+osc freq=2656 detune=0.027 amp=0.011*~buzz | add
+osc freq=1186 detune=0.12 amp=0.011*~buzz | add
+osc freq=808 detune=0.08 amp=0.024*~skin | add
+gain level=$amp
+
+# Shuffled hats, a splashier sound and a low bed of room noise.
+~hat: env attack=2ms hold=5ms decay=69ms:exp sustain=0.51 release=31ms:s
+~pin: env attack=1ms hold=1.3ms decay=14ms:exp
+~open: env attack=8ms hold=44ms decay=102ms:s
+
+hat:
+osc wave=noise seed=83 | filter type=hp24 freq=5140
+filter type=lp24 freq=12940
+gain level=0.032*~hat+0.075*~pin
+osc freq=5738 detune=0.26 phase=free amp=0.016*~hat | add
+osc wave=noise seed=380 | filter type=bp12 freq=4700 q=2.19
+gain level=0.042*~hat | add
+gain level=$amp
+
+# A little metallic tick between beats.
+~tink: env attack=1ms decay=13ms:exp
+~tin: env attack=3ms hold=4ms decay=101ms:s
+
+tin:
+osc freq=7420+23*~tremble amp=0.008*~tin
+osc freq=4735+21*~float amp=0.009*~tin | add
+osc freq=9121+36*~sway amp=0.005*~tin | add
+osc wave=noise seed=273 | filter type=hp12 freq=6810
+gain level=0.025*~tin+0.128*~tink | add
+gain level=$amp
+
+open:
+osc wave=noise seed=353 | filter type=hp12 freq=5900
+filter type=lp24 freq=14710
+gain level=0.051*~open
+osc wave=noise seed=29 | filter type=bp12 freq=4080 q=1.3
+gain level=0.043*~open | add
+gain level=$amp
+
+hush:
+osc wave=noise seed=392 | filter type=hp12 freq=2750
+filter type=lp24 freq=10180
+gain level=0.014
+
+# The same four-note shape on two roots. The second chord is lower,
+# with longer gaps between repeats. The notes drift independently.
+~float: lfo shape=sine rate=4.8 sync=free
+~tremble: lfo shape=rand.smooth rate=19.2 seed=163 sync=free
+~sway: lfo shape=sine rate=3.12 sync=free
+~breathe: env attack=20ms:s decay=306ms:s sustain=0.86 release=196ms:s
+~body: env attack=106ms:s decay=280ms sustain=0.66 release=173ms:s
+
+choir:
+osc pitch=$pitch+0.032*~sway phase=free amp=&root
+osc pitch=$pitch+2+0.035*~float+0.022*~tremble phase=free amp=&second | add
+osc pitch=$pitch+3-0.032*~sway phase=free amp=&third | add
+osc pitch=$pitch+7+0.046*~tremble phase=free amp=&fifth | add
+gain level=~breathe
+osc pitch=$pitch+12.02+0.04*~sway amp=0.025 phase=free
+osc pitch=$pitch+14+0.071*~float amp=&air phase=free | add
+osc pitch=$pitch+15+0.042*~tremble amp=0.047 phase=free | add
+osc pitch=$pitch+19+0.041*~float amp=0.016 phase=free | add
+osc pitch=$pitch+21.96+0.023*~sway amp=0.012 phase=free | add
+gain level=~body | add
+osc wave=noise seed=167 | filter type=bp12 freq=719+104*~float q=2.1
+gain level=0.048*~body | add
+gain level=$amp
+bus tail=0s
+chorus voices=3 delay=21ms rate=0.28 depth=0.11 level=0.17
+
+# A moving band of hiss, steep on the low side. The two sweeps
+# start together, then separate as they move down.
+~splash: env attack=1ms hold=48ms decay=912ms:exp
+~whine: env attack=214ms:s decay=188ms:s
+~wind: env attack=837ms:s hold=985ms decay=1960ms:s
+~bend: env hold=630ms decay=2530ms:s
+~curve: env hold=627ms decay=4220ms:exp
+
+wind:
+osc wave=noise seed=371
+filter type=hp24 freq=584+3000*~curve
+filter type=lp12 freq=2310+2790*~bend
+gain level=0.046*~wind
+osc wave=noise seed=278
+filter type=bp12 freq=927+2290*~curve+30*~sway q=5.1
+gain level=0.031*~wind | add
+osc wave=noise seed=144
+filter type=bp12 freq=1050+2500*~bend q=3.2
+gain level=0.022*~wind | add
+osc wave=noise seed=558 | filter type=bp12 freq=6240 q=2.3
+gain level=0.047*~splash | add
+osc wave=noise seed=347 | filter type=hp12 freq=8410
+gain level=0.049*~splash | add
+osc wave=noise seed=902 | filter type=bp12 freq=1400+225*~float q=8.6
+gain level=0.008*~whine | add
+
+# Two little vowel sounds. The sharper tone moves upwards while
+# the lower one glides down into the snare.
+~call: env attack=34ms:s hold=64ms decay=127ms:exp
+~jaw: env decay=280ms:exp
+~ah: env attack=92ms:s decay=259ms:exp
+~yell: env attack=168ms:s decay=171ms:exp
+~grain: lfo shape=rand.smooth rate=104 seed=37 sync=free
+
+call:
+osc freq=381+208*~jaw+4*~grain amp=0.013*~call
+osc freq=792+78*~ah+19*~grain amp=0.016*~ah | add
+osc freq=902+24*~grain amp=0.015*~yell | add
+osc freq=450+91*~yell+37*~grain amp=0.036*~yell | add
+osc freq=420+84*~jaw+16*~grain amp=0.021*~yell | add
+osc freq=1250+155*~ah+15*~grain amp=0.01*~ah | add
+osc wave=noise seed=586 | filter type=bp12 freq=834 q=3.1
+gain level=0.017*~ah | add
+osc freq=479-80*~ah+16*~grain amp=0.017*~ah | add
+osc freq=1130+41*~grain amp=0.009*~call | add
+
+# The small rising notes that lead back to the start.
+~pip: env attack=26ms:s decay=150ms:exp
+~tilt: env attack=22ms:s decay=49ms:s
+~flute: env attack=23ms:s decay=102ms:exp
+~swoop: env decay=18ms:s
+~hop: env attack=115ms:s decay=207ms:s sustain=0.84 release=16ms:s
+~quiver: lfo shape=sine rate=8.5 sync=key
+
+pip:
+osc freq=554+42*~tilt-126*~swoop+6*~grain amp=0.108*~pip
+osc freq=557+8*~quiver amp=0.022*~tilt | add
+osc freq=1120+46*~tilt amp=0.016*~pip | add
+osc wave=noise seed=94 | filter type=bp12 freq=534 q=2.7
+gain level=0.145*~pip | add
+gain level=$amp
+
+loopback:
+osc freq=&top+29*~tilt-148*~swoop+8*~grain amp=0.199*~flute
+osc freq=661+5*~quiver+9*~grain amp=0.05*~hop | add
+osc freq=551+12*~grain amp=0.027*~hop | add
+osc freq=1250+30*~quiver amp=0.015*~flute | add
+osc wave=noise seed=148 | filter type=bp12 freq=693+108*~quiver q=4.2
+gain level=0.038*~hop+0.083*~flute | add
+osc freq=1070+141*~hop+42*~grain amp=0.009*~hop | add
+osc freq=326+12*~grain amp=0.016*~flute | add
+gain level=$amp
+
+# Quieter scuffs fill in the swing between the main drum hits.
+~scuff: env attack=19ms:s hold=15ms decay=55ms:s
+~shake: env attack=9ms:s decay=51ms:exp
+
+scuff:
+osc wave=noise seed=161 | filter type=bp12 freq=4615 q=1.38
+gain level=0.04*~scuff
+osc wave=noise seed=417 | filter type=bp12 freq=1101 q=1.4
+gain level=0.061*~shake | add
+osc freq=412 detune=0.59 phase=free amp=0.017*~shake | add
+osc freq=808 detune=0.27 phase=free amp=0.018*~shake | add
+osc wave=noise seed=123 | filter type=bp12 freq=293 q=1.26
+gain level=0.145*~scuff | add
+osc wave=noise seed=181 | filter type=bp12 freq=205 q=2.5
+gain level=0.11*~scuff | add
+gain level=$amp
+
+@warm: tail=0s
+filter type=hp12 freq=163
+reverb type=dattorro decay=1.55s size=1.2 predelay=21ms damp=0.27 mix=1
+
+@room: tail=0s
+filter type=hp12 freq=185
+delay time=27ms feedback=0.29 mix=0.28
+reverb type=dattorro decay=0.45s size=0.55 damp=0.08 mix=1 level=1.21
+
+# The two channels in the source are almost identical.
+# Fold the stereo effects back to the middle before fading the join.
+@master: tail=0s
+eq freq=870 gain=0.56 q=2.2
+filter type=lp24 freq=15200
+width amount=0
+clip ceiling=-0.4 knee=0.12
+@seam | mul
+
+~fade: env attack=0.6ms release=2ms:s
+
+# Bass onsets in frames. The 22 intervals add up to 504516 frames.
+# The z in each pair of rows selects which of the two bass notes sounds.
+# Gate times are in milliseconds. The two shorter groups have five hits,
+# the other two have six.
+&gap: [31584 31498 23655 7902 31486 | 31578 31496 23658 7891 15727 15815 | \
+       31535 31496 23656 7890 31540 | 31555 31478 23680 7917 15746 15733]
+&upper: z0zz0 z0zz0z | z0zz0 z0zz0z
+&lower: 0z00z 0z00z0 | 0z00z 0z00z0
+&gate: [367 544 510 165 680 | 367 544 510 165 330 312 | \
+        367 544 510 165 680 | 367 544 510 165 330 327]
+&punch: [0 0.032 0 0 0.085 | 0 0.032 0 0 0.085 0]
+
+# Two-bar drum loop. Read these intervals as milliseconds scaled
+# to fit exactly eight beats. Each leading dot or zero gives a rest.
+&kick.gap: [11 579 139.5 582.1 133 589.8 137.5 548.4 139.7]
+&kick: [0 0.54 1 1.43 1.04 0.93 1 1.1 0.97]
+&snare.gap: [362 729 576 497 558 138]
+&snare: .wzz tu
+&hat.gap: [21 212 116 248 137 223 134 229 136 211 141 220 137 213 143 219 120]
+&hat: . uebs rjqs sdhw sczd
+&hat.len: [1 139 59 95 117 153 81 110 112 143 84 127 119 141 85 147 84]
+&metal: .zwnx
+&tin.gap: [233 724 710 711 482]
+&open.gap: [338 740 721 713 348]
+&open: .tvxx
+&brush.gap: [24 115 415 193 106 437 148 112 252 241 262 202 281 72]
+&brush: gwi8 hr8z euag vc
+
+# The choir plays every two beats on C# and every three on F#.
+# Each column sets the timing, strength and colour of one repeat.
+&phrase: [C#4 C#4 C#4 C#4 C#4 C#4 C#4 C#4 | F#3 F#3 F#3 F#3 F#3 .]
+&pace: [2 2 2 2 2 2 2 2 | 3 3 3 3 3 1]
+&hold: [356 331 303 284 302 321 299 303 | 565 481 483 480 388 1]
+&root: [0.05 0.045 0.048 0.038 0.046 0.039 0.035 0.031 | 0.068 0.055 0.07 0.081 0.054 0]
+&second: [0.171 0.102 0.142 0.076 0.075 0.06 0.06 0.04 | 0.057 0.032 0.048 0.037 0.031 0]
+&third: [0.104 0.08 0.083 0.084 0.095 0.067 0.06 0.05 | 0.045 0.033 0.039 0.03 0.031 0]
+&fifth: [0.08 0.094 0.108 0.074 0.091 0.072 0.065 0.06 | 0.061 0.062 0.064 0.047 0.039 0]
+&air: [0.068 0.073 0.047 0.02 0.02 0.021 0.018 0.019 | 0.04 0.053 0.055 0.043 0.026 0]
+&vol: zkil a754 | zski a.
+
+# The short calls repeat after four bars. The final two flourishes
+# have their own timing across the whole loop.
+&call: .1
+&call.gap: [2583 3137]
+&pip.gap: [5370 5022 356 692]
+&pip: .knz
+&back.gap: [10902 370 168]
+&top: [660 656 612]
+&back: .zr
+&back.len: [1 538 150]
+
+# Keep these lines together. The first sets the length and applies
+# a short fade at each end. The file lasts 801 frames beyond bar 8,
+# including the 2 ms release of ~fade.
+: step=32b dur=32b+16.163265ms | ~fade | gain level=~fade >>@seam
+: upper step=32b*&gap/504516 dur=1ms*&gate amp=&upper
+: lower step=32b*&gap/504516 dur=1ms*&gate amp=&lower
+: kick step=8b*&kick.gap/2860 dur=142ms amp=&kick >@room*0.66
+: snare step=8b*&snare.gap/2860 dur=136ms amp=&snare >@room*0.61
+: hat step=8b*&hat.gap/2860 dur=1ms*&hat.len amp=&hat >@room*0.89
+: tin step=8b*&tin.gap/2860 dur=112ms amp=&metal >@room*0.39
+: open step=8b*&open.gap/2860 dur=155ms amp=&open >@room*0.89
+: hush step=32b
+: scuff step=8b*&brush.gap/2860 amp=&brush dur=88ms >@room*0.49
+: choir pitch=&phrase step=1b*&pace dur=1ms*&hold amp=&vol >@warm*0.7
+: wind step=32b dur=3930ms >@warm*0.49
+: call pitch=&call step=16b*&call.gap/5720 dur=268ms >@warm*0.97
+: pip step=32b*&pip.gap/11440 dur=181ms amp=&pip >@warm*0.71
+: loopback step=32b*&back.gap/11440 dur=1ms*&back.len amp=&back >@room*0.6

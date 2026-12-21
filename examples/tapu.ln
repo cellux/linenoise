@@ -1,0 +1,296 @@
+# Laughing Buddha / Tapu — eight bars
+sr=44100 ch=2 bpm=149.944217181 step=1/4b
+
+# The click and the low thump are the two ends of the same sweep.
+~fast: env decay=50.789ms:exp
+~slow: env decay=147.153ms:exp
+~front: env attack=1ms hold=6ms decay=12ms:s
+~weight: env attack=113ms:s release=0ms
+~tail: env hold=118ms decay=49ms:s sustain=0
+~knock: env attack=1ms decay=34ms:exp
+
+kick:
+osc freq=49.78+944.486*~fast+554.748*~slow phase=0.735
+gain level=(0.111+0.274*~front+0.636*~weight*~weight)*~tail
+osc wave=noise seed=43 | filter type=bp12 freq=3310 q=1.3
+gain level=0.196*~knock | add
+
+# The upper note on the offbeat has a lighter fundamental and more bite.
+# Phase is in cycles, read through the oscillator's phase modulation input.
+~unit: ramp from=1 to=1 dur=1ms
+~bass: env attack=5ms:s decay=92ms sustain=0.86 release=6ms:s
+~pick: env attack=2ms decay=90ms:exp
+
+bass:
+~unit | gain level=&phase
+osc pitch=$pitch phase=0 fm=1 amp=0.279
+osc pitch=$pitch+12 phase=free amp=0.056+0.039*~pick | add
+osc pitch=$pitch+19.03 phase=free amp=0.039 | add
+osc pitch=$pitch+24.03 phase=free amp=0.048 | add
+osc wave=saw pitch=$pitch phase=free | filter type=bp12 freq=416+350*~pick q=1.5
+gain level=0.126 | add
+gain level=$amp*~bass
+bus tail=0s
+delay time=90ms mix=1
+
+# One long filter motion over repeated sixteenths.
+~journey: ramp dur=32b sync=pattern
+~fall: ramp dur=78ms from=0.5 to=-0.5 sync=key
+~shape: env attack=4ms hold=19ms decay=75ms:exp
+~buzz: env attack=3ms decay=76ms:exp sustain=0.62 release=8ms
+~tide: lfo shape=sine period=4b sync=free
+~jitter: lfo shape=rand.smooth rate=10.4 sync=free seed=36
+
+acid:
+cut=399+654*~journey+540*~journey*~journey*~journey
+osc wave=saw pitch=$pitch phase=free detune=0.12
+osc wave=pulse pitch=$pitch+0.045 pw=0.31 phase=free
+mix balance=0.28
+osc wave=saw pitch=$pitch+12-0.085 phase=free amp=0.52 | add
+filter type=hp12 freq=268
+filter type=bp12 freq=$cut*(1+0.042*~shape+0.018*~tide+0.67*~fall*~journey*~journey*~journey) q=10.4
+distort type=soft drive=0.22 level=0.57
+gain level=$amp*~buzz*(0.76+0.41*~journey)
+bus tail=0s
+chorus delay=10ms depth=0.34 rate=0.73 voices=3 level=0.29
+delay type=pingpong time=3/4b feedback=0.41 mix=0.22 tone=-0.13
+delay time=92ms mix=1
+
+# A second, wider sweep starts hollow and ends with a high chirp.
+~wink: env attack=1ms decay=58ms:exp
+~jaw: env attack=2ms decay=74ms:exp sustain=0.23 release=6ms
+~drift: lfo shape=sine period=8b sync=free phase=0.19
+
+squelch:
+center=662+1000*~journey+2630*~journey*~journey*~journey
+osc wave=saw pitch=$pitch+0.16 phase=free detune=0.23
+osc wave=noise seed=88 amp=0.061 | add
+filter type=bp12 freq=$center*(0.69+0.86*~wink+0.065*~drift) q=10.4
+distort type=asym drive=0.26 level=0.55
+filter type=hp12 freq=460
+gain level=$amp*~jaw
+bus tail=0s
+phaser freq.min=436 freq.max=4450 depth=0.76 feedback=0.48 rate=0.45 mix=0.62
+haas time=3.7ms mix=0.86
+delay type=cross time=3/4b feedback=0.41 mix=0.27
+width amount=1.56
+delay time=88ms mix=1
+
+# Low, buzzy notes under the moving filters.
+~string: env attack=9ms decay=105ms:exp sustain=0.67 release=17ms:s
+~slowwave: lfo shape=sine period=16b phase=0.32 sync=free
+
+drone:
+osc wave=saw pitch=$pitch phase=free detune=0.21
+osc wave=pulse pw=0.41 pitch=$pitch+0.13 phase=free
+mix balance=0.3
+filter type=hp12 freq=268
+filter type=lp12 freq=1250+460*~slowwave+280*~shape q=1.23
+gain level=$amp*~string
+bus tail=0s
+chorus delay=14ms voices=4 depth=0.49 rate=0.48 level=0.59
+delay time=1/2b mix=0.33 feedback=0.46
+
+# A fast gated pulse and a low resonant bed keep sounding between the sweeps.
+~snap: env attack=1ms hold=7ms decay=78ms:exp
+~chop: env attack=2ms hold=15ms decay=68ms
+~bark: env attack=4ms decay=78ms:exp
+~vowel: lfo shape=sine period=8b sync=free phase=0.2
+~swim: lfo shape=rand.smooth rate=6.4 sync=free seed=32
+
+chopper:
+osc wave=saw pitch=$pitch+0.14*~swim phase=free
+osc wave=pulse pw=0.27 pitch=$pitch+0.2 phase=free
+mix balance=0.45
+filter type=hp12 freq=185
+filter type=lp24 freq=715+~bark*1780+210*~tide q=4.8 drive=0.33
+distort type=soft drive=0.36 level=0.38
+gain level=$amp*~chop
+bus tail=0s
+phaser freq.min=220 freq.max=1700 depth=0.67 feedback=0.42 rate=0.37 mix=0.62
+haas time=6.1ms mix=0.65
+delay type=pingpong time=3/4b feedback=0.46 tone=-0.08 mix=0.25
+delay time=91ms mix=1
+
+rasp:
+osc wave=saw pitch=$pitch+0.22 phase=free detune=0.16
+osc wave=noise seed=533 amp=0.068 | add
+filter type=bp12 freq=2890+~vowel*1180+~snap*1020 q=4.9
+distort type=asym drive=0.32 level=0.375
+gain level=~chop*$amp
+bus tail=0s
+haas time=4.6ms mix=0.89
+width amount=1.63
+delay type=cross time=3/4b feedback=0.49 mix=0.29
+delay time=89ms mix=1
+
+bed:
+osc freq=429+3*~swim detune=0.26 phase=free amp=0.077
+osc freq=492+2*~swim detune=0.24 phase=free amp=0.096 | add
+osc freq=369+3*~swim detune=0.19 phase=free amp=0.039 | add
+osc freq=246+2*~swim detune=0.28 phase=free amp=0.052 | add
+osc freq=988+5*~swim detune=0.35 phase=free amp=0.033 | add
+gain level=$amp*~string*(0.78+0.87*~journey)
+bus tail=0s
+chorus delay=7ms voices=4 level=0.64 depth=0.58 rate=0.43
+diffuse size=0.41 decay=0.36 mix=0.28
+delay time=91ms mix=1
+
+# Metallic taps punctuate the three-note groups and trail off in stereo.
+~tap: env attack=0.6ms hold=4ms decay=51ms:exp
+~lip: env attack=4ms decay=69ms:exp
+
+tap:
+osc wave=noise seed=67 | filter type=bp12 freq=3360 q=1.4
+gain level=0.24*~tap
+osc freq=907+422*~lip detune=0.13 amp=0.071*~lip | add
+osc freq=2637+480*~lip detune=0.17 amp=0.052*~tap | add
+osc freq=5100+380*~lip detune=0.32 amp=0.055*~tap | add
+gain level=$amp
+bus tail=0s
+delay type=pingpong time=3/4b feedback=0.46 mix=0.35
+delay time=92ms mix=1
+
+# A second bright click halfway through the open hat.
+~click: env attack=1ms hold=3ms decay=26ms:exp
+~lipfall: env attack=0.55ms decay=13ms:s
+~pip: env attack=0.5ms decay=21ms:exp
+
+stick:
+osc wave=noise seed=76 | filter type=bp12 freq=4900 q=2.1
+gain level=0.232*~click
+osc freq=1660+918*~lipfall phase=0.3 amp=0.12*~pip | add
+osc freq=3070+250*~lipfall amp=0.072*~pip | add
+bus tail=0s
+delay time=87ms mix=1
+
+# Metallic offbeats and a sharp clap on beats two and four.
+~hat: env attack=1ms decay=178ms:exp sustain=0.36 release=5ms
+~tip: env attack=0.8ms decay=63ms:exp
+~clap: env attack=3ms hold=14ms decay=89ms:exp
+~clack: env attack=1ms decay=48ms:exp
+~wash: env attack=42ms hold=85ms decay=555ms:s
+
+hat:
+osc wave=noise seed=782 | filter type=hp24 freq=7390
+filter type=lp24 freq=14840
+eq freq=11940 gain=-5 q=4
+gain level=0.285*~hat
+osc wave=noise seed=116 | filter type=bp12 freq=7480 q=3
+gain level=0.096*~hat | add
+osc freq=8443 detune=0.09 amp=0.042*~hat | add
+osc freq=13710 detune=0.16 amp=0.027*~hat | add
+osc wave=noise seed=615 | filter type=hp12 freq=6700
+gain level=0.152*~tip | add
+bus tail=0s
+delay time=85ms mix=1
+
+tick:
+osc wave=noise seed=66 | filter type=bp12 freq=8700 q=2
+gain level=$amp*~tip
+
+clap:
+osc wave=noise seed=22 | filter type=bp12 freq=2730 q=1.04
+gain level=0.47*~clap
+osc freq=1370-375*~clack detune=0.17 amp=0.084*~clack | add
+osc wave=noise seed=26 | filter type=hp12 freq=5100
+gain level=0.144*~clack | add
+bus tail=0s
+delay time=91ms mix=1
+
+splash:
+osc wave=noise seed=125 | filter type=bp12 freq=5260 q=1.31
+eq freq=3230 gain=5 q=7
+gain level=0.345*~wash
+osc freq=3270 detune=0.16 amp=0.045*~wash | add
+osc freq=2060 detune=0.12 amp=0.03*~wash | add
+
+# Tail of the last kick at the first downbeat.
+~cutoff: env attack=1ms hold=8ms decay=32ms:s
+pickup:
+osc freq=49.5 phase=0.64 amp=0.537*~cutoff
+
+# The very last sweep opens into a wash of high noise.
+~end: env attack=1b:in release=4ms:s
+~last: ramp dur=1/4b:s sync=key
+~up: ramp dur=1b sync=key
+
+tailspin:
+osc freq=1900-654*~last detune=0.22 phase=free
+osc wave=saw freq=950-327*~last amp=0.24 phase=free | add
+gain level=$amp*~buzz
+bus tail=0s
+delay time=91ms mix=1
+
+backwash:
+osc wave=noise seed=98 | filter type=bp12 freq=2600+~up*2800 q=1.4
+gain level=0.211*~end
+
+@space: tail=0s
+filter type=hp12 freq=470
+reverb type=dattorro decay=1.25s size=0.64 damp=0.23 level=0.602 mix=1
+
+@master: tail=0s
+filter type=lp24 freq=15700
+eq freq=8800 q=2.3 gain=1.6
+eq freq=2250 gain=1.75 q=1.5
+eq freq=456 gain=1.35 q=2.3
+eq freq=749 gain=-2.5 q=2.6
+eq freq=1150 gain=-0.75 q=2.5
+width amount=1.004
+pan pos=0.28
+gain level=1.1064
+clip ceiling=-0.06 knee=0.14
+@seam | mul
+
+~fade: env attack=0.4ms release=2ms:s
+
+# Measured intervals include a pickup just before bar five and a closing roll.
+# Distances in frames, scaled to 32 beats to match the loop length.
+# Limit the final kick to 116 ms so it ends just inside the loop.
+&spacing: [17441 17604 17657 17589 17667 17592 17727 17565 | \
+           17656 17592 17651 17591 17669 17590 17708 13146 4453 | \
+           17635 17579 17675 17583 17666 17591 17715 17553 | \
+           17672 17581 17680 17582 17671 17587 8816 | \
+           8945 4221 8893 5147]
+&short: 0000 0000 0000 0000 0000 0000 0000 0000 0001
+
+# The bass lists are written one step early, then delayed by 90ms.
+&note: [B1 B2 B1 . B1 B2 A1 . B1 B2 B1 . B1 B2 A1 . | \
+        B1 B2 B1 . B1 B2 A1 . B2 B1 B2 . B1 C3 A1 .]
+&power: xex. xgz. yfz. wfy. | xfx. xfy. fxf. xez.
+&phase: oq3. hid. bym. 2ji. uc9. lqp. 3mq. 8nu. | 0le. s61. kxy. ce7. 52j. yrd. swn. ixk. | \
+        akq. 32q. vo8. pdv. gtu. 8i3. m8l. tc8. | mdy. exf. 6gk. x6l. rs5. jap. qib. 4vx.
+&tone: pzq. pno. uxn. lsv. | otp. pzz. pxl. xrz.
+&talk: kyz. nxr. hyz. ows. | qzx. pvj. zms. ucz.
+&pad: [B1 B1 A1 B1 B1 B1 A1 B1 | B1 B1 A1 B1 B1 B1 C2 B1]
+&sticks: ..1.
+&off: .1.. .1.. .1.. .1..
+&gatebed: swp9 rzo7 vzz9 qyd9
+&cut: umw. sdv. khu. xtm. | pzx. tud. mxz. oxq.
+&grit: vmx. tnr. vrx. zvw. | wzx. ozv. vnt. qzx.
+&tap: csp. 7mj. hrz. drs. | gzz. dwt. kpx. cwr.
+&snap: ...1 .... ...1 ....
+&spin: .... .... .... .... .... .... .... .... | .... .... .... .... .... .... .... .... | \
+       .... .... .... .... .... .... .... .... | .... .... .... .... .... .... .... 5dz.
+&end: .... .... .... .... | .... .... .... ...1
+&tock: ub8x nhbm re7z n9dm
+
+: step=32b dur=32b-2ms | ~fade | gain level=~fade >>@seam
+: pickup step=32b dur=44ms
+: kick step=32b*&spacing/564690 dur=167ms-&short*51ms
+: bass pitch=&note transpose=-0.27 amp=&power dur=92ms
+: acid pitch=&note transpose=-0.08 amp=0.329*&tone dur=91ms >@space*0.68
+: squelch pitch=&note transpose=-0.12 amp=1.04*&talk dur=87ms >@space*0.55
+: drone pitch=&pad amp=0.169 step=1/2b dur=1/2b-17ms >@space
+: bed amp=&gatebed dur=82ms >@space*0.42
+: chopper pitch=&note transpose=-0.19 amp=0.231*&cut dur=96ms >@space*0.69
+: rasp pitch=&note transpose=0.05 amp=0.327*&grit dur=94ms >@space*0.75
+: tap amp=1.08*&tap dur=83ms >@space*0.47
+: stick pitch=&sticks dur=32ms >@space*0.41
+: hat pitch=&off dur=193ms >@space*0.21
+: tick amp=0.194*&tock dur=53ms
+: clap pitch=&snap dur=109ms >@space*0.55
+: tailspin amp=0.19*&spin dur=89ms >@space*0.52
+: backwash pitch=&end step=1b dur=1b-4ms >@space*0.61
+: splash step=32b dur=705ms >@space*0.4
