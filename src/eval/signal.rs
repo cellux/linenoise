@@ -2,6 +2,7 @@
 //! constructor parsers (`env`, `lfo`, `slide`).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::dsp::Frame;
 use crate::error::{Error, Result};
@@ -88,7 +89,7 @@ impl ResolvedSignal {
     }
 
     /// True when the subtree contains no envelope, lfo, voice binding, tap, or slide node.
-    fn is_pure(&self) -> bool {
+    pub(crate) fn is_pure(&self) -> bool {
         match self {
             ResolvedSignal::Num(_) | ResolvedSignal::Slot(_) => true,
             ResolvedSignal::Env(_)
@@ -137,7 +138,7 @@ impl ResolvedSignal {
     }
 
     /// Evaluate a pure scalar/slot subtree for one step; `None` is a rest.
-    fn eval_scalar(
+    pub(crate) fn eval_scalar(
         &self,
         index: usize,
         slot_map: &HashMap<String, SlotSeq>,
@@ -313,6 +314,13 @@ pub(crate) enum SignalTrack {
     VoiceAmp,
     /// An intra-block tap: the mono downmix `0.5 * (L + R)` of `taps[id]`.
     Tap(usize),
+    /// Scale-degree mapping: evaluates `inner` as a real scale degree and maps
+    /// it piecewise-linearly to MIDI pitch through `offsets` and `root`.
+    Degree {
+        inner: Box<SignalTrack>,
+        root: f64,
+        offsets: Arc<[u32]>,
+    },
     Neg(Box<SignalTrack>),
     Add(Box<SignalTrack>, Box<SignalTrack>),
     Sub(Box<SignalTrack>, Box<SignalTrack>),
@@ -410,6 +418,19 @@ impl SignalTrack {
                     ))
                 }
             },
+            SignalTrack::Degree {
+                inner,
+                root,
+                offsets,
+            } => {
+                let degree = inner.eval(sample, elapsed, score_seconds, refs, line, taps)?;
+                crate::scale::degree_f64_to_midi(offsets, *root, degree).ok_or_else(|| {
+                    Error::at(
+                        line,
+                        "degree must be a finite number within the exactly representable range",
+                    )
+                })?
+            }
             SignalTrack::Neg(e) => -e.eval(sample, elapsed, score_seconds, refs, line, taps)?,
             SignalTrack::Add(a, b) => {
                 a.eval(sample, elapsed, score_seconds, refs, line, taps)?

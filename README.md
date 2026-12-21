@@ -301,10 +301,11 @@ On a command:
   `pitch=&0` evaluates `&0` directly as MIDI `0..35`, so write `pitch=C4+&0` to
   add offsets above middle C. A standalone `.` is a rest.
 - **`degree`** (optional, mutually exclusive with `pitch`) selects a scale
-  degree rather than a raw MIDI value. It accepts a numeric expression or
-  base-36 slot sequence evaluated per step and must yield a finite exact integer
-  in `[-(2^53 - 1), 2^53 - 1]` (fractional results are errors). A `.` is a
-  rest.
+  degree rather than a raw MIDI value. It is a
+  [signal expression](#chapter-5-time-varying-signals-and-modulation): bare
+  numbers (including fractions such as `0.5` and `1/2`), `&slots`, `~signals`,
+  and arithmetic combine freely, while note literals remain `pitch`-only. The
+  result must be a finite number in `[-(2^53 - 1), 2^53 - 1]`. A `.` is a rest.
 - **`transpose`** (optional, default `0`) is a signal expression of semitones
   added to the selected pitch (whether from `pitch`, `degree`, or the default
   `A4`). It may be fractional (for microtonal detuning) or modulated by an
@@ -317,7 +318,7 @@ to `0..127` right before converting to Hz via `440 * 2^((midi - 69) / 12)`.
 
 ### Scales, Roots, and Modes
 
-When a command uses `degree`, its integers map into MIDI pitches through three
+When a command uses `degree`, its values map into MIDI pitches through three
 settings: `scale`, `root`, and `mode`.
 
 A **scale** is a strictly increasing list of semitone offsets within one octave,
@@ -363,8 +364,14 @@ unaffected by `mode`.
 
 For a scale of `n` notes, degree `0` lands on `root`, degree `n` lands one
 octave above `root`, and negative degrees wrap downward via Euclidean division
-(`degree=-1` in C major is `B3`). Explicit `pitch` is unaffected by `scale`,
-`root`, and `mode`.
+(`degree=-1` in C major is `B3`).
+
+Fractional degrees interpolate **piecewise-linearly in semitones** between the
+two adjacent scale notes: `degree=0.5` in C major is the midpoint of `C4` and
+`D4` (MIDI `61.0`), while `degree=6.5` is the midpoint of `B4` (71) and `C5`
+(72). Integer degrees return the exact integer-scale pitch with no
+floating-point drift, and a one-note scale simply moves a full octave per
+degree. Explicit `pitch` is unaffected by `scale`, `root`, and `mode`.
 
 ### Typed Durations, `step`, and `dur`
 
@@ -561,7 +568,7 @@ Fourteen names are **builtins** with fixed types, scope policies, and defaults:
 | `root` | pitch | global or local | no | `C4` |
 | `mode` | integer | global or local | no | `0` |
 | `pitch` | pitch | command only | yes | unbound (`A4`) |
-| `degree` | integer | command only | no | unbound |
+| `degree` | number | command only | yes | unbound |
 | `transpose` | number | global or local | yes | `0` |
 | `amp` | number | global or local | yes | `1` |
 | `dur` | duration (`b`/`s`/`ms`) | global or local | no | dynamic (`step`) |
@@ -645,15 +652,16 @@ pitch=C4+~env*12
 amp=(1-~e1)*0.5
 transpose=~vib*0.3+~env*12
 pitch=~glide<(C4+&0)+~vib*0.15
+degree=~glide<&melody+~env*2
 ```
 
-Signal expressions are accepted in three command parameters (`pitch`,
-`transpose`, `amp`), in every modulatable DSP parameter inside inline commands
-and instrument blocks (pre-bus; post-bus and `@bus:` accept `~lfo` and taps but
-not voice-bound signals), and on standalone `~...` signal-push lines inside
-blocks. Using `~` in a non-modulatable command parameter (`bpm`, `step`, `dur`,
-`degree`, `tie`), a scalar DSP parameter, a slide target, or a signal
-constructor argument is a compile error.
+Signal expressions are accepted in four command parameters (`pitch`,
+`degree`, `transpose`, `amp`), in every modulatable DSP parameter inside inline
+commands and instrument blocks (pre-bus; post-bus and `@bus:` accept `~lfo` and
+taps but not voice-bound signals), and on standalone `~...` signal-push lines
+inside blocks. Using `~` in a non-modulatable command parameter (`bpm`, `step`,
+`dur`, `tie`), a scalar DSP parameter, a slide target, or a signal constructor
+argument is a compile error.
 
 **Division safety.** Division by zero and non-finite results are always compile
 errors. Pure scalar/slot subexpressions (including slide targets and mixed
@@ -736,9 +744,9 @@ active envelope duration among them:
   rings past a short gate, while a short pluck still keeps the voice alive
   until `gate`, outputting `0` once finished)
 
-Envelopes used only in `pitch`, `transpose`, or non-amplitude DSP parameters
-(like filter cutoff) do not extend voice lifetime on their own, though they
-keep evaluating for as long as the voice remains alive.
+Envelopes used only in `pitch`, `degree`, `transpose`, or non-amplitude DSP
+parameters (like filter cutoff) do not extend voice lifetime on their own,
+though they keep evaluating for as long as the voice remains alive.
 
 ### Slides (`slide`)
 
@@ -1712,30 +1720,35 @@ them directly (`lnc examples/<name>.ln`) or render them (`lnc examples/<name>.ln
 9. **[examples/modulation.ln](examples/modulation.ln)** — Arriving (`<`) and
    departing (`>`) slides, `:lin` and `:exp` curves, and the `env`/`adsr`
    families (`AHD` with `hold`, gated `AR`, `ADS`, and `AHDSR`).
-10. **[examples/lfos.ln](examples/lfos.ln)** — Three-section mono modular etude
+10. **[examples/funk_bass.ln](examples/funk_bass.ln)** — A 3-section E Dorian
+    funk bassline groove demonstrating modulatable `degree`: arriving and
+    departing degree slides (`<` / `>`), tied rests, envelope degree scoops,
+    fractional blue-note degrees (`+0.5`), square-LFO diatonic trills, and
+    degree vibrato.
+11. **[examples/lfos.ln](examples/lfos.ln)** — Three-section mono modular etude
     covering all six LFO shapes, `rate` and `period`, `phase`, `seed`,
     `sync=key` vs `sync=free`, and explicit `sr`/`ch=1`/`bits`.
-11. **[examples/inline.ln](examples/inline.ln)** — Single-stage and `|`-piped
+12. **[examples/inline.ln](examples/inline.ln)** — Single-stage and `|`-piped
     inline `: lines`, piped blocks and `@bus:` strips, leading `k=v |`
     assignment segments, `osc amp=&vel`, bare `gain`, and inline `| bus |`.
-12. **[examples/blocks.ln](examples/blocks.ln)** — Three-section electro-funk
+13. **[examples/blocks.ln](examples/blocks.ln)** — Three-section electro-funk
     track built from composable voice-only and `bus` blocks, sub-block calls,
     stack ops (`add`/`sub`/`drop`), `osc phase=free`, octave unison
     `transpose`, `ringmod`, `compress`, `phaser`, `delay type=cross`, and
     resonant `chorus`.
-13. **[examples/synth1.ln](examples/synth1.ln)** — A complete Synth1-style
+14. **[examples/synth1.ln](examples/synth1.ln)** — A complete Synth1-style
     multi-oscillator synthesizer (sub-osc, split-detune, FM, hard sync,
     key-tracked resonant saturating filter, unison spread, distortion, EQ, pan,
     delay, chorus).
-14. **[examples/modular.ln](examples/modular.ln)** — Intra-block taps (`>` /
+15. **[examples/modular.ln](examples/modular.ln)** — Intra-block taps (`>` /
     `>>`), one-sample feedback (`<`), stateful `lfo`, `slew`, `sh`, `follow`,
     score-level buses, `send`, `@master:`, and sidechaining.
-15. **[examples/westcoast.ln](examples/westcoast.ln)** — Timbral shaping with
+16. **[examples/westcoast.ln](examples/westcoast.ln)** — Timbral shaping with
     `fold`, Karplus-Strong `comb`, `formant`, `dcblock`, colored noise, and the
     extended `filter`/`eq` topologies.
-16. **[examples/space.ln](examples/space.ln)** — Spatial and stereo processing
+17. **[examples/space.ln](examples/space.ln)** — Spatial and stereo processing
     with `reverb`, modulated `delay`, `diffuse`, `allpass`, `width`, `haas`,
     and `lr.split`/`ms.split`.
-17. **[examples/dynamics.ln](examples/dynamics.ln)** — Mastering and dynamics
+18. **[examples/dynamics.ln](examples/dynamics.ln)** — Mastering and dynamics
     with `limit`, `gate`, `transient`, `clip`, and extended `compress`
     (soft knee, parallel `mix`, `sc.hpf`, and external `sidechain`).

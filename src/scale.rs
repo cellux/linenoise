@@ -134,6 +134,27 @@ pub fn degree_to_midi(effective: &[u32], root: f64, degree: i64, transpose: f64)
     root + 12.0 * octave as f64 + effective[index] as f64 + transpose
 }
 
+/// Map a real scale degree through `effective` offsets and a root MIDI value,
+/// linearly interpolating in semitones between `floor(degree)` and
+/// `floor(degree) + 1`.
+///
+/// Returns `None` when `degree` is non-finite or outside
+/// `[-(2^53 - 1), 2^53 - 1]` (`MAX_EXACT_INT`). Integer degrees return the
+/// exact same value as [`degree_to_midi`].
+pub fn degree_f64_to_midi(effective: &[u32], root: f64, degree: f64) -> Option<f64> {
+    if !degree.is_finite() || degree.abs() > crate::util::MAX_EXACT_INT {
+        return None;
+    }
+    let lo = degree.floor() as i64;
+    let frac = degree - lo as f64;
+    let midi_lo = degree_to_midi(effective, root, lo, 0.0);
+    if frac == 0.0 {
+        return Some(midi_lo);
+    }
+    let midi_hi = degree_to_midi(effective, root, lo + 1, 0.0);
+    Some(midi_lo + (midi_hi - midi_lo) * frac)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,5 +258,69 @@ mod tests {
         assert_eq!(degree_to_midi(&effective, 60.0, 1, 0.0), 62.0);
         // Fractional transposition is added directly.
         assert_eq!(degree_to_midi(&effective, 60.0, 0, 0.5), 60.5);
+    }
+
+    #[test]
+    fn degree_f64_matches_integer_degrees() {
+        let major = parse_scale("major", 1).unwrap();
+        let effective = major.mode_offsets(0);
+        for degree in [-9i64, -2, -1, 0, 1, 2, 6, 7, 8, 13] {
+            assert_eq!(
+                degree_f64_to_midi(&effective, 60.0, degree as f64),
+                Some(degree_to_midi(&effective, 60.0, degree, 0.0))
+            );
+        }
+        assert_eq!(degree_f64_to_midi(&effective, 60.0, 6.0), Some(71.0));
+    }
+
+    #[test]
+    fn degree_f64_interpolates_in_major() {
+        let major = parse_scale("major", 1).unwrap();
+        let effective = major.mode_offsets(0);
+        let map = |degree| degree_f64_to_midi(&effective, 60.0, degree).unwrap();
+        // Whole-step midpoint C4-D4.
+        assert_eq!(map(0.5), 61.0);
+        // Half-step midpoint E4-F4.
+        assert_eq!(map(2.5), 64.5);
+        // Octave wrap B4-C5.
+        assert_eq!(map(6.5), 71.5);
+        // Negative degrees across the octave boundary.
+        assert_eq!(map(-0.5), 59.5);
+        assert_eq!(map(-1.5), 58.0);
+        // Continuity at zero for a tiny negative value.
+        assert_eq!(map(-1e-20), 60.0);
+    }
+
+    #[test]
+    fn degree_f64_handles_single_note_and_chromatic_scales() {
+        // A one-note scale moves an octave per integer degree.
+        let single = parse_scale("0", 1).unwrap();
+        let single = single.mode_offsets(0);
+        assert_eq!(degree_f64_to_midi(&single, 60.0, 0.5), Some(66.0));
+        assert_eq!(degree_f64_to_midi(&single, 60.0, -0.25), Some(57.0));
+
+        // A chromatic scale is a plain semitone mapping.
+        let chromatic = parse_scale("chromatic", 1).unwrap();
+        let chromatic = chromatic.mode_offsets(0);
+        for degree in [-3.25, -0.5, 0.0, 0.75, 2.5, 11.125] {
+            assert_eq!(
+                degree_f64_to_midi(&chromatic, 60.0, degree),
+                Some(60.0 + degree)
+            );
+        }
+    }
+
+    #[test]
+    fn degree_f64_rejects_out_of_range_and_non_finite() {
+        let major = parse_scale("major", 1).unwrap();
+        let effective = major.mode_offsets(0);
+        let max = crate::util::MAX_EXACT_INT;
+        assert!(degree_f64_to_midi(&effective, 60.0, f64::NAN).is_none());
+        assert!(degree_f64_to_midi(&effective, 60.0, f64::INFINITY).is_none());
+        assert!(degree_f64_to_midi(&effective, 60.0, f64::NEG_INFINITY).is_none());
+        assert!(degree_f64_to_midi(&effective, 60.0, max + 1.0).is_none());
+        assert!(degree_f64_to_midi(&effective, 60.0, -(max + 1.0)).is_none());
+        assert!(degree_f64_to_midi(&effective, 60.0, max).is_some());
+        assert!(degree_f64_to_midi(&effective, 60.0, -max).is_some());
     }
 }

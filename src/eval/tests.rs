@@ -1044,8 +1044,8 @@ fn empty_and_global_only_scores_are_empty() {
 
 #[test]
 fn non_modulatable_builtins_reject_signals() {
-    // A signal reference is only meaningful for pitch, transpose, and amp;
-    // using one on an unsupported parameter is a parse error.
+    // A signal reference is only meaningful for pitch, degree, transpose, and
+    // amp; using one on an unsupported parameter is a parse error.
     assert!(render(
         "bpm=120 step=1b sr=8\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\n: osc step=~env\n"
     )
@@ -2831,4 +2831,256 @@ fn unified_duration_rejections_are_reported() {
         let err = render(source).unwrap_err();
         assert!(err.message.contains(message), "{source:?}: {}", err.message);
     }
+}
+
+// --- Modulatable `degree` and fractional scale degrees ---
+
+/// A block that pushes the voice pitch track and scales it by `0.01`, so the
+/// rendered mono samples equal the selected MIDI value divided by 100.
+const PROBE_BLOCK: &str = "probe:\n$pitch\ngain level=0.01\n\n";
+
+fn assert_close(actual: f64, expected: f64) {
+    assert!(
+        (actual - expected).abs() < 1e-9,
+        "expected {expected}, got {actual}"
+    );
+}
+
+#[test]
+fn fractional_scalar_degree_matches_explicit_pitch() {
+    // Fractional degrees interpolate between adjacent scale notes: 0.5 in
+    // C major is the midpoint of C4 (60) and D4 (62), i.e. MIDI 61.
+    for (degree, pitch) in [("0.5", "61"), ("2.5", "64.5"), ("-0.5", "59.5")] {
+        let by_degree = render_ok(&format!(
+            "bpm=120 step=1b sr=8000\n: osc degree={degree} amp=0.5\n"
+        ));
+        let by_pitch = render_ok(&format!(
+            "bpm=120 step=1b sr=8000\n: osc pitch={pitch} amp=0.5\n"
+        ));
+        assert_eq!(by_degree.samples, by_pitch.samples, "degree={degree}");
+    }
+}
+
+#[test]
+fn fractional_degree_renders_smooth_audio() {
+    // A fractional tie-group degree still renders finite, non-zero audio.
+    let render = render_ok("bpm=120 step=1b sr=8000\n&0: 0123\n: osc degree=&0+0.5 amp=0.5\n");
+    assert!(render.samples.iter().any(|&s| s != 0.0));
+    assert!(render.samples.iter().all(|s| s.is_finite()));
+}
+
+#[test]
+fn tied_slot_degree_folds_to_exact_midi() {
+    // `degree=&0+7` with `&0: 02` picks degrees 7 and 9; the tie keeps them in
+    // one voice, so the probe reads C5 (72) then E5 (76).
+    let render = render_ok(&format!(
+        "bpm=120 step=1s sr=1000\n{PROBE_BLOCK}&0: 02\n&t: 01\n: probe degree=&0+7 tie=&t\n"
+    ));
+    assert_eq!(render.samples.len(), 2000);
+    assert_close(render.samples[0], 0.72);
+    assert_close(render.samples[999], 0.72);
+    assert_close(render.samples[1000], 0.76);
+    assert_close(render.samples[1999], 0.76);
+}
+
+#[test]
+fn arriving_slide_interpolates_in_degree_space() {
+    // An arriving slide from degree 0 to degree 4 (C4 -> G4) over 0.5 s. Half
+    // way through the slide the degree is exactly 2.0, so the MIDI value is
+    // E4 (64), not the MIDI-space midpoint 63.5.
+    let render = render_ok(&format!(
+        "bpm=120 step=1s sr=1000\n~glide: slide dur=0.5s:lin\n{PROBE_BLOCK}&0: 04\n&t: 01\n: probe degree=~glide<&0 tie=&t\n"
+    ));
+    assert_eq!(render.samples.len(), 2000);
+    assert_close(render.samples[0], 0.60);
+    assert_close(render.samples[499], 0.60);
+    assert_close(render.samples[750], 0.64);
+    assert_close(render.samples[1000], 0.67);
+    assert_close(render.samples[1999], 0.67);
+}
+
+#[test]
+fn departing_slide_interpolates_in_degree_space() {
+    // A departing slide starts at the tied onset (1 s) and reaches degree 4
+    // 0.5 s later.
+    let render = render_ok(&format!(
+        "bpm=120 step=1s sr=1000\n~glide: slide dur=0.5s:lin\n{PROBE_BLOCK}&0: 04\n&t: 01\n: probe degree=~glide>&0 tie=&t\n"
+    ));
+    assert_eq!(render.samples.len(), 2000);
+    assert_close(render.samples[0], 0.60);
+    assert_close(render.samples[999], 0.60);
+    assert_close(render.samples[1250], 0.64);
+    assert_close(render.samples[1500], 0.67);
+    assert_close(render.samples[1999], 0.67);
+}
+
+#[test]
+fn degree_slide_that_does_not_fit_is_rejected() {
+    // The arriving slide is longer than the step before the tied onset.
+    let arriving = render(&format!(
+        "bpm=120 step=1s sr=1000\n~glide: slide dur=2s:lin\n{PROBE_BLOCK}&0: 04\n&t: 01\n: probe degree=~glide<&0 tie=&t\n"
+    ));
+    assert!(arriving.is_err());
+    // A departing slide crosses the next onset (or the gate) when it is longer
+    // than the step.
+    let departing = render(&format!(
+        "bpm=120 step=1s sr=1000\n~glide: slide dur=2s:lin\n{PROBE_BLOCK}&0: 044\n&t: 011\n: probe degree=~glide>&0 tie=&t\n"
+    ));
+    assert!(departing.is_err());
+}
+
+#[test]
+fn degree_envelope_does_not_extend_voice_lifetime() {
+    // The pitch envelope sweeps an octave but the voice still ends at the
+    // 0.5 s gate because `amp` has no envelope.
+    let render = render_ok(
+        "bpm=120 step=1b sr=8\n~env: adsr attack=0.1s:lin decay=0s:lin sustain=1 release=0.5s:lin\n: osc degree=0+~env*7 amp=0.5\n",
+    );
+    assert_eq!(render.samples.len(), 4);
+    assert!(render.samples.iter().any(|&s| s != 0.0));
+    assert!(render.samples.iter().all(|s| s.is_finite()));
+}
+
+#[test]
+fn square_lfo_quantizes_degree_to_diatonic_midi() {
+    // A square LFO alternates between degree `slot` and degree `slot + 2`.
+    // With `dur=2s` and a 1 s period, each voice sees both halves.
+    for (slot, early, late) in [("0", 0.64, 0.60), ("1", 0.65, 0.62)] {
+        let render = render_ok(&format!(
+            "bpm=120 step=1b sr=1000\n~sq: lfo shape=square period=1s sync=key\n{PROBE_BLOCK}&0: {slot}\n: probe degree=&0+(~sq+1) dur=2s\n"
+        ));
+        assert_eq!(render.samples.len(), 2000);
+        assert_close(render.samples[0], early);
+        assert_close(render.samples[1999], late);
+    }
+}
+
+#[test]
+fn compound_degree_expression_composes_in_degree_space() {
+    // A slide plus an envelope: `~glide<&0` binds tightly, so the envelope
+    // (+2 degrees) adds in degree space on top of the 0 -> 4 slide, tracing
+    // degrees 2 (E4, 64) -> 4 (G4, 67) at midpoint -> 6 (B4, 71) on arrival.
+    let render = render_ok(&format!(
+        "bpm=120 step=1s sr=1000\n~glide: slide dur=0.5s:lin\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\n{PROBE_BLOCK}&0: 04\n&t: 01\n: probe degree=~glide<&0+~env*2 tie=&t\n"
+    ));
+    assert_eq!(render.samples.len(), 2000);
+    assert_close(render.samples[0], 0.64);
+    assert_close(render.samples[499], 0.64);
+    assert_close(render.samples[750], 0.67);
+    assert_close(render.samples[1000], 0.71);
+    assert_close(render.samples[1999], 0.71);
+}
+
+#[test]
+fn degree_transpose_composition_matches_raised_degree() {
+    // `degree=0+~env*2 transpose=12` is an octave above `degree=0+~env*2`,
+    // which in a major scale equals `degree=7+~env*2`.
+    let transposed = render_ok(
+        "bpm=120 step=1b sr=8000\n~env: adsr attack=0.1s:lin decay=0s:lin sustain=1 release=0.1s:lin\n: osc degree=0+~env*2 transpose=12 amp=0.5\n",
+    );
+    let raised = render_ok(
+        "bpm=120 step=1b sr=8000\n~env: adsr attack=0.1s:lin decay=0s:lin sustain=1 release=0.1s:lin\n: osc degree=7+~env*2 amp=0.5\n",
+    );
+    assert_eq!(transposed.samples.len(), raised.samples.len());
+    for (a, b) in transposed.samples.iter().zip(&raised.samples) {
+        assert!((a - b).abs() < 1e-9, "{a} vs {b}");
+    }
+}
+
+#[test]
+fn degree_drives_filter_key_tracking() {
+    // `$pitch` inside a block reads the mapped degree track, so `filter
+    // track=1` follows a modulated degree.
+    assert!(render(
+        "bpm=120 step=1b sr=8000\n~env: adsr attack=0.1s:lin decay=0s:lin sustain=1 release=0.1s:lin\nblk:\nosc wave=saw pitch=$pitch\nfilter type=lp12 freq=800 q=2 track=1\ngain level=0.2\n\n: blk degree=0+~env*2\n"
+    )
+    .is_ok());
+}
+
+#[test]
+fn degree_rests_produce_silence() {
+    // A bare `.` degree rests every step.
+    let bare = render_ok("bpm=120 step=1b sr=8\n: osc degree=. amp=0.5\n");
+    assert!(bare.samples.iter().all(|&s| s == 0.0));
+    // A rest in the only slot of a slide target also silences the command.
+    let slot_rest = render_ok(
+        "bpm=120 step=1b sr=8\n~glide: slide dur=0.1s:lin\n&0: .\n: osc degree=~glide<&0 amp=0.5\n",
+    );
+    assert!(slot_rest.samples.iter().all(|&s| s == 0.0));
+}
+
+#[test]
+fn tied_rest_holds_degree_across_a_slide() {
+    // `&0: 0.4` with `&t: 011`: the middle step is a tied rest that holds C4
+    // while the arriving slide to G4 begins half a second before its onset.
+    let render = render_ok(&format!(
+        "bpm=120 step=1s sr=1000\n~glide: slide dur=0.5s:lin\n{PROBE_BLOCK}&0: 0.4\n&t: 011\n: probe degree=~glide<&0 tie=&t\n"
+    ));
+    assert_eq!(render.samples.len(), 3000);
+    assert_close(render.samples[0], 0.60);
+    assert_close(render.samples[1250], 0.60);
+    assert_close(render.samples[1750], 0.64);
+    assert_close(render.samples[2999], 0.67);
+}
+
+#[test]
+fn tied_rest_holds_slot_while_degree_envelope_runs() {
+    // `&0: 0.` holds 0 on the tied rest while `~env` keeps advancing, so the
+    // rendered pitch still changes across the rest step.
+    let render = render_ok(
+        "bpm=120 step=1b sr=8000\n~env: adsr attack=0.2s:lin decay=0s:lin sustain=1 release=0s:lin\n&0: 0.\n&t: 01\n: osc degree=&0+~env*2 tie=&t dur=1s amp=0.4\n",
+    );
+    assert!(render.samples.iter().any(|&s| s != 0.0));
+    assert!(render.samples.iter().all(|s| s.is_finite()));
+}
+
+#[test]
+fn degree_slots_count_toward_command_length() {
+    // `&0` appears only inside the slide target but still sets four notes.
+    let render = render_ok(
+        "bpm=120 step=1b sr=8\n~glide: slide dur=0.1s:lin\n&0: 0123\n: osc degree=~glide<&0 amp=0.5\n",
+    );
+    assert_eq!(render.samples.len(), 16);
+}
+
+#[test]
+fn degree_error_cases() {
+    // Note literals remain pitch-only.
+    assert!(render("bpm=120 step=1b sr=8\n: osc degree=C4 amp=0.5\n").is_err());
+    // `pitch` and `degree` stay mutually exclusive.
+    assert!(render("bpm=120 step=1b sr=8\n: osc degree=0 pitch=C4 amp=0.5\n").is_err());
+    // Scalar division by zero is caught eagerly even on a rest step.
+    let rest = render("bpm=120 step=1b sr=8\n: osc degree=1/0 transpose=. amp=0.5\n").unwrap_err();
+    assert!(
+        rest.message.contains("division by zero"),
+        "{}",
+        rest.message
+    );
+    // Out-of-range scalar and dynamic degrees fail with the range error.
+    let scalar =
+        render("bpm=120 step=1b sr=8\n: osc degree=9007199254740992 amp=0.5\n").unwrap_err();
+    assert!(
+        scalar.message.contains("exactly representable range"),
+        "{}",
+        scalar.message
+    );
+    let dynamic = render(
+        "bpm=120 step=1b sr=8\n~env: adsr attack=0.1s:lin decay=0s:lin sustain=1 release=0s:lin\n: osc degree=~env*9007199254740992 amp=0.5\n",
+    )
+    .unwrap_err();
+    assert!(
+        dynamic.message.contains("exactly representable range"),
+        "{}",
+        dynamic.message
+    );
+    // Slides apply to `slide` signals, not envelopes; and a bare slide needs a
+    // direction.
+    assert!(render(
+        "bpm=120 step=1b sr=8\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\n: osc degree=~env<0 amp=0.5\n"
+    )
+    .is_err());
+    assert!(render(
+        "bpm=120 step=1b sr=8\n~glide: slide dur=0.1s:lin\n: osc degree=~glide amp=0.5\n"
+    )
+    .is_err());
 }

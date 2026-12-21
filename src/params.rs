@@ -198,53 +198,13 @@ pub fn parse_root(value: &str, line: usize) -> Result<f64> {
     ))
 }
 
-/// A per-step numeric parameter (degree, transpose, or tie) that may be a rest.
-#[derive(Debug, Clone, PartialEq)]
-pub enum StepExpr {
-    /// A constant rest (`.`).
-    Rest,
-    /// A numeric expression evaluated independently for each step.
-    Expr(Expr),
-}
-
-impl StepExpr {
-    /// The distinct slot references contained in this parameter, in order.
-    pub fn slots(&self) -> Vec<String> {
-        match self {
-            StepExpr::Rest => Vec::new(),
-            StepExpr::Expr(expr) => expr.slots(),
-        }
-    }
-
-    /// Evaluate the parameter for one step; `None` is a rest.
-    pub fn eval<F>(&self, line: usize, resolve: &F) -> Result<Option<f64>>
-    where
-        F: Fn(&str) -> Option<f64>,
-    {
-        match self {
-            StepExpr::Rest => Ok(None),
-            StepExpr::Expr(expr) => expr::eval(expr, line, resolve),
-        }
-    }
-}
-
-/// Parse a `degree` or `transpose` value: `.` is a rest, anything else is a
-/// numeric expression.
-pub fn parse_step_expr(value: &str, line: usize) -> Result<StepExpr> {
-    if value == "." {
-        Ok(StepExpr::Rest)
-    } else {
-        Ok(StepExpr::Expr(expr::parse_expr(value, line)?))
-    }
-}
-
 /// Parse a `tie` value: a numeric base-36 expression. `.` is invalid because
 /// tie is boolean data rather than a rest-capable parameter.
-pub fn parse_tie_expr(value: &str, line: usize) -> Result<StepExpr> {
+pub fn parse_tie_expr(value: &str, line: usize) -> Result<Expr> {
     if value == "." {
         return Err(Error::at(line, "'.' is not a valid tie value"));
     }
-    Ok(StepExpr::Expr(expr::parse_expr(value, line)?))
+    expr::parse_expr(value, line)
 }
 
 // --- Typed durations ---
@@ -952,19 +912,15 @@ mod tests {
     }
 
     #[test]
-    fn step_expressions() {
-        assert_eq!(parse_step_expr(".", 1).unwrap(), StepExpr::Rest);
+    fn tie_expressions() {
         assert_eq!(
-            parse_step_expr("1+1", 1).unwrap(),
-            StepExpr::Expr(Expr::Add(
-                Box::new(Expr::Num(1.0)),
-                Box::new(Expr::Num(1.0))
-            ))
+            parse_tie_expr("1+1", 1).unwrap(),
+            Expr::Add(Box::new(Expr::Num(1.0)), Box::new(Expr::Num(1.0)))
         );
-        assert_eq!(parse_step_expr("&0", 1).unwrap().slots(), vec!["0"]);
-        assert!(parse_step_expr("", 1).is_err());
+        assert_eq!(parse_tie_expr("&0", 1).unwrap().slots(), vec!["0"]);
         assert!(parse_tie_expr(".", 1).is_err());
         assert!(parse_tie_expr("0", 1).is_ok());
+        assert!(parse_tie_expr("", 1).is_err());
     }
 
     #[test]

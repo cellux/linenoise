@@ -120,9 +120,9 @@ pub const BUILTINS: &[Builtin] = &[
     },
     Builtin {
         name: "degree",
-        ty: ValueType::Integer,
+        ty: ValueType::Number,
         policy: ScopePolicy::LocalOnly,
-        modulatable: false,
+        modulatable: true,
         default: None,
     },
     Builtin {
@@ -253,12 +253,17 @@ mod tests {
     }
 
     #[test]
-    fn pitch_amp_and_transpose_are_modulatable() {
+    fn pitch_degree_amp_and_transpose_are_modulatable() {
         assert!(is_modulatable("pitch"));
+        assert!(is_modulatable("degree"));
         assert!(is_modulatable("amp"));
         assert!(is_modulatable("transpose"));
-        assert!(!is_modulatable("degree"));
         assert!(!is_modulatable("dur"));
         assert!(!is_modulatable("unknown"));
+    }
+
+    #[test]
+    fn degree_is_a_number_builtin() {
+        assert_eq!(get("degree").unwrap().ty, ValueType::Number);
     }
 }

@@ -1,7 +1,7 @@
 //! General signal-expression parsing.
 //!
-//! A modulatable parameter (`pitch`, `amp`, `transpose`) accepts a signal
-//! expression over scalars, slot references (`&name`), and time-varying
+//! A modulatable parameter (`pitch`, `degree`, `amp`, `transpose`) accepts a
+//! signal expression over scalars, slot references (`&name`), and time-varying
 //! signals (`~name`). Envelope signals (`~env`) participate as ordinary
 //! operands, while slide signals (`~glide<target` / `~glide>target`) bind
 //! tightly to their target: a slide is a `primary`, so `~glide<C4+&0` means

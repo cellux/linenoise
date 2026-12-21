@@ -9,22 +9,21 @@ use crate::eval::signal::{
     collect_env_duration_with_taps, slide_track, ResolvedSignal, SignalParam, SignalTrack,
 };
 use crate::eval::to_sample_index;
-use crate::expr;
-use crate::params::{self, SeqKind, SlotSeq, StepExpr, TimedExpr, TimedValue};
-use crate::scale::degree_to_midi;
-use crate::util::exact_int;
+use crate::expr::{self, Expr};
+use crate::params::{self, SeqKind, SlotSeq, TimedExpr, TimedValue};
+use crate::scale::degree_f64_to_midi;
 
 /// One command's parsed, slot-resolved recipe.
 #[derive(Debug)]
 pub(crate) struct CommandRecipe {
     pub line: usize,
     pub pitch: SignalParam,
-    pub degree: Option<StepExpr>,
+    pub degree: Option<SignalParam>,
     pub transpose: SignalParam,
     pub amp: SignalParam,
     pub step: TimedExpr,
     pub duration: TimedExpr,
-    pub tie: StepExpr,
+    pub tie: Expr,
     pub pitch_map: HashMap<String, SlotSeq>,
     pub degree_map: HashMap<String, SlotSeq>,
     pub transpose_map: HashMap<String, SlotSeq>,
@@ -33,7 +32,7 @@ pub(crate) struct CommandRecipe {
     pub duration_map: HashMap<String, SlotSeq>,
     pub tie_map: HashMap<String, SlotSeq>,
     pub root: f64,
-    pub scale_offsets: Vec<u32>,
+    pub scale_offsets: Arc<[u32]>,
     pub bpm: f64,
     pub sample_rate: f64,
     /// The compiled instrument block, named or inline.
@@ -175,18 +174,10 @@ impl CommandRecipe {
 
     fn tie_at(&self, index: usize) -> Result<bool> {
         let resolve = |name: &str| self.tie_map.get(name).and_then(|s| s.at(index));
-        match self.tie.eval(self.line, &resolve)? {
+        match expr::eval(&self.tie, self.line, &resolve)? {
             None => Err(Error::at(self.line, "tie must not be a rest")),
             Some(value) => Ok(value != 0.0),
         }
-    }
-
-    fn degree_at(&self, index: usize) -> Result<Option<f64>> {
-        let Some(degree) = &self.degree else {
-            return Ok(None);
-        };
-        let resolve = |name: &str| self.degree_map.get(name).and_then(|s| s.at(index));
-        degree.eval(self.line, &resolve)
     }
 
     fn note_is_rest(&self, index: usize) -> Result<bool> {
@@ -197,8 +188,7 @@ impl CommandRecipe {
             return Ok(true);
         }
         if let Some(degree) = &self.degree {
-            let resolve = |name: &str| self.degree_map.get(name).and_then(|s| s.at(index));
-            if degree.eval(self.line, &resolve)?.is_none() {
+            if degree.has_rest_at(index, &self.degree_map) {
                 return Ok(true);
             }
         }
@@ -227,7 +217,9 @@ impl CommandRecipe {
             for (signal, kind) in dsp.pre_bus.mods.iter().zip(dsp.pre_bus.mod_kinds.iter()) {
                 signal.validate_scalars_at(index, self.dsp_slot_map(*kind), line)?;
             }
-            self.degree_at(index)?;
+            if let Some(SignalParam::Expr(signal)) = &self.degree {
+                signal.validate_scalars_at(index, &self.degree_map, line)?;
+            }
             notes.push(NoteValues {
                 onset_sample,
                 onset_seconds,
@@ -398,26 +390,46 @@ impl CommandRecipe {
         gate_seconds: f64,
     ) -> Result<SignalTrack> {
         if let Some(degree) = &self.degree {
-            let mut points = Vec::new();
-            for &index in group {
-                let resolve = |name: &str| self.degree_map.get(name).and_then(|s| s.at(index));
-                if let Some(value) = degree.eval(self.line, &resolve)? {
-                    let integer = exact_int(value).ok_or_else(|| {
-                        Error::at(
-                            self.line,
-                            "degree must be an integer within the exactly representable range",
-                        )
-                    })?;
-                    points.push((
-                        notes[index].onset_sample,
-                        degree_to_midi(&self.scale_offsets, self.root, integer, 0.0),
-                    ));
+            let is_rest = |index: usize| degree.has_rest_at(index, &self.degree_map);
+            let signal = match degree {
+                SignalParam::Rest => return Ok(SignalTrack::Const(0.0)),
+                SignalParam::Expr(signal) => signal,
+            };
+            if signal.is_pure() {
+                let mut points = Vec::new();
+                for &index in group {
+                    if is_rest(index) {
+                        continue;
+                    }
+                    if let Some(value) = signal.eval_scalar(index, &self.degree_map, self.line)? {
+                        let midi = degree_f64_to_midi(&self.scale_offsets, self.root, value)
+                            .ok_or_else(|| {
+                                Error::at(
+                                    self.line,
+                                    "degree must be a finite number within the exactly representable range",
+                                )
+                            })?;
+                        points.push((notes[index].onset_sample, midi));
+                    }
                 }
+                return Ok(match points.as_slice() {
+                    [] => SignalTrack::Const(0.0),
+                    &[(_, value)] => SignalTrack::Const(value),
+                    _ => SignalTrack::Scalar(points),
+                });
             }
-            return Ok(match points.as_slice() {
-                [] => SignalTrack::Const(0.0),
-                &[(_, value)] => SignalTrack::Const(value),
-                _ => SignalTrack::Scalar(points),
+            let track = self.build_track(
+                signal,
+                group,
+                notes,
+                gate_seconds,
+                &self.degree_map,
+                &is_rest,
+            )?;
+            return Ok(SignalTrack::Degree {
+                inner: Box::new(track),
+                root: self.root,
+                offsets: Arc::clone(&self.scale_offsets),
             });
         }
         let is_rest = |index: usize| self.pitch.has_rest_at(index, &self.pitch_map);

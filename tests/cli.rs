@@ -279,6 +279,32 @@ fn scale_degree_syntax_renders_to_wav() {
 }
 
 #[test]
+fn modulated_degree_renders_to_wav() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_score(
+        dir.path(),
+        "moddegree.ln",
+        "bpm=120 step=1b sr=8000\nscale=minor\n~glide: slide dur=0.25s:lin\n~vib: lfo shape=sine rate=5hz sync=key\n&melody: 0.4\n&t: 011\n: osc degree=~glide<&melody+~vib*0.1 tie=&t amp=0.3\n",
+    );
+    let destination = dir.path().join("moddegree.wav");
+
+    let output = run(&[
+        source.to_str().unwrap(),
+        "-o",
+        destination.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let reader = hound::WavReader::open(&destination).unwrap();
+    assert_eq!(reader.spec().sample_rate, 8000);
+    // Three steps of 0.5 s at 8 kHz.
+    assert_eq!(reader.duration(), 3 * 4000);
+
+    let samples: Vec<i16> = reader.into_samples::<i16>().map(|s| s.unwrap()).collect();
+    assert!(samples.iter().any(|&s| s != 0));
+}
+
+#[test]
 fn sequential_patterns_concatenate_in_wav_output() {
     let dir = tempfile::tempdir().unwrap();
     // Two one-step patterns separated by a blank line: the WAV is two steps

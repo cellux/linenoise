@@ -17,7 +17,7 @@ use crate::eval::signal::{
 };
 use crate::eval::{reject_sentinels, Render};
 use crate::expr::Expr;
-use crate::params::{self, SeqKind, SlotSeq, StepExpr};
+use crate::params::{self, SeqKind, SlotSeq};
 use crate::score::{Block, BusBlock, Command, CommandTarget, Item, Statement};
 use crate::signal::SlideRecipe;
 use crate::signal_expr::{self, RawSignalExpr};
@@ -450,7 +450,9 @@ impl Evaluator {
             None => SignalParam::Expr(ResolvedSignal::Num(69.0)),
         };
         let degree = match degree_source {
-            Some((source, source_line)) => Some(params::parse_step_expr(&source, source_line)?),
+            Some((source, source_line)) => {
+                Some(self.parse_signal_param(&source, source_line, scope, bpm, "degree")?)
+            }
             None => None,
         };
 
@@ -464,12 +466,12 @@ impl Evaluator {
 
         let tie = match self.env.binding_source("tie", scope)? {
             Some((source, source_line)) => params::parse_tie_expr(&source, source_line)?,
-            None => StepExpr::Expr(Expr::Num(0.0)),
+            None => Expr::Num(0.0),
         };
 
         let pitch_map =
             self.resolve_slots(&command.prefix, &pitch.slots(), SeqKind::Pitch, line)?;
-        let degree_refs = degree.as_ref().map(StepExpr::slots).unwrap_or_default();
+        let degree_refs = degree.as_ref().map(SignalParam::slots).unwrap_or_default();
         let degree_map =
             self.resolve_slots(&command.prefix, &degree_refs, SeqKind::Degree, line)?;
         let transpose_map = self.resolve_slots(
@@ -554,7 +556,7 @@ impl Evaluator {
             duration_map,
             tie_map,
             root,
-            scale_offsets: scale.mode_offsets(mode),
+            scale_offsets: Arc::from(scale.mode_offsets(mode)),
             bpm,
             sample_rate: sample_rate as f64,
             dsp: Arc::new(template),

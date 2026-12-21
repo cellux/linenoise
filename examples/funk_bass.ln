@@ -1,0 +1,129 @@
+# Funky Dorian bassline showcasing modulatable `degree` and fractional degrees.
+#
+# A 3-section E Dorian funk groove (108 BPM, 16th-note grid) demonstrating:
+#   - Arriving (`~slide<`) and departing (`~fall>`) slides in scale-degree space
+#   - Tied rests (`.`) holding a scale degree before gliding to the next note
+#   - Envelope degree scoops (`-~scoop*1`) bending from a scale degree below
+#   - Fractional scale degrees (`+0.5` blue-note bend between G and A -> G#)
+#   - Square-LFO diatonic trills (`+(~trill+1)`) that stay strictly in key
+#   - Compound degree modulation (`~slide<&b3+~vib*0.12`) with unified durations
+
+bpm=108 step=1/4b ch=2 scale=major mode=1 root=E2
+
+# Envelopes and modulation signals
+~b.amp:  adsr attack=4ms decay=1/4b:exp sustain=0.55 release=1/16b:exp
+~b.flt:  env attack=3ms decay=3/16b:exp
+~scoop:  env attack=0s decay=1/16b:exp
+~c.amp:  env attack=2ms decay=3/16b:exp
+~c3.amp: env attack=2ms decay=1/2b:exp
+~k.p:    env decay=45ms:exp
+~k.amp:  env attack=1ms decay=140ms:exp
+~s.p:    env decay=28ms:exp
+~s.amp:  env attack=1ms decay=120ms:exp
+~h.amp:  env attack=1ms decay=32ms:exp
+
+~slide:  slide dur=1/8b:exp
+~fall:   slide dur=1/8b:lin
+~trill:  lfo shape=square period=1/4b sync=key
+~vib:    lfo shape=sine rate=5.5hz sync=key
+
+# --- Instruments ---
+
+# Punchy analog funk bass: saw + sub-octave sine through a resonant auto-wah.
+funk_bass:
+osc wave=saw pitch=$pitch detune=0.04 phase=free
+osc wave=sine pitch=$pitch-12
+mix balance=0.4
+filter type=lp24 freq=240+~b.flt*1800 q=2.6 drive=0.22 track=0.45
+gain level=$amp*~b.amp
+bus tail=1/4b
+distort type=soft drive=0.18 cutoff=4200 level=0.85
+compress threshold=-14 ratio=3.5 attack=4ms release=70ms level=1.05
+
+# Syncopated Hohner Clavinet-style funk stabs.
+clav:
+osc wave=pulse pitch=$pitch pw=0.18 phase=free
+filter type=bp12 freq=1600 q=1.4 track=0.5
+gain level=$amp*${c.env=~c.amp}
+bus tail=1/2b
+pan pos=-0.35
+delay type=stereo time=3/16b feedback=0.22 tone=-0.3 mix=0.18
+
+# Tight funk drum kit.
+kick:
+osc wave=sine pitch=34+~k.p*24
+gain level=$amp*~k.amp
+bus tail=0s
+distort type=soft drive=0.2 cutoff=1800 level=0.7
+
+snare:
+osc wave=sine pitch=54+~s.p*12
+osc wave=noise seed=17
+filter type=bp12 freq=2400 q=0.9
+mix balance=0.65
+gain level=$amp*~s.amp
+bus tail=0s
+pan pos=0.12
+
+hat:
+osc wave=noise seed=9
+filter type=hp12 freq=8200 q=0.8
+gain level=$amp*~h.amp
+bus tail=0s
+pan pos=0.28
+
+@master:
+width amount=1.05 bass.mono=140
+limit ceiling=-0.3 release=40ms
+
+# Shared 2-bar (32 x 16th-note) drum groove
+&k:   0...0..0..0.0...0...0..0..0.....
+&s:   ....0.......0.......0.......0..0
+&h.n: 00000000000000000000000000000000
+&h.v: z5c5z595z5c5z5a5z5c5z595z5c5z8c6
+
+# ============================================================================
+# Pattern 1: The Pocket -- arriving degree slides and tied rests in E Dorian.
+# Glides smoothly from 6 (D3) -> 7 (E3) -> 4 (B2) and holds across tied rests.
+# ============================================================================
+&b1:    0..0..67.4..2.3.0..0..67.4.5.76.
+&b1.t:  00000001000001100000000100000010
+&b1.v:  z..c..mz.m..p.z.z..c..mz.m.p.zz.
+
+: funk_bass degree=~slide<&b1 tie=&b1.t dur=3/16b amp=&b1.v*0.42
+: kick      pitch=&k          dur=1/8b  amp=0.55
+: snare     pitch=&s          dur=1/8b  amp=0.38
+: hat       pitch=&h.n        dur=1/16b amp=&h.v*0.18
+
+# ============================================================================
+# Pattern 2: Slap Scoops & Blue Notes -- envelope degree bends (`-~scoop*1`),
+# fractional scale degrees (`+0.5` major/minor 3rd blue-note color), and
+# clavinet stabs with departing degree slides (`~fall>`).
+# ============================================================================
+&b2:    0..0..67.4..234.0..0..67.4.2.0..
+&b2.t:  00000001000001100000000100000000
+&b2.v:  z..m..pz.p..mzz.z..m..pz.p.m.z..
+&blue:  00000000000010000000000000010000
+&c2:    ..7...6...4.2.....7...6...54....
+&c2.t:  00000000000000000000000000010000
+
+: funk_bass degree=~slide<&b2-~scoop*0.85+&blue*0.5 tie=&b2.t dur=1/4b amp=&b2.v*0.44
+: clav      root=E3 degree=~fall>&c2                tie=&c2.t dur=1/4b amp=0.22
+: kick      pitch=&k                                dur=1/8b  amp=0.55
+: snare     pitch=&s                                dur=1/8b  amp=0.38
+: hat       pitch=&h.n                              dur=1/16b amp=&h.v*0.18
+
+# ============================================================================
+# Pattern 3: Breakdown & Diatonic Trill -- bass slides + subtle degree vibrato
+# under a square-LFO clavinet trill (`&c3+(~trill+1)`) locked to E Dorian.
+# ============================================================================
+&b3:    0..0..67.67.4.2.0..0..67.456.7..
+&b3.t:  00000001001001100000000100110000
+&b3.v:  z..m..pz.pz.p.m.z..m..pz.pzz.z..
+&c3:    ..4...2...0.......4...6...7.....
+
+: funk_bass degree=~slide<&b3+~vib*0.12 tie=&b3.t dur=1/4b amp=&b3.v*0.44
+: clav      root=E3 degree=&c3+(~trill+1)         dur=1/2b amp=0.20 c.env=~c3.amp
+: kick      pitch=&k                              dur=1/8b amp=0.55
+: snare     pitch=&s                              dur=1/8b amp=0.38
+: hat       pitch=&h.n                            dur=1/16b amp=&h.v*0.18
