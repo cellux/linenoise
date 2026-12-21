@@ -897,3 +897,42 @@ fn shipped_examples_render_cleanly() {
     }
     assert!(count >= 16, "expected at least 16 examples, found {count}");
 }
+
+#[test]
+fn unified_duration_forms_render_to_wav() {
+    let dir = tempfile::tempdir().unwrap();
+    // Four steps of `(1+2)/4b` = 0.75 beats = 0.375 s at 120 BPM, with a
+    // shorter `3/16b` gate that does not extend the pattern.
+    let source = write_score(
+        dir.path(),
+        "unified.ln",
+        "bpm=120 step=(1+2)/4b sr=8000 ch=1\n&0: 0123\n: osc pitch=C4+&0 dur=3/16b amp=0.5\n",
+    );
+    let wav = dir.path().join("unified.wav");
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let reader = hound::WavReader::open(&wav).unwrap();
+    assert_eq!(reader.spec().sample_rate, 8000);
+    assert_eq!(reader.duration(), 12_000);
+}
+
+#[test]
+fn unified_durations_render_across_dsp_sites() {
+    let dir = tempfile::tempdir().unwrap();
+    // Every duration site uses the unified grammar: `lfo period`, `slide dur`,
+    // `env` attack/hold/decay/release, `bus tail`, and a mix-strip `tail`.
+    let source = write_score(
+        dir.path(),
+        "unified_sites.ln",
+        "bpm=120 step=1b sr=8000 ch=1\n~l: lfo shape=sine period=1/4b+1/8b sync=free\n~e: env attack=1/16b:exp hold=1/8b decay=3/8b:exp sustain=0.5 release=(1+1)/4b:lin\n\n@verb: tail=(1+1)/2s\ndelay time=50ms feedback=0.4 mix=0.6\n\nblk:\nosc wave=sine pitch=$pitch\ngain level=$amp\nbus tail=1/2b+250ms\nreverb decay=0.4s size=1 mix=1\nsend to=@verb level=0.5\n\n&0: 0123\n: blk pitch=C4+&0+~l dur=1/8b amp=~e\n",
+    );
+    let wav = dir.path().join("unified_sites.wav");
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let reader = hound::WavReader::open(&wav).unwrap();
+    assert!(reader.duration() > 0);
+    let samples: Vec<i16> = reader.into_samples::<i16>().map(|s| s.unwrap()).collect();
+    assert!(samples.iter().any(|&s| s != 0));
+}

@@ -380,23 +380,31 @@ Durations follow strict dimensional arithmetic:
 - `duration + duration` and `duration - duration` produce a duration.
 - `duration * number`, `number * duration`, and `duration / number` produce a
   duration.
+- `duration / duration` produces a dimensionless number: `1s/1b` is `2.0` at
+  120 BPM, and `(1b+0.5s)/2b` is `1.0`.
 - `duration * duration`, `number / duration`, and `duration + number` are
   compile errors.
 
-Two duration grammars exist in the language, and knowing the boundary saves
-surprise:
+Every duration-accepting construct in the language shares **one** unified
+duration grammar—`step`, `dur`, `env`/`adsr`/`slide` durations, `lfo period`,
+`bus`/`@bus` `tail`, all scalar DSP duration parameters (`compress attack=`,
+`delay max=`, `reverb predelay=`, `slew rise=`, ...), and all
+[modulated DSP duration parameters](#modulated-durations) (`delay time=`,
+`comb time=`, `allpass time=`, `reverb decay=`, `haas time=`):
 
-1. **Typed duration expressions** (`step`, `dur`, and `env`/`adsr`/`slide`
-   durations) require explicit units on duration literals (`0.5b`, `1b/8`,
-   `1b*&steps`, `250ms`). Writing `1/8b` here parses as `1 / (8b)`—a number
-   divided by a duration—which is rejected; write `1b/8` or `0.125b`.
-2. **Fraction-shorthand durations** (all scalar DSP duration parameters such as
-   `compress attack=`, `delay max=`, `reverb predelay=`, `slew rise=`, `bus
-   tail=`, `@bus tail=`, `lfo period=`, and all
-   [modulated DSP duration parameters](#modulated-durations) such as `delay
-   time=`, `comb time=`, `allpass time=`, `reverb decay=`, `haas time=`) accept
-   **both** typed durations **and** the musical fraction shorthand `N/D<unit>`:
-   `1/8b`, `3/16b`, `1/2s`, `5/2ms`.
+- **`N/D<unit>`** is a tightly bound fraction literal: `1/8b`, `3/16b`, `1/2s`,
+  `5/2ms`, `1.5/2b`. Because it is a single primary atom, `1b/1/8b` is
+  `1b / (1/8b)` = `8`, `1b*1/8b` is `dur * dur`, and `1/2/4b` is
+  `1 / (2/4b)`—rejected as `number / duration`. Write `(1/2)/4b` or `1/8b`
+  instead.
+- **`expr/N<unit>`** scales any numeric expression divided by a bare `N<unit>`
+  literal: `(1+2)/4b`, `&n/4b`, `2*3/4b`. When the left side is itself a
+  duration, the result is a dimensionless ratio: `1s/4b`, `(1b+0.5s)/2b`.
+- **`(expr)<unit>`** applies a postfix unit to a parenthesized expression:
+  `(1+2)b`, `((1+2)/4)b`, `(&a+1)ms`.
+
+A parenthesized duration must not carry a second unit (`(1b)b` is a compile
+error), and `1/(4b)` remains a `number / duration` error.
 
 On a command:
 
@@ -789,8 +797,8 @@ Parameters (all constant scalars/durations—no `&` slots or `~` signals):
 - **`rate`** or **`period`** (exactly one required, strictly positive):
   - `rate` is frequency in Hz, with an optional trailing lowercase `hz` suffix
     (`5.5`, `5.5hz`, `1/2hz`).
-  - `period` is a duration accepting both typed durations and `N/D<unit>`
-    shorthand (`1/2b`, `250ms`, `0.5s`).
+  - `period` is a duration using the unified duration grammar
+    (`1/2b`, `1/4b+1/8b`, `(1+2)/4b`, `250ms`, `0.5s`).
 - **`phase`** (default `0`): initial cycle offset wrapped into `[0, 1)`.
 - **`sync`** (default `key`):
   - `key` restarts at every voice onset (`phase + elapsed * freq`).
@@ -1122,9 +1130,12 @@ you sculpt modulation at audio rate:
 
 Five delay-based parameters—**`delay time`**, **`comb time`**, **`allpass
 time`**, **`reverb decay`**, and **`haas time`**—accept full signal expressions
-enriched with duration literals (`10ms`, `0.5s`, `1b`) and the `N/D<unit>`
-shorthand (`1/8b`, `3/16b`, `1/2s`, `5/2ms`). Unitless numbers represent
-seconds, so audio taps and LFOs compose naturally:
+using the same unified duration grammar as every other duration parameter:
+`N/D<unit>` literals (`1/8b`, `3/16b`, `1/2s`, `5/2ms`), expression-scaled
+fractions (`(1+2)/4b`, `~lfo/4b`), postfix units (`(1+2)b`), and `dur / dur`
+ratios, with the same explicit-unit checks (`duration * duration`,
+`number / (duration)`, and `(duration)<unit>` are rejected). Unitless numbers
+and signals represent seconds, so audio taps and LFOs compose naturally:
 
 ```text
 delay time=1/8b+~lfo*4ms feedback=0.35 mix=0.4
@@ -1505,9 +1516,9 @@ limit ceiling=-0.3 release=40ms
 
 Rules for `@NAME:` definitions:
 
-- The header accepts an optional `tail=DURATION` (default `10s`, accepts
-  `N/D<unit>` shorthand, non-negative) and an optional exclusive output route
-  `>>@TARGET` (default `@master`).
+- The header accepts an optional `tail=DURATION` (default `10s`, using the
+  unified duration grammar, non-negative) and an optional exclusive output
+  route `>>@TARGET` (default `@master`).
 - `@master` is the final mix strip and cannot route to another bus.
 - A bus may be defined **at most once** in a score, must appear before a
   pattern or after a blank line, and marks the score as having begun music (so

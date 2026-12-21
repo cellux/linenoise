@@ -151,7 +151,7 @@ impl CommandRecipe {
             )),
             Some(TimedValue::Num(_)) => Err(Error::at(
                 self.line,
-                "step must be a duration with a 'b' or 's' unit",
+                "step must be a duration with a 'b', 's', or 'ms' unit",
             )),
             None => Err(Error::at(self.line, "step must not be a rest")),
         }
@@ -167,7 +167,7 @@ impl CommandRecipe {
             )),
             Some(TimedValue::Num(_)) => Err(Error::at(
                 self.line,
-                "dur must be a duration with a 'b' or 's' unit",
+                "dur must be a duration with a 'b', 's', or 'ms' unit",
             )),
             None => Err(Error::at(self.line, "dur must not be a rest")),
         }

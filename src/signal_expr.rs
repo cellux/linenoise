@@ -15,7 +15,7 @@
 
 use crate::error::{Error, Result};
 use crate::expr::Expr;
-use crate::params::try_parse_note_literal;
+use crate::params::{scan_duration_unit, to_seconds, try_parse_note_literal, Unit};
 use crate::signal::SlideDir;
 use crate::util::scan_identifier;
 
@@ -107,8 +107,11 @@ pub fn parse_signal_expr(source: &str, allow_notes: bool, line: usize) -> Result
     parser.finish()
 }
 
-/// Parse a signal expression that may contain duration literals (`ms`, `s`,
-/// `b`, and the `N/D<unit>` shorthand). Unitless numbers represent seconds.
+/// Parse a signal expression in duration mode: it accepts `N/D<unit>`
+/// literals, `(expr)<unit>` postfix units, `left / N<unit>` scaling and
+/// `dur / dur` ratios, with the same explicit-unit checks as every other
+/// duration parameter. Unitless numbers and signals represent seconds, so
+/// audio taps and LFOs compose naturally.
 ///
 /// This is the parser used by modulated duration parameters such as `delay
 /// time`, `comb time`, `reverb decay`, and `haas time`.
@@ -122,6 +125,16 @@ pub fn parse_duration_signal_expr(source: &str, bpm: f64, line: usize) -> Result
         duration_bpm: Some(bpm),
     };
     parser.finish()
+}
+
+/// A parsed signal subexpression together with whether it carries an explicit
+/// duration unit. `is_dur` is always `false` when `duration_bpm` is `None`.
+struct ParsedExpr {
+    expr: RawSignalExpr,
+    /// True when this subexpression carries an explicit duration unit
+    /// (`b`/`s`/`ms`), including a duration produced by the `N/D<unit>`
+    /// shorthand or `(expr)<unit>`.
+    is_dur: bool,
 }
 
 struct Parser<'a> {
@@ -138,7 +151,7 @@ struct Parser<'a> {
 impl Parser<'_> {
     fn finish(&mut self) -> Result<RawSignalExpr> {
         self.skip_ws();
-        let expr = self.parse_additive()?;
+        let parsed = self.parse_additive()?;
         self.skip_ws();
         if self.pos != self.bytes.len() {
             return Err(Error::at(
@@ -149,7 +162,7 @@ impl Parser<'_> {
                 ),
             ));
         }
-        Ok(expr)
+        Ok(parsed.expr)
     }
 
     fn peek(&self) -> Option<u8> {
@@ -162,7 +175,7 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_additive(&mut self) -> Result<RawSignalExpr> {
+    fn parse_additive(&mut self) -> Result<ParsedExpr> {
         let mut left = self.parse_multiplicative()?;
         loop {
             self.skip_ws();
@@ -170,12 +183,20 @@ impl Parser<'_> {
                 Some(b'+') => {
                     self.pos += 1;
                     let right = self.parse_multiplicative()?;
-                    left = RawSignalExpr::Add(Box::new(left), Box::new(right));
+                    let is_dur = left.is_dur || right.is_dur;
+                    left = ParsedExpr {
+                        expr: RawSignalExpr::Add(Box::new(left.expr), Box::new(right.expr)),
+                        is_dur,
+                    };
                 }
                 Some(b'-') => {
                     self.pos += 1;
                     let right = self.parse_multiplicative()?;
-                    left = RawSignalExpr::Sub(Box::new(left), Box::new(right));
+                    let is_dur = left.is_dur || right.is_dur;
+                    left = ParsedExpr {
+                        expr: RawSignalExpr::Sub(Box::new(left.expr), Box::new(right.expr)),
+                        is_dur,
+                    };
                 }
                 _ => break,
             }
@@ -183,7 +204,7 @@ impl Parser<'_> {
         Ok(left)
     }
 
-    fn parse_multiplicative(&mut self) -> Result<RawSignalExpr> {
+    fn parse_multiplicative(&mut self) -> Result<ParsedExpr> {
         let mut left = self.parse_unary()?;
         loop {
             self.skip_ws();
@@ -191,12 +212,64 @@ impl Parser<'_> {
                 Some(b'*') => {
                     self.pos += 1;
                     let right = self.parse_unary()?;
-                    left = RawSignalExpr::Mul(Box::new(left), Box::new(right));
+                    if self.duration_bpm.is_some() && left.is_dur && right.is_dur {
+                        return Err(Error::at(
+                            self.line,
+                            "invalid duration arithmetic: a duration cannot be multiplied by a duration",
+                        ));
+                    }
+                    let is_dur = left.is_dur || right.is_dur;
+                    left = ParsedExpr {
+                        expr: RawSignalExpr::Mul(Box::new(left.expr), Box::new(right.expr)),
+                        is_dur,
+                    };
                 }
                 Some(b'/') => {
                     self.pos += 1;
+                    self.skip_ws();
+                    if let Some(bpm) = self.duration_bpm {
+                        if let Some((denom, unit, consumed)) = self.try_parse_bare_dur_literal() {
+                            if denom == 0.0 {
+                                return Err(Error::at(self.line, "division by zero"));
+                            }
+                            self.pos += consumed;
+                            if left.is_dur {
+                                let scaled = to_seconds(denom, unit, bpm);
+                                left = ParsedExpr {
+                                    expr: RawSignalExpr::Div(
+                                        Box::new(left.expr),
+                                        Box::new(RawSignalExpr::Num(scaled)),
+                                    ),
+                                    is_dur: false,
+                                };
+                            } else {
+                                let unit_seconds = to_seconds(1.0, unit, bpm);
+                                left = ParsedExpr {
+                                    expr: RawSignalExpr::Mul(
+                                        Box::new(RawSignalExpr::Div(
+                                            Box::new(left.expr),
+                                            Box::new(RawSignalExpr::Num(denom)),
+                                        )),
+                                        Box::new(RawSignalExpr::Num(unit_seconds)),
+                                    ),
+                                    is_dur: true,
+                                };
+                            }
+                            continue;
+                        }
+                    }
                     let right = self.parse_unary()?;
-                    left = RawSignalExpr::Div(Box::new(left), Box::new(right));
+                    if self.duration_bpm.is_some() && !left.is_dur && right.is_dur {
+                        return Err(Error::at(
+                            self.line,
+                            "invalid duration arithmetic: a number cannot be divided by a duration",
+                        ));
+                    }
+                    let is_dur = left.is_dur && !right.is_dur;
+                    left = ParsedExpr {
+                        expr: RawSignalExpr::Div(Box::new(left.expr), Box::new(right.expr)),
+                        is_dur,
+                    };
                 }
                 _ => break,
             }
@@ -204,7 +277,7 @@ impl Parser<'_> {
         Ok(left)
     }
 
-    fn parse_unary(&mut self) -> Result<RawSignalExpr> {
+    fn parse_unary(&mut self) -> Result<ParsedExpr> {
         self.skip_ws();
         match self.peek() {
             Some(b'+') => {
@@ -214,13 +287,16 @@ impl Parser<'_> {
             Some(b'-') => {
                 self.pos += 1;
                 let inner = self.parse_unary()?;
-                Ok(RawSignalExpr::Neg(Box::new(inner)))
+                Ok(ParsedExpr {
+                    expr: RawSignalExpr::Neg(Box::new(inner.expr)),
+                    is_dur: inner.is_dur,
+                })
             }
             _ => self.parse_primary(),
         }
     }
 
-    fn parse_primary(&mut self) -> Result<RawSignalExpr> {
+    fn parse_primary(&mut self) -> Result<ParsedExpr> {
         self.skip_ws();
         match self.peek() {
             Some(b'(') => {
@@ -231,12 +307,39 @@ impl Parser<'_> {
                     return Err(Error::at(self.line, "expected ')'"));
                 }
                 self.pos += 1;
+                if let Some(bpm) = self.duration_bpm {
+                    // A postfix unit binds directly to the closing `)` with no
+                    // intervening whitespace.
+                    if let Some((unit, consumed)) = scan_duration_unit(self.bytes, self.pos) {
+                        if inner.is_dur {
+                            return Err(Error::at(
+                                self.line,
+                                "invalid duration arithmetic: cannot apply a unit to a duration",
+                            ));
+                        }
+                        self.pos += consumed;
+                        let unit_seconds = to_seconds(1.0, unit, bpm);
+                        return Ok(ParsedExpr {
+                            expr: RawSignalExpr::Mul(
+                                Box::new(inner.expr),
+                                Box::new(RawSignalExpr::Num(unit_seconds)),
+                            ),
+                            is_dur: true,
+                        });
+                    }
+                    if matches!(self.peek(), Some(c) if c.is_ascii_alphabetic()) {
+                        return Err(Error::at(self.line, "invalid duration unit after ')'"));
+                    }
+                }
                 Ok(inner)
             }
             Some(b'&') => {
                 self.pos += 1;
                 let name = self.parse_identifier("expected a slot name after '&'")?;
-                Ok(RawSignalExpr::Slot(name))
+                Ok(ParsedExpr {
+                    expr: RawSignalExpr::Slot(name),
+                    is_dur: false,
+                })
             }
             Some(b'~') => {
                 if !self.allow_signals {
@@ -259,13 +362,21 @@ impl Parser<'_> {
                         self.allow_signals = false;
                         let target = self.parse_slide_target();
                         self.allow_signals = saved;
-                        Ok(RawSignalExpr::Slide {
-                            name,
-                            dir,
-                            target: to_scalar_expr(&target?, self.line)?,
+                        let target = target?;
+                        let is_dur = target.is_dur;
+                        Ok(ParsedExpr {
+                            expr: RawSignalExpr::Slide {
+                                name,
+                                dir,
+                                target: to_scalar_expr(&target.expr, self.line)?,
+                            },
+                            is_dur,
                         })
                     }
-                    _ => Ok(RawSignalExpr::Signal(name)),
+                    _ => Ok(ParsedExpr {
+                        expr: RawSignalExpr::Signal(name),
+                        is_dur: false,
+                    }),
                 }
             }
             Some(0x01) => {
@@ -274,18 +385,22 @@ impl Parser<'_> {
                 // track, and `\x01t<0|1>:<id>;` an intra-block signal tap.
                 // These are never writable from `.ln` syntax.
                 self.pos += 1;
-                match self.peek() {
+                let expr = match self.peek() {
                     Some(b'p') => {
                         self.pos += 1;
-                        Ok(RawSignalExpr::VoicePitch)
+                        RawSignalExpr::VoicePitch
                     }
                     Some(b'a') => {
                         self.pos += 1;
-                        Ok(RawSignalExpr::VoiceAmp)
+                        RawSignalExpr::VoiceAmp
                     }
-                    Some(b't') => self.parse_tap(),
-                    _ => Err(Error::at(self.line, "invalid internal signal reference")),
-                }
+                    Some(b't') => self.parse_tap()?,
+                    _ => return Err(Error::at(self.line, "invalid internal signal reference")),
+                };
+                Ok(ParsedExpr {
+                    expr,
+                    is_dur: false,
+                })
             }
             Some(b'$') => Err(Error::at(
                 self.line,
@@ -312,7 +427,7 @@ impl Parser<'_> {
     /// Binary operators are deliberately excluded so a slide binds tightly;
     /// `~glide<1/2` is `(~glide<1) / 2`, and a compound target needs
     /// parentheses.
-    fn parse_slide_target(&mut self) -> Result<RawSignalExpr> {
+    fn parse_slide_target(&mut self) -> Result<ParsedExpr> {
         self.skip_ws();
         match self.peek() {
             Some(b'+') => {
@@ -322,7 +437,10 @@ impl Parser<'_> {
             Some(b'-') => {
                 self.pos += 1;
                 let inner = self.parse_slide_target()?;
-                Ok(RawSignalExpr::Neg(Box::new(inner)))
+                Ok(ParsedExpr {
+                    expr: RawSignalExpr::Neg(Box::new(inner.expr)),
+                    is_dur: inner.is_dur,
+                })
             }
             _ => self.parse_primary(),
         }
@@ -365,11 +483,14 @@ impl Parser<'_> {
         Ok(String::from_utf8_lossy(&self.bytes[start..self.pos]).into_owned())
     }
 
-    fn parse_note(&mut self) -> Result<RawSignalExpr> {
+    fn parse_note(&mut self) -> Result<ParsedExpr> {
         match try_parse_note_literal(self.bytes, self.pos, self.line)? {
             Some((midi, pos)) => {
                 self.pos = pos;
-                Ok(RawSignalExpr::Num(midi))
+                Ok(ParsedExpr {
+                    expr: RawSignalExpr::Num(midi),
+                    is_dur: false,
+                })
             }
             None => Err(Error::at(
                 self.line,
@@ -381,8 +502,11 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_number(&mut self) -> Result<RawSignalExpr> {
-        Ok(RawSignalExpr::Num(self.scan_number()?))
+    fn parse_number(&mut self) -> Result<ParsedExpr> {
+        Ok(ParsedExpr {
+            expr: RawSignalExpr::Num(self.scan_number()?),
+            is_dur: false,
+        })
     }
 
     /// Scan an unsigned numeric literal (integer or decimal) and advance.
@@ -404,63 +528,72 @@ impl Parser<'_> {
     }
 
     /// Parse a numeric literal in duration mode, folding `ms`/`s`/`b` suffixes
-    /// and the `N/D<unit>` shorthand into seconds.
-    fn parse_duration_atom(&mut self) -> Result<RawSignalExpr> {
+    /// and the tight `N/D<unit>` shorthand into seconds.
+    fn parse_duration_atom(&mut self) -> Result<ParsedExpr> {
+        let bpm = self
+            .duration_bpm
+            .expect("parse_duration_atom is only called in duration mode");
         let num1 = self.scan_number()?;
-        if let Some((multiplier, consumed)) = self.duration_unit() {
+        if let Some((unit, consumed)) = scan_duration_unit(self.bytes, self.pos) {
             self.pos += consumed;
-            return Ok(RawSignalExpr::Num(num1 * multiplier));
+            return Ok(ParsedExpr {
+                expr: RawSignalExpr::Num(to_seconds(num1, unit, bpm)),
+                is_dur: true,
+            });
         }
         if matches!(self.peek(), Some(c) if c.is_ascii_alphabetic()) {
             return Err(Error::at(self.line, "invalid duration unit after number"));
         }
+        // A tight `N/D<unit>` fraction is a single duration primary. On any
+        // miss (no denominator, no unit, or a bad unit) backtrack so ordinary
+        // left-associative division handles the `/`.
         if self.peek() == Some(b'/') {
             let slash = self.pos;
             self.pos += 1;
             if matches!(self.peek(), Some(c) if c.is_ascii_digit() || c == b'.') {
                 if let Ok(num2) = self.scan_number() {
-                    if let Some((multiplier, consumed)) = self.duration_unit() {
+                    if let Some((unit, consumed)) = scan_duration_unit(self.bytes, self.pos) {
                         if num2 == 0.0 {
                             return Err(Error::at(self.line, "division by zero"));
                         }
                         self.pos += consumed;
-                        return Ok(RawSignalExpr::Num((num1 / num2) * multiplier));
+                        return Ok(ParsedExpr {
+                            expr: RawSignalExpr::Num(to_seconds(num1 / num2, unit, bpm)),
+                            is_dur: true,
+                        });
                     }
                 }
             }
-            // Not the `N/D<unit>` shorthand: backtrack so ordinary division
-            // handles the `N/D` pair.
             self.pos = slash;
         }
-        Ok(RawSignalExpr::Num(num1))
+        Ok(ParsedExpr {
+            expr: RawSignalExpr::Num(num1),
+            is_dur: false,
+        })
     }
 
-    /// The duration unit at the current position, if any: `(multiplier_to_
-    /// seconds, bytes)`.
-    fn duration_unit(&self) -> Option<(f64, usize)> {
-        let bpm = self.duration_bpm?;
+    /// Try to parse an unparenthesized `N<unit>` literal at the current
+    /// position (used for `left / N<unit>`). On any miss the position is
+    /// restored and `None` is returned.
+    fn try_parse_bare_dur_literal(&mut self) -> Option<(f64, Unit, usize)> {
         match self.peek() {
-            Some(b'm') if self.bytes.get(self.pos + 1) == Some(&b's') => {
-                self.unit_end(2).map(|_| (0.001, 2))
+            Some(c) if c.is_ascii_digit() || c == b'.' => {}
+            _ => return None,
+        }
+        let saved = self.pos;
+        match self.scan_number() {
+            Ok(denom) => match scan_duration_unit(self.bytes, self.pos) {
+                Some((unit, consumed)) => Some((denom, unit, consumed)),
+                None => {
+                    self.pos = saved;
+                    None
+                }
+            },
+            Err(_) => {
+                self.pos = saved;
+                None
             }
-            Some(b's') if !self.followed_by_identifier(1) => Some((1.0, 1)),
-            Some(b'b') if !self.followed_by_identifier(1) => Some((60.0 / bpm, 1)),
-            _ => None,
         }
-    }
-
-    fn unit_end(&self, consumed: usize) -> Option<()> {
-        if self.followed_by_identifier(consumed) {
-            None
-        } else {
-            Some(())
-        }
-    }
-
-    fn followed_by_identifier(&self, offset: usize) -> bool {
-        self.bytes
-            .get(self.pos + offset)
-            .is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'.')
     }
 }
 
@@ -680,5 +813,81 @@ mod tests {
         assert!(parse_duration_signal_expr("1/0b", 120.0, 1).is_err());
         assert!(parse_duration_signal_expr("5x", 120.0, 1).is_err());
         assert!(parse_duration_signal_expr("1/8x", 120.0, 1).is_err());
+    }
+
+    fn eval_const(expr: &RawSignalExpr) -> f64 {
+        fn go(expr: &RawSignalExpr) -> Option<f64> {
+            match expr {
+                RawSignalExpr::Num(n) => Some(*n),
+                RawSignalExpr::Neg(e) => go(e).map(|n| -n),
+                RawSignalExpr::Add(a, b) => Some(go(a)? + go(b)?),
+                RawSignalExpr::Sub(a, b) => Some(go(a)? - go(b)?),
+                RawSignalExpr::Mul(a, b) => Some(go(a)? * go(b)?),
+                RawSignalExpr::Div(a, b) => Some(go(a)? / go(b)?),
+                _ => None,
+            }
+        }
+        go(expr).expect("expression is constant")
+    }
+
+    #[test]
+    fn duration_fraction_forms_evaluate_to_seconds() {
+        for (source, expected) in [
+            ("1/8b", 0.0625),
+            ("(1+2)/4b", 0.375),
+            ("(1+2)b", 1.5),
+            ("((1+2)/4)b", 0.375),
+            ("(1/2)/4b", 0.0625),
+            ("1s/4b", 0.5),
+            ("(1s/4b)*1b", 0.25),
+            ("1b/1/8b", 8.0),
+            ("0.1+4ms", 0.104),
+            ("(1+2) / 4b", 0.375),
+            ("1 / 8b", 0.0625),
+            ("1 / 2 / 4b", 0.0625),
+        ] {
+            let expr = dur(source);
+            assert!(
+                (eval_const(&expr) - expected).abs() < 1e-12,
+                "{source}: {expr:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn duration_forms_stay_dynamic_with_signals() {
+        assert!(matches!(dur("(1+2)/4b+~lfo*4ms"), RawSignalExpr::Add(_, _)));
+        assert!(matches!(dur("~lfo/4b"), RawSignalExpr::Mul(_, _)));
+        assert!(matches!(dur("~lfo*0.005"), RawSignalExpr::Mul(_, _)));
+        assert!(approx_eq(&dur("0.25"), 0.25));
+        assert!((eval_const(&dur("1/2")) - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn slide_targets_use_unified_duration_grammar() {
+        for source in ["~glide<1/8b", "~glide<(1+2)b", "~glide<((1+2)/4b)"] {
+            assert!(
+                matches!(dur(source), RawSignalExpr::Slide { .. }),
+                "{source}"
+            );
+        }
+        // `~glide<(1+2)/4b` is `(~glide<(1+2)) / 4b`, scaled to seconds.
+        assert!(matches!(dur("~glide<(1+2)/4b"), RawSignalExpr::Mul(_, _)));
+        // `~glide<1/8b/2b` is the dimensionless ratio `(~glide<1/8b) / 2b`.
+        assert!(matches!(dur("~glide<1/8b/2b"), RawSignalExpr::Div(_, _)));
+        assert!(parse_duration_signal_expr("~glide<1/8x", 120.0, 1).is_err());
+    }
+
+    #[test]
+    fn duration_explicit_unit_errors_are_reported() {
+        for source in [
+            "1/0b", "(1+2)/0b", "1/(4b)", "1/(1+2)b", "1/2/4b", "1b*1b", "1b*1/8b", "(1b)b", "5x",
+            "1/8x", "(1+2)x",
+        ] {
+            assert!(
+                parse_duration_signal_expr(source, 120.0, 1).is_err(),
+                "{source}"
+            );
+        }
     }
 }

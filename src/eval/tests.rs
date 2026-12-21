@@ -2709,3 +2709,126 @@ fn inline_command_errors_are_reported_with_lines() {
         assert_eq!(err.line, Some(expected_line), "source {source:?}");
     }
 }
+
+// --- Unified duration parsing ---
+
+#[test]
+fn unified_durations_work_for_step_and_dur() {
+    for source in [
+        "bpm=120 step=1/8b sr=8000\n: osc pitch=C4 amp=0.5\n",
+        "bpm=120 step=(1+2)/4b sr=8000\n: osc pitch=C4 amp=0.5\n",
+        "bpm=120 step=1b sr=8000\n: osc pitch=C4 dur=3/16b amp=0.5\n",
+        "bpm=120 step=1b sr=8000\n&d: 12\n: osc pitch=C4 dur=1/8b*&d amp=0.5\n",
+        "bpm=120 step=1b sr=8000\n: osc pitch=C4 dur=(1s/1b)*1/4b amp=0.5\n",
+    ] {
+        let render = render(source).unwrap_or_else(|e| panic!("{source:?}: {e}"));
+        assert!(render.samples.iter().any(|s| *s != 0.0), "{source:?}");
+    }
+}
+
+#[test]
+fn unified_durations_work_for_env_and_slide() {
+    let env = render(
+        "bpm=120 step=1b sr=8000 ch=1\n~e: env attack=1/16b:exp hold=1/8b decay=3/8b:exp sustain=0.5 release=(1+1)/4b:lin\n: osc pitch=C4 amp=~e\n",
+    )
+    .unwrap();
+    assert!(env.samples.iter().any(|s| *s != 0.0));
+    let slide =
+        render("bpm=120 step=1b sr=8000 ch=1\n~s: slide dur=1/8b:exp\n: osc pitch=~s<C4 amp=0.5\n")
+            .unwrap();
+    assert!(slide.samples.iter().any(|s| *s != 0.0));
+}
+
+#[test]
+fn unified_durations_work_for_lfo_period_and_bus_tail() {
+    let lfo = render(
+        "bpm=120 step=1b sr=8\n~l: lfo shape=sine period=1/4b+1/8b sync=free\n: osc amp=0.5 transpose=~l\n",
+    )
+    .unwrap();
+    assert!(lfo.samples.iter().all(|s| s.is_finite()));
+    let bus = render(
+        "bpm=120 step=1b sr=8000 ch=1\nblk:\nosc wave=sine pitch=$pitch\ngain level=$amp\nbus tail=1/2b+250ms\nreverb decay=0.4s size=1 mix=1\n\n: blk pitch=C4 dur=50ms amp=0.5\n",
+    )
+    .unwrap();
+    assert!(bus.samples.len() > 400, "len {}", bus.samples.len());
+}
+
+#[test]
+fn unified_durations_work_for_mix_strip_tail() {
+    let render = render(
+        "bpm=120 step=1b sr=8000 ch=2\n@verb: tail=(1+1)/2s\ndelay time=50ms feedback=0.4 mix=1\n\n: osc pitch=C4 amp=0.2 dur=0.02s >>@verb\n",
+    )
+    .unwrap();
+    assert!(render.samples.iter().any(|s| *s != 0.0));
+}
+
+#[test]
+fn delay_time_expression_fraction_constant_folds() {
+    let source = |delay: &str| {
+        format!(
+            "bpm=120 step=1b sr=8000 ch=1\nblk:\nosc wave=sine pitch=$pitch\ngain level=$amp\ndelay {delay} feedback=0.3 mix=0.5\n\n: blk pitch=C4 dur=50ms amp=0.5\n"
+        )
+    };
+    let folded = render(&source("time=(1+2)/4b")).unwrap();
+    let literal = render(&source("time=0.75b")).unwrap();
+    assert_eq!(folded.samples, literal.samples);
+    // At 120 BPM `(1+2)/4b` is `0.75b` = 375 ms, so a 100 ms ceiling must fail
+    // exactly like the literal, proving the expression folded to a constant and
+    // selected the static delay path.
+    for delay in ["time=(1+2)/4b max=100ms", "time=0.75b max=100ms"] {
+        let err = render(&source(delay)).unwrap_err();
+        assert!(
+            err.message.contains("'max' must be at least 'time'"),
+            "{delay}: {}",
+            err.message
+        );
+    }
+}
+
+#[test]
+fn modulated_duration_accepts_unified_forms() {
+    let render = render(
+        "bpm=120 step=1b sr=8000 ch=2\n~lfo: lfo shape=sine rate=1\nblk:\nosc wave=sine pitch=$pitch\ndelay time=(1+2)/4b+~lfo*4ms feedback=0.3 mix=0.5\ngain level=$amp\n\n: blk pitch=C4 amp=0.2\n",
+    )
+    .unwrap();
+    assert!(render.samples.iter().all(|s| s.is_finite()));
+    assert!(render.samples.iter().any(|s| *s != 0.0));
+}
+
+#[test]
+fn unified_duration_rejections_are_reported() {
+    let cases = [
+        (
+            "bpm=120 step=1/(4b)\n: osc pitch=C4 amp=0.5\n",
+            "number cannot be divided by a duration",
+        ),
+        (
+            "bpm=120 step=1/2/4b\n: osc pitch=C4 amp=0.5\n",
+            "number cannot be divided by a duration",
+        ),
+        (
+            "bpm=120 step=1s/1b\n: osc pitch=C4 amp=0.5\n",
+            "'b', 's', or 'ms' unit",
+        ),
+        (
+            "bpm=120 step=1b\n: osc pitch=C4 dur=1+1/2b amp=0.5\n",
+            "cannot mix a duration and a number",
+        ),
+        (
+            "bpm=120 step=1b\n~l: lfo shape=sine period=1+1/2b\n: osc pitch=C4 amp=0.5 transpose=~l\n",
+            "cannot mix a duration and a number",
+        ),
+        (
+            "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc\ndelay time=1/2/4b\n\n: blk\n",
+            "number cannot be divided by a duration",
+        ),
+        (
+            "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc\ndelay time=1b*1b\n\n: blk\n",
+            "cannot be multiplied by a duration",
+        ),
+    ];
+    for (source, message) in cases {
+        let err = render(source).unwrap_err();
+        assert!(err.message.contains(message), "{source:?}: {}", err.message);
+    }
+}

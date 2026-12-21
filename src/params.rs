@@ -6,10 +6,12 @@
 //! amplitude (`0` -> 0.0, `z` -> 1.0, `.` -> 0.0). A duration-bearing
 //! parameter uses the numeric base-36 mapping and rejects `.`.
 //!
-//! Durations are typed values with a `b` (beats) or `s` (seconds) unit. A timed
-//! expression supports duration/number multiplication and division, duration
-//! addition and subtraction, and slot references that make the result
-//! per-note. `dur` and `step` are the parameters that consume them.
+//! Durations are typed values with a `b` (beats), `s` (seconds), or `ms`
+//! (milliseconds) unit. A timed expression supports tight `N/D<unit>` fraction
+//! literals (`1/8b`, `5/2ms`), postfix units on parenthesized expressions
+//! (`(1+2)b`), duration/number multiplication and division, duration addition
+//! and subtraction, `dur / dur -> number`, and slot references that make the
+//! result per-note. `dur` and `step` are the parameters that consume them.
 
 use crate::error::{Error, Result};
 use crate::expr::{self, Expr};
@@ -256,6 +258,36 @@ pub enum Unit {
     Milliseconds,
 }
 
+/// Scan a duration unit (`ms`, `s`, or `b`) at `pos`.
+///
+/// A unit only matches when the byte immediately after it is not an
+/// identifier or numeric continuation byte (`[A-Za-z0-9_]` or `.`), so `10msx`,
+/// `10m`, `5s1`, and `1/8b.5` do not match. Returns the unit and the number of
+/// bytes it occupies.
+pub(crate) fn scan_duration_unit(bytes: &[u8], pos: usize) -> Option<(Unit, usize)> {
+    let (unit, len) = match bytes.get(pos)? {
+        b'm' if bytes.get(pos + 1) == Some(&b's') => (Unit::Milliseconds, 2),
+        b's' => (Unit::Seconds, 1),
+        b'b' => (Unit::Beats, 1),
+        _ => return None,
+    };
+    if let Some(&c) = bytes.get(pos + len) {
+        if c.is_ascii_alphanumeric() || c == b'_' || c == b'.' {
+            return None;
+        }
+    }
+    Some((unit, len))
+}
+
+/// Convert a duration `amount` in `unit` to seconds at `bpm`.
+pub(crate) fn to_seconds(amount: f64, unit: Unit, bpm: f64) -> f64 {
+    match unit {
+        Unit::Beats => amount * 60.0 / bpm,
+        Unit::Seconds => amount,
+        Unit::Milliseconds => amount * 0.001,
+    }
+}
+
 /// A value produced by a timed expression: either a plain number or a duration
 /// already converted to seconds using the command's `bpm`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -267,13 +299,18 @@ pub enum TimedValue {
 /// A unit-aware timed expression.
 ///
 /// Duration/number and number/duration multiplication, duration/number
-/// division, and duration addition and subtraction are typed; `dur * dur` and
-/// `num / dur` are rejected.
+/// division, `dur / dur -> number`, and duration addition and subtraction are
+/// typed; `dur * dur` and `num / dur` are rejected. `N/D<unit>` literals fold
+/// into `Dur`; `(expr)<unit>` is `ApplyUnit`; and `left / N<unit>` is
+/// `DivDurLit`, whose result is a `Dur` for a numeric `left` and a dimensionless
+/// number for a duration `left`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TimedExpr {
     Num(f64),
     Dur(f64, Unit),
     Slot(String),
+    ApplyUnit(Box<TimedExpr>, Unit),
+    DivDurLit(Box<TimedExpr>, f64, Unit),
     Neg(Box<TimedExpr>),
     Add(Box<TimedExpr>, Box<TimedExpr>),
     Sub(Box<TimedExpr>, Box<TimedExpr>),
@@ -296,6 +333,9 @@ impl TimedExpr {
                 if !out.contains(name) {
                     out.push(name.clone());
                 }
+            }
+            TimedExpr::ApplyUnit(inner, _) | TimedExpr::DivDurLit(inner, _, _) => {
+                inner.collect_slots(out)
             }
             TimedExpr::Neg(e) => e.collect_slots(out),
             TimedExpr::Add(a, b)
@@ -381,8 +421,17 @@ impl TimedParser<'_> {
                 }
                 Some(b'/') => {
                     self.pos += 1;
-                    let right = self.parse_unary()?;
-                    left = TimedExpr::Div(Box::new(left), Box::new(right));
+                    self.skip_ws();
+                    if let Some((denom, unit, consumed)) = self.try_parse_bare_dur_literal() {
+                        if denom == 0.0 {
+                            return Err(Error::at(self.line, "division by zero"));
+                        }
+                        self.pos += consumed;
+                        left = TimedExpr::DivDurLit(Box::new(left), denom, unit);
+                    } else {
+                        let right = self.parse_unary()?;
+                        left = TimedExpr::Div(Box::new(left), Box::new(right));
+                    }
                 }
                 _ => break,
             }
@@ -417,6 +466,15 @@ impl TimedParser<'_> {
                     return Err(Error::at(self.line, "expected ')'"));
                 }
                 self.pos += 1;
+                // A postfix unit binds directly to the closing `)` with no
+                // intervening whitespace.
+                if let Some((unit, consumed)) = scan_duration_unit(self.bytes, self.pos) {
+                    self.pos += consumed;
+                    return Ok(TimedExpr::ApplyUnit(Box::new(inner), unit));
+                }
+                if matches!(self.peek(), Some(c) if c.is_ascii_alphabetic()) {
+                    return Err(Error::at(self.line, "invalid duration unit after ')'"));
+                }
                 Ok(inner)
             }
             Some(b'&') => {
@@ -451,6 +509,38 @@ impl TimedParser<'_> {
     }
 
     fn parse_number(&mut self) -> Result<TimedExpr> {
+        let value = self.scan_number()?;
+        if let Some((unit, consumed)) = scan_duration_unit(self.bytes, self.pos) {
+            self.pos += consumed;
+            return Ok(TimedExpr::Dur(value, unit));
+        }
+        if matches!(self.peek(), Some(c) if c.is_ascii_alphabetic()) {
+            return Err(Error::at(self.line, "invalid duration unit after number"));
+        }
+        // A tight `N/D<unit>` fraction is a single duration primary. On any
+        // miss (no denominator, no unit, or a bad unit) backtrack so ordinary
+        // left-associative division handles the `/`.
+        if self.peek() == Some(b'/') {
+            let slash = self.pos;
+            self.pos += 1;
+            if matches!(self.peek(), Some(c) if c.is_ascii_digit() || c == b'.') {
+                if let Ok(denom) = self.scan_number() {
+                    if let Some((unit, consumed)) = scan_duration_unit(self.bytes, self.pos) {
+                        if denom == 0.0 {
+                            return Err(Error::at(self.line, "division by zero"));
+                        }
+                        self.pos += consumed;
+                        return Ok(TimedExpr::Dur(value / denom, unit));
+                    }
+                }
+            }
+            self.pos = slash;
+        }
+        Ok(TimedExpr::Num(value))
+    }
+
+    /// Scan an unsigned numeric literal (integer or decimal) and advance.
+    fn scan_number(&mut self) -> Result<f64> {
         let start = self.pos;
         while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
             self.pos += 1;
@@ -463,23 +553,31 @@ impl TimedParser<'_> {
         }
         let text = std::str::from_utf8(&self.bytes[start..self.pos])
             .map_err(|_| Error::at(self.line, "invalid number"))?;
-        let value: f64 = text
-            .parse()
-            .map_err(|_| Error::at(self.line, format!("invalid number '{}'", text)))?;
+        text.parse::<f64>()
+            .map_err(|_| Error::at(self.line, format!("invalid number '{}'", text)))
+    }
+
+    /// Try to parse an unparenthesized `N<unit>` literal at the current
+    /// position (used for `left / N<unit>`). On any miss the position is
+    /// restored and `None` is returned.
+    fn try_parse_bare_dur_literal(&mut self) -> Option<(f64, Unit, usize)> {
         match self.peek() {
-            Some(b'b') => {
-                self.pos += 1;
-                Ok(TimedExpr::Dur(value, Unit::Beats))
+            Some(c) if c.is_ascii_digit() || c == b'.' => {}
+            _ => return None,
+        }
+        let saved = self.pos;
+        match self.scan_number() {
+            Ok(denom) => match scan_duration_unit(self.bytes, self.pos) {
+                Some((unit, consumed)) => Some((denom, unit, consumed)),
+                None => {
+                    self.pos = saved;
+                    None
+                }
+            },
+            Err(_) => {
+                self.pos = saved;
+                None
             }
-            Some(b's') => {
-                self.pos += 1;
-                Ok(TimedExpr::Dur(value, Unit::Seconds))
-            }
-            Some(b'm') if self.bytes.get(self.pos + 1) == Some(&b's') => {
-                self.pos += 2;
-                Ok(TimedExpr::Dur(value, Unit::Milliseconds))
-            }
-            _ => Ok(TimedExpr::Num(value)),
         }
     }
 }
@@ -504,6 +602,35 @@ where
             Some(value) => TimedValue::Num(value),
             None => return Ok(None),
         },
+        TimedExpr::ApplyUnit(inner, unit) => {
+            return match eval_timed(inner, line, bpm, resolve)? {
+                None => Ok(None),
+                Some(TimedValue::Num(n)) => Ok(Some(TimedValue::Dur(to_seconds(n, *unit, bpm)))),
+                Some(TimedValue::Dur(_)) => Err(Error::at(
+                    line,
+                    "invalid duration arithmetic: cannot apply a unit to a duration",
+                )),
+            };
+        }
+        TimedExpr::DivDurLit(inner, denom, unit) => {
+            if *denom == 0.0 {
+                return Err(Error::at(line, "division by zero"));
+            }
+            return match eval_timed(inner, line, bpm, resolve)? {
+                None => Ok(None),
+                Some(TimedValue::Num(x)) => {
+                    Ok(Some(TimedValue::Dur(to_seconds(x / *denom, *unit, bpm))))
+                }
+                Some(TimedValue::Dur(d)) => {
+                    let rhs = to_seconds(*denom, *unit, bpm);
+                    if rhs == 0.0 {
+                        Err(Error::at(line, "division by zero"))
+                    } else {
+                        Ok(Some(TimedValue::Num(d / rhs)))
+                    }
+                }
+            };
+        }
         TimedExpr::Neg(inner) => match eval_timed(inner, line, bpm, resolve)? {
             None => return Ok(None),
             Some(TimedValue::Num(n)) => TimedValue::Num(-n),
@@ -607,18 +734,17 @@ fn divide(
                 Ok(Some(TimedValue::Dur(x / y)))
             }
         }
+        (TimedValue::Dur(x), TimedValue::Dur(y)) => {
+            if y == 0.0 {
+                Err(Error::at(line, "division by zero"))
+            } else {
+                Ok(Some(TimedValue::Num(x / y)))
+            }
+        }
         _ => Err(Error::at(
             line,
             "invalid duration arithmetic: a number cannot be divided by a duration",
         )),
-    }
-}
-
-fn to_seconds(amount: f64, unit: Unit, bpm: f64) -> f64 {
-    match unit {
-        Unit::Beats => amount * 60.0 / bpm,
-        Unit::Seconds => amount,
-        Unit::Milliseconds => amount * 0.001,
     }
 }
 
@@ -643,52 +769,22 @@ pub fn parse_hz(source: &str, line: usize) -> Result<Expr> {
     Ok(expr)
 }
 
-/// Parse a duration to seconds, accepting both the typed-duration grammar and a
-/// `FRACTION UNIT` form such as `3/8b`, `1/2s`, or `5/2ms` (read as
-/// `(3/8)` of a beat) that the typed grammar would otherwise reject as
-/// `NUM / DURATION`. `source` must already be variable-expanded.
+/// Parse a duration to seconds using the unified duration grammar
+/// (`N/D<unit>`, `(expr)<unit>`, and typed arithmetic). `source` must already
+/// be variable-expanded.
 pub fn parse_duration_seconds(source: &str, line: usize, bpm: f64) -> Result<f64> {
-    let fraction = source
-        .strip_suffix("ms")
-        .map(|body| (body, Unit::Milliseconds))
-        .or_else(|| source.strip_suffix('s').map(|body| (body, Unit::Seconds)))
-        .or_else(|| source.strip_suffix('b').map(|body| (body, Unit::Beats)));
-    match parse_timed_expr(source, line) {
-        Ok(expr) => {
-            if !expr.slots().is_empty() {
-                return Err(Error::at(line, "a duration cannot reference a sequence"));
-            }
-            match eval_timed(&expr, line, bpm, &|_| None) {
-                Ok(Some(TimedValue::Dur(seconds))) => return Ok(seconds),
-                Ok(Some(TimedValue::Num(_))) => {}
-                Ok(None) => return Err(Error::at(line, "a duration must not be a rest")),
-                Err(_) if fraction.is_some() => {}
-                Err(err) => return Err(err),
-            }
-        }
-        Err(err) => {
-            if fraction.is_none() {
-                return Err(err);
-            }
-        }
-    }
-    let Some((body, unit)) = fraction else {
-        return Err(Error::at(
-            line,
-            "duration must have a 'b', 's', or 'ms' unit",
-        ));
-    };
-    let expr = expr::parse_expr(body, line)?;
+    let expr = parse_timed_expr(source, line)?;
     if !expr.slots().is_empty() {
         return Err(Error::at(line, "a duration cannot reference a sequence"));
     }
-    let amount = expr::eval(&expr, line, &|_| None)?
-        .ok_or_else(|| Error::at(line, "a duration must not be a rest"))?;
-    Ok(match unit {
-        Unit::Beats => amount * 60.0 / bpm,
-        Unit::Seconds => amount,
-        Unit::Milliseconds => amount * 0.001,
-    })
+    match eval_timed(&expr, line, bpm, &|_| None)? {
+        Some(TimedValue::Dur(seconds)) => Ok(seconds),
+        Some(TimedValue::Num(_)) => Err(Error::at(
+            line,
+            "duration must have a 'b', 's', or 'ms' unit",
+        )),
+        None => Err(Error::at(line, "a duration must not be a rest")),
+    }
 }
 
 /// A parsed duration-with-curve value such as `0.1s:exp`.
@@ -899,7 +995,7 @@ mod tests {
     fn timed_arithmetic_rejects_mixed_types() {
         let expr = parse_timed_expr("1b*1b", 1).unwrap();
         assert!(eval_timed(&expr, 1, 120.0, &|_| None).is_err());
-        let expr = parse_timed_expr("1/1b", 1).unwrap();
+        let expr = parse_timed_expr("1/(1b)", 1).unwrap();
         assert!(eval_timed(&expr, 1, 120.0, &|_| None).is_err());
     }
 
@@ -922,5 +1018,139 @@ mod tests {
         let (_, curve) = parse_duration_curve("0.1s", 1).unwrap();
         assert_eq!(curve, Curve::Lin);
         assert!(parse_duration_curve("0.1s:bounce", 1).is_err());
+    }
+
+    #[test]
+    fn duration_fraction_literals_are_tight_primaries() {
+        assert_eq!(eval("1/8b", 120.0), TimedValue::Dur(0.0625));
+        assert_eq!(eval("3/16b", 120.0), TimedValue::Dur(0.09375));
+        assert_eq!(eval("1/2s", 120.0), TimedValue::Dur(0.5));
+        assert_eq!(eval("5/2ms", 120.0), TimedValue::Dur(0.0025));
+        // `N/D<unit>` is now a duration literal rather than `num / dur`.
+        assert_eq!(eval("1/1b", 120.0), TimedValue::Dur(0.5));
+        assert_eq!(eval("1.5/2b", 120.0), TimedValue::Dur(0.375));
+        assert_eq!(eval(".5/2s", 120.0), TimedValue::Dur(0.25));
+        assert_eq!(eval("-1/8b", 120.0), TimedValue::Dur(-0.0625));
+    }
+
+    #[test]
+    fn duration_compound_arithmetic() {
+        assert_eq!(eval("1/8b+1/16b", 120.0), TimedValue::Dur(0.09375));
+        assert_eq!(eval("1/8b*3", 120.0), TimedValue::Dur(0.1875));
+        assert_eq!(eval("3*1/8b", 120.0), TimedValue::Dur(0.1875));
+        assert_eq!(eval("1/8b/2", 120.0), TimedValue::Dur(0.03125));
+        assert_eq!(eval("1b+1/8b", 120.0), TimedValue::Dur(0.5625));
+        assert_eq!(eval("(1/2)/4b", 120.0), TimedValue::Dur(0.0625));
+        // Direct parser calls also accept spaces around `/`, bypassing the
+        // tight `N/D<unit>` primary via `DivDurLit`.
+        assert_eq!(eval("(1+2) / 4b", 120.0), TimedValue::Dur(0.375));
+        assert_eq!(eval("1 / 8b", 120.0), TimedValue::Dur(0.0625));
+        assert_eq!(eval("1 / 2 / 4b", 120.0), TimedValue::Dur(0.0625));
+    }
+
+    #[test]
+    fn duration_expression_fractions_and_postfix_units() {
+        assert_eq!(eval("(1+2)/4b", 120.0), TimedValue::Dur(0.375));
+        assert_eq!(eval("(1+2)b", 120.0), TimedValue::Dur(1.5));
+        assert_eq!(eval("((1+2)/4)b", 120.0), TimedValue::Dur(0.375));
+        let value = eval_timed(
+            &parse_timed_expr("(&a+1)/4b", 1).unwrap(),
+            1,
+            120.0,
+            &|_| Some(2.0),
+        )
+        .unwrap();
+        assert_eq!(value, Some(TimedValue::Dur(0.375)));
+        let value = eval_timed(&parse_timed_expr("(&a+1)b", 1).unwrap(), 1, 120.0, &|_| {
+            Some(2.0)
+        })
+        .unwrap();
+        assert_eq!(value, Some(TimedValue::Dur(1.5)));
+        let value = eval_timed(&parse_timed_expr("&n/4b", 1).unwrap(), 1, 120.0, &|_| {
+            Some(2.0)
+        })
+        .unwrap();
+        assert_eq!(value, Some(TimedValue::Dur(0.25)));
+    }
+
+    #[test]
+    fn duration_slots_survive_apply_unit_and_div_dur_lit() {
+        assert_eq!(parse_timed_expr("(&a+1)/4b", 1).unwrap().slots(), vec!["a"]);
+        assert_eq!(parse_timed_expr("(&a+1)b", 1).unwrap().slots(), vec!["a"]);
+        // A rest in either operand makes the whole expression a rest.
+        let unit = parse_timed_expr("(&a+1)/4b", 1).unwrap();
+        assert_eq!(eval_timed(&unit, 1, 120.0, &|_| None).unwrap(), None);
+        let applied = parse_timed_expr("(&a+1)b", 1).unwrap();
+        assert_eq!(eval_timed(&applied, 1, 120.0, &|_| None).unwrap(), None);
+    }
+
+    #[test]
+    fn duration_ratios_are_dimensionless_numbers() {
+        assert_eq!(eval("1s/1b", 120.0), TimedValue::Num(2.0));
+        assert_eq!(eval("1b/2b", 120.0), TimedValue::Num(0.5));
+        assert_eq!(eval("1b/1/8b", 120.0), TimedValue::Num(8.0));
+        assert_eq!(eval("1b/(1/8b)", 120.0), TimedValue::Num(8.0));
+        assert_eq!(eval("(1b+0.5s)/2b", 120.0), TimedValue::Num(1.0));
+        assert_eq!(eval("(1s/1b)*100ms", 120.0), TimedValue::Dur(0.2));
+    }
+
+    #[test]
+    fn duration_error_cases() {
+        // Parse-time errors.
+        for source in [
+            "1/0b", "(1+2)/0b", "1b/0s", "10m", "1/8x", "(1+2)x", "10msx", "5s1", "1/8b.5",
+        ] {
+            assert!(parse_timed_expr(source, 1).is_err(), "{source}");
+        }
+        // Evaluation-time rejections.
+        for source in [
+            "1/(4b)", "1/(1b)", "1/(2*1b)", "1/-8b", "1/2/4b", "1b*1/8b", "1b*1b", "1+1/8b",
+            "(1b)b",
+        ] {
+            let expr = parse_timed_expr(source, 1).unwrap();
+            assert!(eval_timed(&expr, 1, 120.0, &|_| None).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn duration_curve_accepts_unified_grammar() {
+        for (source, expected, curve) in [
+            ("1/8b:exp", 0.0625, Curve::Exp),
+            ("(1+2)/4b:lin", 0.375, Curve::Lin),
+            ("1/8b+1/16b:exp", 0.09375, Curve::Exp),
+            ("(1+2)ms:exp", 0.003, Curve::Exp),
+        ] {
+            let (expr, parsed_curve) = parse_duration_curve(source, 1).unwrap();
+            assert_eq!(parsed_curve, curve, "{source}");
+            assert_eq!(
+                eval_timed(&expr, 1, 120.0, &|_| None).unwrap(),
+                Some(TimedValue::Dur(expected)),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn duration_seconds_uses_unified_grammar() {
+        for (source, expected) in [
+            ("1/8b", 0.0625),
+            ("(1+2)/4b", 0.375),
+            ("(1+2)b", 1.5),
+            ("1/8b+1/16b", 0.09375),
+            ("(1s/1b)*50ms", 0.1),
+        ] {
+            assert_eq!(
+                parse_duration_seconds(source, 1, 120.0).unwrap(),
+                expected,
+                "{source}"
+            );
+        }
+        // A malformed mixed-type expression is no longer silently fixed up.
+        for source in ["1+1/2b", "1s/1b", "1/(4b)", "1/2/4b", "&a/4b"] {
+            assert!(
+                parse_duration_seconds(source, 1, 120.0).is_err(),
+                "{source}"
+            );
+        }
     }
 }
