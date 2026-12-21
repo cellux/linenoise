@@ -13,6 +13,11 @@ use crate::expr::{self, Expr};
 use crate::params::{self, SeqKind, SlotSeq, TimedExpr, TimedValue};
 use crate::scale::degree_f64_to_midi;
 
+/// Relative tolerance used when comparing cumulative step durations against a
+/// pattern's logical length, preventing floating-point sum drift (e.g.
+/// `16 * (60/72)` vs `16 * 60 / 72`) from triggering a phantom extra fill step.
+pub(crate) const FILL_REL_EPS: f64 = 1e-12;
+
 /// One command's parsed, slot-resolved recipe.
 #[derive(Debug)]
 pub(crate) struct CommandRecipe {
@@ -241,9 +246,10 @@ impl CommandRecipe {
 
     /// Materialize enough notes to reach `target_seconds` of logical time.
     pub(crate) fn fill(&self, target_seconds: f64) -> Result<CommandValues> {
+        let cutoff = target_seconds * (1.0 - FILL_REL_EPS);
         let mut cumulative = 0.0f64;
         let mut count = 0usize;
-        while cumulative < target_seconds {
+        while cumulative < cutoff {
             cumulative += self.step_at(count)?;
             count += 1;
             if count > 100_000_000 {

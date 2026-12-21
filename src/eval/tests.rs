@@ -546,6 +546,23 @@ fn shorter_command_cycles_to_fill_the_pattern() {
     assert_eq!(cycled.samples.len(), explicit.samples.len());
 }
 
+#[test]
+fn fill_ignores_floating_point_rounding_drift() {
+    // At 72 BPM, summing 16 x 1b drifts ~1.8e-15 s above 1 x 16b and ~5.3e-15 s
+    // above 32 x 1/2b. Neither shorter-by-epsilon line should trigger an extra
+    // phantom fill note extending past the 16-beat (40/3 s) pattern.
+    let render = render_ok(
+        "bpm=72 step=1b sr=120 ch=1\n\
+         &s16: 0000000000000000\n\
+         &s32: 00000000000000000000000000000000\n\
+         : osc pitch=C4+&s16 amp=0.1\n\
+         : osc pitch=C4+&s32 step=1/2b dur=1/2b amp=0.1\n\
+         : osc pitch=C4 step=16b dur=16b amp=0.1\n",
+    );
+    // 16 beats at 72 BPM = 40/3 s; at sr=120 that is exactly 1600 samples.
+    assert_eq!(render.samples.len(), 1600);
+}
+
 // --- Variables, scopes, and selections (regression) ---
 
 #[test]

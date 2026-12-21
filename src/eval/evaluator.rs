@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use crate::builtin;
 use crate::error::{Error, Result};
-use crate::eval::command::{CommandMeta, CommandRecipe, Pattern, PreparedCommand, Voice};
+use crate::eval::command::{
+    CommandMeta, CommandRecipe, Pattern, PreparedCommand, Voice, FILL_REL_EPS,
+};
 use crate::eval::compile::BlockCompiler;
 use crate::eval::program::{quiet_window_samples, BlockTemplate};
 use crate::eval::render::{render_patterns, render_with_buses, uses_score_buses};
@@ -209,7 +211,7 @@ impl Evaluator {
         let mut rendered_len = 0usize;
 
         for command in &mut commands {
-            if command.values.logical_duration < pattern_logical {
+            if command.values.logical_duration < pattern_logical * (1.0 - FILL_REL_EPS) {
                 command.values = command.recipe.fill(pattern_logical)?;
             }
             let command_index = metas.len();
