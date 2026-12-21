@@ -1,29 +1,29 @@
-# Envelopes, slides, and general signal expressions.
+# Envelopes, curves (`:lin`, `:exp`, `:in`, `:s`), slides, and chord voices.
 #
 # A dreamy portamento study showcasing:
-#   - Arriving (`~glide<`) and departing (`~dep>`) slides, `:lin` and `:exp`,
-#     driving `pitch`, `transpose`, and `amp`
-#   - All three `env` / `adsr` families: one-shot `AHD` with `hold`, gated
-#     attack-release `AR`, gated decay-sustain `ADS` (no release), `ADSR`, and
-#     full `AHDSR`
+#   - Arriving (`~glide<`) and departing (`~dep>`) slides with `:s` and `:exp`
+#     curves driving `pitch`, `transpose`, and `amp`
+#   - All four interpolation curves (`:lin`, `:exp`, `:in`, `:s`) across the
+#     `env` / `adsr` families (`AHD`, `AR`, `ADS`, `ADSR`, `AHDSR`)
+#   - Polyphonic chords (`C3,G3`, `F3,A3`) voiced directly in a single command
 
-bpm=100 step=0.5b
+bpm=100 step=1/2b
 
 ~env:   env attack=0.05s:lin decay=0.2s:exp sustain=0.55 release=0.45s:exp
 ~ahd:   env attack=0.015s:lin hold=0.05s decay=0.28s:exp
-~ar:    env attack=0.18s:exp release=0.35s:lin
+~ar:    env attack=0.28s:in release=0.35s:lin
 ~ads:   env attack=0.02s decay=0.12s sustain=0.55
 ~ahdsr: adsr attack=0.04s hold=0.06s decay=0.16s:exp sustain=0.55 release=0.4s:exp
 
-~glide: slide dur=0.14s:lin
+~glide: slide dur=0.14s:s
 ~dep:   slide dur=0.16s:exp
 
-# Pattern 1: lyrical arriving-slide melody (`~glide<`) with independent
-# transpose glide over an `AHD` harp arpeggio and warm `AR` / `ADS` chords.
-&notes: 0479c974
-&ties:  01110111
-&shift: 00020000
-&harp:  07c747c79ec97bc7
+# Pattern 1: lyrical S-curve arriving-slide melody (`~glide<`) with independent
+# transpose glide over an `AHD` harp arpeggio and an ease-in (`:in`) fifth chord.
+&notes: 0479 c974
+&ties:  0111 0111
+&shift: 0002 0000
+&harp:  07c7 47c7 | 9ec9 7bc7
 
 : osc pitch=~glide<(C4+&notes) \
        transpose=~glide<&shift \
@@ -31,19 +31,17 @@ bpm=100 step=0.5b
        dur=0.55s \
        amp=~env*0.30
 : osc pitch=C3+&harp dur=0.12s amp=~ahd*0.18
-: osc pitch=C3 dur=2.2s amp=~ar*0.16
-: osc pitch=G3 dur=2.0s amp=~ads*0.14
+: osc pitch=C3,G3    dur=2.2s  amp=~ar*0.13
 
 # Pattern 2: departing exponential slide (`~dep>`) on both `pitch` and `amp`
-# swell through a full `AHDSR` envelope, resolving on a warm triad.
-&ans:   97420247
-&swell: 6mzp6mzp
-&harp2: 59c97bc707c707c7
+# swell through a full `AHDSR` envelope, resolving on a warm major third.
+&ans:   9742 0247
+&swell: 6mzp 6mzp
+&harp2: 59c9 7bc7 | 07c7 07c7
 
 : osc pitch=~dep>(C4+&ans) \
        tie=&ties \
        dur=0.55s \
        amp=~dep>(&swell*0.32)*~ahdsr
 : osc pitch=C3+&harp2 dur=0.12s amp=~ahd*0.18
-: osc pitch=F3 dur=2.2s amp=~ar*0.15
-: osc pitch=A3 dur=2.0s amp=~ads*0.13
+: osc pitch=F3,A3     dur=2.0s  amp=~ads*0.12

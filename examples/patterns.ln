@@ -1,46 +1,45 @@
-# Sequential patterns separated by blank lines.
+# Sequential patterns, reusable `%name:` pattern blocks, and `repeat N`.
 #
-# A pattern is a group of command lines that start together and mix. The next
-# pattern begins where the previous pattern's logical duration ends. Global
-# settings and slot definitions may change between patterns.
+# A pattern is a group of command lines that start together and mix; blank lines
+# commit the pattern and start the next. A `%name:` pattern block bundles a
+# reusable group of commands invoked via `: %name [k=v ...]` with optional
+# scoped overrides, and `repeat N` plays a pattern `N` times in a row.
 #
-# Four-bar chord progression in A minor (Am7 -> Fmaj7 -> Cmaj7 -> G6) with a
-# walking bass, warm chord tones, and a developing melody.
+# Four-bar chord progression in A minor (Am7 -> Fmaj7 -> Cmaj7 -> G6) arranged
+# with a single reusable `%trio:` block and local `bpm` ritardando at the close.
 
-bpm=108 step=0.5b scale=minor root=A3
+bpm=108 step=1/2b scale=minor root=A3
 
 ~pluck: env attack=6ms decay=280ms:exp
 ~warm:  env attack=30ms decay=180ms:exp sustain=0.6 release=150ms:exp
 ~lead:  env attack=15ms decay=220ms:exp sustain=0.55 release=180ms:exp
 
-# Pattern 1: Am7 -- gentle opening motif.
-&bass:  0...0...
-&arp:   02467642
-&mel:   4..67.4.
-: osc degree=&bass root=A2 dur=1.8b amp=~warm*0.26
+%trio:
+: osc degree=&bass root=A2 dur=1.8b  amp=~warm*0.26
 : osc degree=&arp  root=A3 dur=0.45b amp=~pluck*0.18
 : osc degree=&mel  root=A4 dur=0.9b  amp=~lead*0.20
+
+# Pattern 1: Am7 -- opening motif (repeated twice via `repeat 2`).
+&bass: 0... 0...
+&arp:  0246 7642
+&mel:  4..6 7.4.
+: %trio
+repeat 2
 
 # Pattern 2: Fmaj7 -- lifted harmony and answering phrase.
-&bass:  5...5...
-&arp:   579bc975
-&mel:   5..79.7.
-: osc degree=&bass root=A2 dur=1.8b amp=~warm*0.26
-: osc degree=&arp  root=A3 dur=0.45b amp=~pluck*0.18
-: osc degree=&mel  root=A4 dur=0.9b  amp=~lead*0.20
+&bass: 5... 5...
+&arp:  579b c975
+&mel:  5..7 9.7.
+: %trio
 
 # Pattern 3: Cmaj7 -- bright turn with syncopated melody.
-&bass:  2...2...
-&arp:   2469b964
-&mel:   9.764.67
-: osc degree=&bass root=A2 dur=1.8b amp=~warm*0.26
-: osc degree=&arp  root=A3 dur=0.45b amp=~pluck*0.18
-: osc degree=&mel  root=A4 dur=0.7b  amp=~lead*0.20
+&bass: 2... 2...
+&arp:  2469 b964
+&mel:  9.76 4.67
+: %trio
 
-# Pattern 4: G6 resolving back toward A -- gentle ritardando via local bpm.
-&bass:  6...6...
-&arp:   68abd864
-&mel:   8.7.6.4.
-: osc degree=&bass root=A2 bpm=100 dur=1.9b amp=~warm*0.26
-: osc degree=&arp  root=A3 bpm=100 dur=0.45b amp=~pluck*0.18
-: osc degree=&mel  root=A4 bpm=100 dur=1.1b  amp=~lead*0.22
+# Pattern 4: G6 resolving back toward A -- gentle ritardando via `%trio` override.
+&bass: 6... 6...
+&arp:  68ab d864
+&mel:  8.7. 6.4.
+: %trio bpm=100

@@ -168,6 +168,7 @@ struct SampleEval<'a> {
     sample: usize,
     elapsed: f64,
     score_seconds: f64,
+    pattern_seconds: f64,
     refs: &'a VoiceRefs<'a>,
     mods: &'a [SignalTrack],
     taps: &'a [Frame],
@@ -180,6 +181,7 @@ impl ModEval for SampleEval<'_> {
             self.sample,
             self.elapsed,
             self.score_seconds,
+            self.pattern_seconds,
             self.refs,
             line,
             self.taps,
@@ -201,6 +203,7 @@ impl ModEval for SampleEval<'_> {
                 self.sample,
                 self.elapsed,
                 self.score_seconds,
+                self.pattern_seconds,
                 self.refs,
                 line,
                 self.taps,
@@ -213,6 +216,7 @@ impl ModEval for SampleEval<'_> {
                 self.sample,
                 self.elapsed,
                 self.score_seconds,
+                self.pattern_seconds,
                 self.refs,
                 line,
                 self.taps,
@@ -235,6 +239,7 @@ fn step_sample(
     sample: usize,
     elapsed: f64,
     score_seconds: f64,
+    pattern_seconds: f64,
     score_start: usize,
     sr: f64,
     refs: &VoiceRefs,
@@ -295,6 +300,7 @@ fn step_sample(
                     sample,
                     elapsed,
                     score_seconds,
+                    pattern_seconds,
                     refs,
                     mods,
                     taps,
@@ -313,6 +319,7 @@ fn step_sample(
                     sample,
                     elapsed,
                     score_seconds,
+                    pattern_seconds,
                     refs,
                     mods,
                     taps,
@@ -327,6 +334,7 @@ fn step_sample(
                     sample,
                     elapsed,
                     score_seconds,
+                    pattern_seconds,
                     refs,
                     mods,
                     taps,
@@ -361,6 +369,7 @@ fn step_sample(
                     sample,
                     elapsed,
                     score_seconds,
+                    pattern_seconds,
                     refs,
                     mods,
                     taps,
@@ -382,6 +391,7 @@ fn step_sample(
                     sample,
                     elapsed,
                     score_seconds,
+                    pattern_seconds,
                     refs,
                     mods,
                     taps,
@@ -431,6 +441,7 @@ pub(crate) fn execute_program(
     for sample in start..end.min(buffer.len()) {
         let elapsed = (sample - start) as f64 / sr;
         let score_seconds = (score_start + sample) as f64 / sr;
+        let pattern_seconds = sample as f64 / sr;
         stack.clear();
         let top = step_sample(
             nodes,
@@ -441,6 +452,7 @@ pub(crate) fn execute_program(
             sample,
             elapsed,
             score_seconds,
+            pattern_seconds,
             score_start,
             sr,
             refs,
@@ -483,6 +495,7 @@ pub(crate) fn execute_post_bus(
     let mut last = active_end;
     for sample in 0..end {
         let score_seconds = (score_start + sample) as f64 / sr;
+        let pattern_seconds = sample as f64 / sr;
         stack.clear();
         stack.push(input.get(sample).copied().unwrap_or([0.0, 0.0]));
         let top = step_sample(
@@ -494,6 +507,7 @@ pub(crate) fn execute_post_bus(
             sample,
             score_seconds,
             score_seconds,
+            pattern_seconds,
             score_start,
             sr,
             refs,

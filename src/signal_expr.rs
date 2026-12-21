@@ -26,6 +26,10 @@ pub enum RawSignalExpr {
     Num(f64),
     /// A `&name` slot reference.
     Slot(String),
+    /// A polyphonic chord: two or more note/number atoms separated by commas,
+    /// or a single `Note:quality` named chord. Values are absolute MIDI notes
+    /// in pitch mode and scale degrees in degree mode.
+    Chord(Vec<f64>),
     /// A `~name` reference to a declared signal.
     Signal(String),
     /// A `~name<target` or `~name>target` slide reference.
@@ -62,6 +66,7 @@ impl RawSignalExpr {
     fn collect_slots(&self, out: &mut Vec<String>) {
         match self {
             RawSignalExpr::Num(_)
+            | RawSignalExpr::Chord(_)
             | RawSignalExpr::Signal(_)
             | RawSignalExpr::VoicePitch
             | RawSignalExpr::VoiceAmp
@@ -96,13 +101,36 @@ impl RawSignalExpr {
 /// and its slide targets). A stray `$` is reported as an error because variable
 /// expansion happens textually before parsing.
 pub fn parse_signal_expr(source: &str, allow_notes: bool, line: usize) -> Result<RawSignalExpr> {
+    parse_with(source, allow_notes, false, None, line)
+}
+
+/// Parse a top-level command `pitch=`/`degree=` expression with chord atoms
+/// enabled. `allow_notes` selects pitch (note literals) versus degree (plain
+/// numbers); either way, comma-separated and `Note:quality` chords are
+/// accepted.
+pub fn parse_chord_signal_expr(
+    source: &str,
+    allow_notes: bool,
+    line: usize,
+) -> Result<RawSignalExpr> {
+    parse_with(source, allow_notes, true, None, line)
+}
+
+fn parse_with(
+    source: &str,
+    allow_notes: bool,
+    allow_chords: bool,
+    duration_bpm: Option<f64>,
+    line: usize,
+) -> Result<RawSignalExpr> {
     let mut parser = Parser {
         bytes: source.as_bytes(),
         pos: 0,
         line,
         allow_notes,
+        allow_chords,
         allow_signals: true,
-        duration_bpm: None,
+        duration_bpm,
     };
     parser.finish()
 }
@@ -116,15 +144,7 @@ pub fn parse_signal_expr(source: &str, allow_notes: bool, line: usize) -> Result
 /// This is the parser used by modulated duration parameters such as `delay
 /// time`, `comb time`, `reverb decay`, and `haas time`.
 pub fn parse_duration_signal_expr(source: &str, bpm: f64, line: usize) -> Result<RawSignalExpr> {
-    let mut parser = Parser {
-        bytes: source.as_bytes(),
-        pos: 0,
-        line,
-        allow_notes: false,
-        allow_signals: true,
-        duration_bpm: Some(bpm),
-    };
-    parser.finish()
+    parse_with(source, false, false, Some(bpm), line)
 }
 
 /// A parsed signal subexpression together with whether it carries an explicit
@@ -142,6 +162,9 @@ struct Parser<'a> {
     pos: usize,
     line: usize,
     allow_notes: bool,
+    /// When set, an atom may be a comma-separated chord or `Note:quality`
+    /// named chord. Only top-level command `pitch=`/`degree=` set this.
+    allow_chords: bool,
     allow_signals: bool,
     /// When set, numeric primaries accept duration units and the `N/D<unit>`
     /// shorthand. Mutually exclusive with `allow_notes`.
@@ -279,6 +302,11 @@ impl Parser<'_> {
 
     fn parse_unary(&mut self) -> Result<ParsedExpr> {
         self.skip_ws();
+        if self.allow_chords {
+            if let Some(parsed) = self.try_parse_chord()? {
+                return Ok(parsed);
+            }
+        }
         match self.peek() {
             Some(b'+') => {
                 self.pos += 1;
@@ -422,6 +450,112 @@ impl Parser<'_> {
         }
     }
 
+    /// Try to parse a chord atom at the current position.
+    ///
+    /// A chord is either a single `Note:quality` named chord, or two or more
+    /// note/number elements separated by commas. A lone note or number is not
+    /// a chord: the position is restored so ordinary unary parsing handles the
+    /// leading sign and atom. A leading sign binds only to the first element,
+    /// so `-1,1,3,7` is `[-1, 1, 3, 7]`.
+    fn try_parse_chord(&mut self) -> Result<Option<ParsedExpr>> {
+        let saved = self.pos;
+        let Some(mut first) = self.parse_chord_element()? else {
+            self.pos = saved;
+            return Ok(None);
+        };
+        let named = first.len() > 1;
+        self.skip_ws();
+        let mut saw_comma = false;
+        while self.peek() == Some(b',') {
+            saw_comma = true;
+            self.pos += 1;
+            let Some(mut element) = self.parse_chord_element()? else {
+                return Err(Error::at(self.line, "expected a chord element after ','"));
+            };
+            first.append(&mut element);
+            self.skip_ws();
+        }
+        if !saw_comma && !named {
+            self.pos = saved;
+            return Ok(None);
+        }
+        Ok(Some(ParsedExpr {
+            expr: RawSignalExpr::Chord(first),
+            is_dur: false,
+        }))
+    }
+
+    /// Parse one chord element: an optional sign followed by a note literal, a
+    /// `Note:quality` named chord, or a decimal number.
+    fn parse_chord_element(&mut self) -> Result<Option<Vec<f64>>> {
+        self.skip_ws();
+        let sign = match self.peek() {
+            Some(b'+') => {
+                self.pos += 1;
+                1.0
+            }
+            Some(b'-') => {
+                self.pos += 1;
+                -1.0
+            }
+            _ => 1.0,
+        };
+        let Some(mut values) = self.parse_chord_element_body()? else {
+            return Ok(None);
+        };
+        for value in &mut values {
+            *value *= sign;
+        }
+        Ok(Some(values))
+    }
+
+    fn parse_chord_element_body(&mut self) -> Result<Option<Vec<f64>>> {
+        self.skip_ws();
+        if self.allow_notes {
+            if let Some(values) = self.parse_note_element()? {
+                return Ok(Some(values));
+            }
+        }
+        if matches!(self.peek(), Some(c) if c.is_ascii_digit() || c == b'.') {
+            let value = self.scan_number()?;
+            return Ok(Some(vec![value]));
+        }
+        Ok(None)
+    }
+
+    /// Parse a note literal, optionally followed by `:quality`.
+    fn parse_note_element(&mut self) -> Result<Option<Vec<f64>>> {
+        let Some((root, note_end)) = try_parse_note_literal(self.bytes, self.pos, self.line)?
+        else {
+            return Ok(None);
+        };
+        if self.bytes.get(note_end) == Some(&b':') {
+            let start = note_end + 1;
+            let mut end = start;
+            while let Some(&c) = self.bytes.get(end) {
+                if c.is_ascii_alphanumeric() || c == b'#' {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            let quality = std::str::from_utf8(&self.bytes[start..end])
+                .map_err(|_| Error::at(self.line, "invalid chord quality"))?;
+            let Some(offsets) = crate::chord::quality_offsets(quality) else {
+                return Err(Error::at(
+                    self.line,
+                    format!("unknown chord quality '{}'", quality),
+                ));
+            };
+            self.pos = end;
+            return Ok(Some(
+                offsets.iter().map(|offset| root + *offset as f64).collect(),
+            ));
+        }
+        self.pos = note_end;
+        Ok(Some(vec![root]))
+    }
+
     /// Parse a slide target: a unary sign applied to a scalar primary.
     ///
     /// Binary operators are deliberately excluded so a slide binds tightly;
@@ -429,6 +563,11 @@ impl Parser<'_> {
     /// parentheses.
     fn parse_slide_target(&mut self) -> Result<ParsedExpr> {
         self.skip_ws();
+        if self.allow_chords {
+            if let Some(parsed) = self.try_parse_chord()? {
+                return Ok(parsed);
+            }
+        }
         match self.peek() {
             Some(b'+') => {
                 self.pos += 1;
@@ -619,6 +758,7 @@ fn to_scalar_expr(raw: &RawSignalExpr, line: usize) -> Result<Expr> {
             Box::new(to_scalar_expr(a, line)?),
             Box::new(to_scalar_expr(b, line)?),
         )),
+        RawSignalExpr::Chord(values) => Ok(Expr::Chord(values.clone())),
         RawSignalExpr::Signal(_)
         | RawSignalExpr::Slide { .. }
         | RawSignalExpr::VoicePitch
@@ -654,6 +794,57 @@ mod tests {
         );
         assert_eq!(parse("&a").slots(), vec!["a"]);
         assert_eq!(parse("1/4"), RawSignalExpr::Div(num(1.0), num(4.0)));
+    }
+
+    #[test]
+    fn chord_atoms_parse_in_pitch_and_degree_modes() {
+        let chord = parse_chord_signal_expr("C3,E3,G3", true, 1).unwrap();
+        assert_eq!(chord, RawSignalExpr::Chord(vec![48.0, 52.0, 55.0]));
+
+        // A lone note is not a chord.
+        assert_eq!(
+            parse_chord_signal_expr("C3", true, 1).unwrap(),
+            RawSignalExpr::Num(48.0)
+        );
+
+        // A leading sign binds only to the first element.
+        assert_eq!(
+            parse_chord_signal_expr("-1,1,3,7", false, 1).unwrap(),
+            RawSignalExpr::Chord(vec![-1.0, 1.0, 3.0, 7.0])
+        );
+        // A signed lone number is still ordinary unary negation.
+        assert_eq!(
+            parse_chord_signal_expr("-1", false, 1).unwrap(),
+            RawSignalExpr::Neg(num(1.0))
+        );
+
+        // Named chords are chords even without commas.
+        assert_eq!(
+            parse_chord_signal_expr("C3:m9", true, 1).unwrap(),
+            RawSignalExpr::Chord(vec![48.0, 51.0, 55.0, 58.0, 62.0])
+        );
+        assert_eq!(
+            parse_chord_signal_expr("C2,C3:m9", true, 1).unwrap(),
+            RawSignalExpr::Chord(vec![36.0, 48.0, 51.0, 55.0, 58.0, 62.0])
+        );
+
+        // Arithmetic binds looser than the comma chord.
+        assert_eq!(
+            parse_chord_signal_expr("C3,E3,G3+12", true, 1).unwrap(),
+            RawSignalExpr::Add(
+                Box::new(RawSignalExpr::Chord(vec![48.0, 52.0, 55.0])),
+                num(12.0)
+            )
+        );
+
+        for source in ["C3,", ",C3", "C3,,E3", "C3:unknown"] {
+            assert!(
+                parse_chord_signal_expr(source, true, 1).is_err(),
+                "{source}"
+            );
+        }
+        // Without chord mode a comma is a syntax error.
+        assert!(parse_signal_expr("C3,E3", true, 1).is_err());
     }
 
     #[test]
@@ -741,6 +932,34 @@ mod tests {
             }
             other => panic!("expected slide, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn chord_slide_targets_parse() {
+        match parse_chord_signal_expr("~glide<C3,E3,G3", true, 1).unwrap() {
+            RawSignalExpr::Slide { target, .. } => {
+                assert_eq!(target, Expr::Chord(vec![48.0, 52.0, 55.0]));
+            }
+            other => panic!("expected slide, got {other:?}"),
+        }
+        // Arithmetic after the target binds to the whole slide signal, exactly
+        // as it does for a scalar target.
+        match parse_chord_signal_expr("~glide<C3,E3,G3+12", true, 1).unwrap() {
+            RawSignalExpr::Add(left, right) => {
+                assert!(matches!(*left, RawSignalExpr::Slide { .. }));
+                assert_eq!(*right, RawSignalExpr::Num(12.0));
+            }
+            other => panic!("expected add, got {other:?}"),
+        }
+        // A negative scalar target stays ordinary unary negation.
+        match parse_chord_signal_expr("~glide<-5", true, 1).unwrap() {
+            RawSignalExpr::Slide { target, .. } => {
+                assert_eq!(target, Expr::Neg(Box::new(Expr::Num(5.0))));
+            }
+            other => panic!("expected slide, got {other:?}"),
+        }
+        // Chord atoms are still rejected without chord mode.
+        assert!(parse_signal_expr("~glide<C3,E3", true, 1).is_err());
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod builtin;
+pub mod chord;
 pub mod cli;
 pub mod dsp;
 pub mod error;

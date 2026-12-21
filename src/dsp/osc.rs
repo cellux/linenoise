@@ -261,13 +261,19 @@ impl Osc {
 #[derive(Debug, Clone, Copy)]
 struct OscSpec {
     wave: OscWave,
-    pitch: ModId,
+    /// Voice pitch in MIDI, or `None` when `freq` supplies Hz directly.
+    pitch: Option<ModId>,
+    /// Direct frequency in Hz, bypassing `midi_to_freq`.
+    freq: Option<ModId>,
     pw: ModId,
     detune: ModId,
     phase: f64,
     free: bool,
     sync: ModId,
-    sync_pitch: ModId,
+    /// Hard-sync master pitch in MIDI, or `None` when `sync.freq` is used.
+    sync_pitch: Option<ModId>,
+    /// Hard-sync master frequency in Hz.
+    sync_freq: Option<ModId>,
     seed: i64,
     fm: Option<ModId>,
     amp: Option<ModId>,
@@ -339,7 +345,13 @@ impl DspProcessor for OscProcessor {
             }
             None => 0.0,
         };
-        let pitch = ctx.eval_mod(self.spec.pitch, line)?;
+        let freq = match self.spec.freq {
+            Some(id) => ctx.eval_mod(id, line)?.max(0.0),
+            None => {
+                let pitch = ctx.eval_mod(self.spec.pitch.expect("pitch or freq"), line)?;
+                midi_to_freq(pitch.clamp(0.0, 127.0))
+            }
+        };
         let pw = ctx.eval_mod(self.spec.pw, line)?.clamp(0.01, 0.99);
         let detune = ctx.eval_mod(self.spec.detune, line)?.max(0.0);
         let fm_index = match self.spec.fm {
@@ -347,10 +359,15 @@ impl DspProcessor for OscProcessor {
             None => 0.0,
         };
         let sync = ctx.eval_mod(self.spec.sync, line)? != 0.0;
-        let freq = midi_to_freq(pitch.clamp(0.0, 127.0));
         let sync_freq = if sync {
-            let sync_pitch = ctx.eval_mod(self.spec.sync_pitch, line)?;
-            midi_to_freq(sync_pitch.clamp(0.0, 127.0))
+            match self.spec.sync_freq {
+                Some(id) => ctx.eval_mod(id, line)?.max(0.0),
+                None => {
+                    let sync_pitch =
+                        ctx.eval_mod(self.spec.sync_pitch.expect("sync.pitch or sync.freq"), line)?;
+                    midi_to_freq(sync_pitch.clamp(0.0, 127.0))
+                }
+            }
         } else {
             0.0
         };
@@ -377,12 +394,14 @@ pub fn compile(
         &[
             "wave",
             "pitch",
+            "freq",
             "pw",
             "detune",
             "phase",
             "fm",
             "sync",
             "sync.pitch",
+            "sync.freq",
             "seed",
             "amp",
         ],
@@ -400,9 +419,32 @@ pub fn compile(
         }
         None => OscWave::Sine,
     };
+    if map.contains_key("freq") && map.contains_key("pitch") {
+        return Err(Error::at(
+            line,
+            "osc cannot specify both 'pitch' and 'freq'",
+        ));
+    }
+    if map.contains_key("sync.freq") && map.contains_key("sync.pitch") {
+        return Err(Error::at(
+            line,
+            "osc cannot specify both 'sync.pitch' and 'sync.freq'",
+        ));
+    }
+    let freq = match map.get("freq") {
+        Some(value) => Some(ctx.mod_signal(value, line, false)?),
+        None => None,
+    };
     let pitch = match map.get("pitch") {
-        Some(value) => ctx.mod_signal(value, line, true)?,
-        None => ctx.default_voice_pitch(line)?,
+        Some(value) => Some(ctx.mod_signal(value, line, true)?),
+        None if freq.is_some() => None,
+        None if ctx.in_post() => {
+            return Err(Error::at(
+                line,
+                "osc pitch is required after bus (or use freq)",
+            ));
+        }
+        None => Some(ctx.default_voice_pitch(line)?),
     };
     let pw = mod_or_default(ctx, &map, "pw", 0.5, line, false)?;
     let detune = mod_or_default(ctx, &map, "detune", 0.0, line, false)?;
@@ -419,13 +461,21 @@ pub fn compile(
     };
     let has_sync = map.contains_key("sync");
     let sync = mod_or_default(ctx, &map, "sync", 0.0, line, false)?;
+    let sync_freq = match map.get("sync.freq") {
+        Some(value) => Some(ctx.mod_signal(value, line, false)?),
+        None => None,
+    };
     let sync_pitch = match map.get("sync.pitch") {
-        Some(value) => ctx.mod_signal(value, line, true)?,
-        None if !has_sync => ctx.const_mod(0.0),
+        Some(value) => Some(ctx.mod_signal(value, line, true)?),
+        None if sync_freq.is_some() => None,
+        None if !has_sync => Some(ctx.const_mod(0.0)),
         None if ctx.in_post() => {
-            return Err(Error::at(line, "osc sync.pitch is required after bus"));
+            return Err(Error::at(
+                line,
+                "osc sync.pitch is required after bus (or use sync.freq)",
+            ));
         }
-        None => ctx.default_voice_pitch(line)?,
+        None => Some(ctx.default_voice_pitch(line)?),
     };
     let seed = match map.get("seed") {
         Some(value) => ctx.integer(value, line)?,
@@ -443,12 +493,14 @@ pub fn compile(
     Ok(Box::new(OscSpec {
         wave,
         pitch,
+        freq,
         pw,
         detune,
         phase,
         free,
         sync,
         sync_pitch,
+        sync_freq,
         seed,
         fm,
         amp,

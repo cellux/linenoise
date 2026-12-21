@@ -1,7 +1,7 @@
 # westcoast.ln -- timbral-shaping showcase for the extended DSP blocks.
 #
-# A 12-second west-coast / Buchla-flavoured sketch demonstrating:
-#   - `fold` (continuous triangle wavefolder) with a modulated `drive`
+# A west-coast / Buchla-flavoured sketch demonstrating:
+#   - `fold` (continuous triangle wavefolder) driven by a pattern-synced `ramp`
 #   - `comb` as a Karplus-Strong resonator (`pitch`, `feedback`, `damp`)
 #   - `formant` vowel filtering with the literal `vowel=a` shorthand
 #   - `dcblock` on a stacked-noise pad
@@ -9,18 +9,17 @@
 #   - `osc wave=pink` / `brown` colored noise
 #   - `eq type=lowshelf` / `highshelf` shelves
 
-bpm=112 step=0.25b ch=2 scale=minor root=D4
+bpm=112 step=1/4b ch=2 scale=minor root=D4
 
 ~k.amp:   env attack=1ms decay=130ms:exp
-~p.amp:   env attack=2ms decay=190ms:exp sustain=0.3 release=110ms:exp
-~b.amp:   adsr attack=5ms decay=150ms:exp sustain=0.55 release=80ms:exp
 ~f.env:   adsr attack=8ms decay=220ms:exp sustain=0.6 release=200ms:exp
-~sweep:   env attack=25ms decay=450ms:exp
+~sweep:   env attack=25ms:in decay=450ms:exp
+~fold.rm: ramp dur=4b:in from=1.2 to=4.6 sync=pattern
 
-# Folded triangle lead: driven rope folder, notched, high-shelf tamed.
+# Folded triangle lead: driven wavefolder, notched, high-shelf tamed.
 folded:
 osc wave=tri pitch=$pitch
-fold drive=1.2+~sweep*3.5 symmetry=0.15 mix=1.0
+fold drive=~fold.rm symmetry=0.15 mix=1.0
 filter type=notch freq=820 q=1.6 drive=0.08
 eq type=highshelf freq=4200 gain=-4 q=1
 gain level=$amp*~f.env
@@ -50,25 +49,25 @@ filter type=bp24 freq=1300 q=1.2 drive=0.05
 allpass time=6ms feedback=0.35 mix=0.45
 gain level=$amp*~sweep
 
-# Patterns (16 steps at 0.25b = 1 bar).
-&k.four: 0...0...0...0...
-&bass:   0.0.5.5.3.3.7.7.
-&arp:    0.2.4.7.9.7.4.2.
-&vow:    0...2...4...2...
-&top:    7.9.b.9.7.5.4.2.
+# Patterns (16 steps at 1/4b = 1 bar).
+&bass: 0.0. 5.5. | 3.3. 7.7.
+&arp:  0.2. 4.7. | 9.7. 4.2.
+&vow:  0... 2... | 4... 2...
+&top:  7.9. b.9. | 7.5. 4.2.
+
+%core:
+: ks     degree=&arp  root=D4 dur=${ks.dur=0.22b} amp=${ks.amp=0.30}
+: folded degree=&bass root=${b.root=D3} dur=0.24b amp=${b.amp=0.18}
 
 # Section 1: Intro -- folded bass and plucked comb arpeggio.
-: ks     degree=&arp  root=D4 dur=0.22b amp=0.35
-: folded degree=&bass root=D3 dur=0.24b amp=0.16
+: %core ks.amp=0.35 b.amp=0.16
 
 # Section 2: Groove -- add vowel pad and airy phase wash.
-: ks     degree=&arp  root=D4 dur=0.22b amp=0.30
-: folded degree=&bass root=D3 dur=0.24b amp=0.18
-: vox    degree=&vow  root=D3 dur=1.9b amp=0.12
-: wash   degree=&top  root=D4 dur=0.40b amp=0.10
+: %core
+: vox  degree=&vow root=D3 dur=1.9b  amp=0.12
+: wash degree=&top root=D4 dur=0.40b amp=0.10
 
-# Section 3: Finale -- denser arpeggio resolving in the wash tail.
-: ks     degree=&arp  root=D4 dur=0.18b amp=0.28
-: folded degree=&bass root=D2 dur=0.24b amp=0.20
-: vox    degree=&vow  root=D3 dur=1.9b amp=0.13
-: wash   degree=&top  root=D5 dur=0.45b amp=0.11
+# Section 3: Finale -- drop bass an octave and lift the wash into the tail.
+: %core ks.dur=0.18b ks.amp=0.28 b.root=D2 b.amp=0.20
+: vox  degree=&vow root=D3 dur=1.9b  amp=0.13
+: wash degree=&top root=D5 dur=0.45b amp=0.11

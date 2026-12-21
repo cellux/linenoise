@@ -16,6 +16,10 @@ pub enum Curve {
     Lin,
     /// Endpoint-safe ease-out with a fixed shape parameter `k = 5`.
     Exp,
+    /// Endpoint-safe ease-in: the exact mirror of [`Curve::Exp`].
+    In,
+    /// Smooth cosine S-curve (ease-in-out): slow start, fast middle, slow end.
+    S,
 }
 
 impl Curve {
@@ -24,6 +28,8 @@ impl Curve {
         match name {
             "lin" => Ok(Curve::Lin),
             "exp" => Ok(Curve::Exp),
+            "in" => Ok(Curve::In),
+            "s" => Ok(Curve::S),
             _ => Err(Error::at(line, format!("unknown curve '{}'", name))),
         }
     }
@@ -31,7 +37,8 @@ impl Curve {
     /// Evaluate the curve at `t`, clamped to `[0, 1]`.
     ///
     /// `Exp` is `(1 - e^(-5t)) / (1 - e^(-5))`, which reaches exact endpoints
-    /// including zero and needs no nonzero endpoint.
+    /// including zero and needs no nonzero endpoint. `In` is its exact mirror,
+    /// and `S` is the smooth cosine S-curve.
     pub fn eval(self, t: f64) -> f64 {
         // `1.0 - (-5.0_f64).exp()`
         const EXP_DENOM: f64 = 0.9932620530009145;
@@ -39,6 +46,8 @@ impl Curve {
         match self {
             Curve::Lin => t,
             Curve::Exp => (1.0 - (-5.0f64 * t).exp()) / EXP_DENOM,
+            Curve::In => 1.0 - Curve::Exp.eval(1.0 - t),
+            Curve::S => 0.5 * (1.0 - (std::f64::consts::PI * t).cos()),
         }
     }
 }
@@ -147,6 +156,30 @@ pub struct SlideRecipe {
     pub curve: Curve,
 }
 
+/// A parsed `ramp` signal: a curved interpolation from `from` to `to` over
+/// `dur` seconds, then held at `to`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RampRecipe {
+    pub dur: f64,
+    pub curve: Curve,
+    pub from: f64,
+    pub to: f64,
+    pub sync: LfoSync,
+}
+
+impl RampRecipe {
+    /// The ramp value at time `t` seconds.
+    pub fn value(&self, t: f64) -> f64 {
+        if t <= 0.0 {
+            return self.from;
+        }
+        if self.dur <= 0.0 || self.dur.is_nan() || t >= self.dur {
+            return self.to;
+        }
+        self.from + (self.to - self.from) * self.curve.eval(t / self.dur)
+    }
+}
+
 /// An LFO waveform. Every shape outputs a bipolar value in `[-1.0, 1.0]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LfoShape {
@@ -210,6 +243,8 @@ pub enum LfoSync {
     Key,
     /// Free-running on score time: `total_cycles = phase + score_time * freq`.
     Free,
+    /// Reset at the start of each pattern: `total_cycles = phase + pattern_time * freq`.
+    Pattern,
 }
 
 impl LfoSync {
@@ -218,6 +253,7 @@ impl LfoSync {
         match name {
             "key" => Ok(LfoSync::Key),
             "free" => Ok(LfoSync::Free),
+            "pattern" => Ok(LfoSync::Pattern),
             _ => Err(Error::at(line, format!("unknown lfo sync '{}'", name))),
         }
     }
@@ -263,12 +299,13 @@ mod tests {
 
     #[test]
     fn curves_hit_exact_endpoints() {
-        for curve in [Curve::Lin, Curve::Exp] {
+        for curve in [Curve::Lin, Curve::Exp, Curve::In, Curve::S] {
             approx(curve.eval(0.0), 0.0);
             approx(curve.eval(1.0), 1.0);
             assert!(curve.eval(0.5) > 0.0 && curve.eval(0.5) < 1.0);
         }
         approx(Curve::Lin.eval(0.25), 0.25);
+        approx(Curve::S.eval(0.5), 0.5);
     }
 
     #[test]
@@ -278,9 +315,41 @@ mod tests {
     }
 
     #[test]
+    fn in_is_ease_in_and_mirrors_exp() {
+        // Ease-in rises slower than linear near the start.
+        assert!(Curve::In.eval(0.25) < Curve::Lin.eval(0.25));
+        // Exact mirror relationship: In(t) + Exp(1 - t) == 1.
+        for step in 0..=100 {
+            let t = step as f64 / 100.0;
+            approx(Curve::In.eval(t) + Curve::Exp.eval(1.0 - t), 1.0);
+        }
+    }
+
+    #[test]
+    fn s_is_smooth_symmetric_and_monotone() {
+        // Symmetric around the midpoint: S(t) + S(1 - t) == 1.
+        for step in 0..=100 {
+            let t = step as f64 / 100.0;
+            approx(Curve::S.eval(t) + Curve::S.eval(1.0 - t), 1.0);
+        }
+        // Slow at the edges, faster in the middle than a linear ramp.
+        assert!(Curve::S.eval(0.25) < 0.25);
+        assert!(Curve::S.eval(0.5) > Curve::S.eval(0.25));
+        // Strictly monotone increasing.
+        let mut previous = Curve::S.eval(0.0);
+        for step in 1..=100 {
+            let value = Curve::S.eval(step as f64 / 100.0);
+            assert!(value > previous, "{value} !> {previous}");
+            previous = value;
+        }
+    }
+
+    #[test]
     fn unknown_curve_is_rejected() {
         assert!(Curve::parse("lin", 1).is_ok());
         assert!(Curve::parse("exp", 1).is_ok());
+        assert!(Curve::parse("in", 1).is_ok());
+        assert!(Curve::parse("s", 1).is_ok());
         let err = Curve::parse("bounce", 3).unwrap_err();
         assert_eq!(err.line, Some(3));
     }
@@ -407,7 +476,50 @@ mod tests {
         assert_eq!(LfoShape::parse("rand.step", 1).unwrap(), LfoShape::RandStep);
         assert!(LfoShape::parse("wibble", 2).unwrap_err().line == Some(2));
         assert_eq!(LfoSync::parse("free", 1).unwrap(), LfoSync::Free);
+        assert_eq!(LfoSync::parse("pattern", 1).unwrap(), LfoSync::Pattern);
         assert!(LfoSync::parse("loose", 1).is_err());
+    }
+
+    #[test]
+    fn ramp_interpolates_and_holds_endpoints() {
+        let ramp = RampRecipe {
+            dur: 2.0,
+            curve: Curve::Lin,
+            from: 1.0,
+            to: 3.0,
+            sync: LfoSync::Pattern,
+        };
+        // Before and at the temporal start the ramp holds `from`.
+        approx(ramp.value(-1.0), 1.0);
+        approx(ramp.value(0.0), 1.0);
+        approx(ramp.value(1.0), 2.0);
+        // At and after `dur` it holds `to`.
+        approx(ramp.value(2.0), 3.0);
+        approx(ramp.value(10.0), 3.0);
+
+        // Curves reach the exact endpoints too.
+        for curve in [Curve::Lin, Curve::Exp, Curve::In, Curve::S] {
+            let ramp = RampRecipe {
+                dur: 1.0,
+                curve,
+                from: 0.0,
+                to: 1.0,
+                sync: LfoSync::Key,
+            };
+            approx(ramp.value(0.0), 0.0);
+            approx(ramp.value(1.0), 1.0);
+            assert!(ramp.value(0.5).is_finite());
+        }
+        // A zero duration holds `to` immediately.
+        let instant = RampRecipe {
+            dur: 0.0,
+            curve: Curve::Lin,
+            from: 5.0,
+            to: 7.0,
+            sync: LfoSync::Pattern,
+        };
+        approx(instant.value(0.0), 5.0);
+        approx(instant.value(1e-9), 7.0);
     }
 
     #[test]

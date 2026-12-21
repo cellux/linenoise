@@ -15,12 +15,16 @@ use crate::eval::program::{quiet_window_samples, BlockTemplate};
 use crate::eval::render::{render_patterns, render_with_buses, uses_score_buses};
 use crate::eval::scope::{parse_scalar, LocalFrame, ScopeEnv};
 use crate::eval::signal::{
-    build_post_bus_tracks, parse_env, parse_lfo, parse_slide, ResolvedSignal, SignalParam,
+    build_post_bus_tracks, parse_env, parse_lfo, parse_ramp, parse_slide, ResolvedSignal,
+    SignalParam,
 };
 use crate::eval::{reject_sentinels, Render};
 use crate::expr::Expr;
 use crate::params::{self, SeqKind, SlotSeq};
-use crate::score::{Block, BusBlock, Command, CommandTarget, Item, Statement};
+use crate::score::{
+    Block, BusBlock, Command, CommandTarget, Item, PatternBlock, PatternCall, PatternStep,
+    Statement,
+};
 use crate::signal::SlideRecipe;
 use crate::signal_expr::{self, RawSignalExpr};
 use crate::util::is_identifier;
@@ -40,6 +44,12 @@ pub(crate) struct Evaluator {
     buses: Vec<BusBlock>,
     /// Global variable bindings and scope-aware text expansion.
     pub(crate) env: ScopeEnv,
+    /// Reusable `%name:` pattern block definitions.
+    pattern_blocks: HashMap<String, PatternBlock>,
+    /// A pending `repeat N` count for the open pattern.
+    pending_repeat: Option<usize>,
+    /// Active pattern-block call names, for cycle detection.
+    pattern_call_stack: Vec<String>,
     seen_music: bool,
     declared_sample_rate: bool,
     declared_channels: bool,
@@ -70,6 +80,9 @@ impl Evaluator {
             blocks: HashMap::new(),
             buses: Vec::new(),
             env: ScopeEnv::default(),
+            pattern_blocks: HashMap::new(),
+            pending_repeat: None,
+            pattern_call_stack: Vec::new(),
             seen_music: false,
             declared_sample_rate: false,
             declared_channels: false,
@@ -188,15 +201,145 @@ impl Evaluator {
                 Ok(())
             }
             Statement::Command(command) => {
+                self.reject_statement_after_repeat(command.line)?;
+                self.push_command(command, None)
+            }
+            Statement::PatternBlock(block) => {
+                if self.pattern_open {
+                    return Err(Error::at(
+                        block.line,
+                        "pattern block definitions must appear before a pattern or after a blank line",
+                    ));
+                }
+                self.seen_music = true;
+                self.pattern_blocks
+                    .insert(block.name.clone(), block.clone());
+                Ok(())
+            }
+            Statement::PatternCall(call) => {
+                self.reject_statement_after_repeat(call.line)?;
                 self.seen_music = true;
                 self.pattern_open = true;
-                let prepared = self.prepare_command(command)?;
-                self.record_command_buses(&prepared.recipe);
-                self.pending_duration = self.pending_duration.max(prepared.values.logical_duration);
-                self.pending.push(prepared);
+                let mut stack = std::mem::take(&mut self.pattern_call_stack);
+                let result = self.expand_pattern_call(call, None, &mut stack);
+                self.pattern_call_stack = stack;
+                result
+            }
+            Statement::Repeat { line, count } => {
+                if !self.pattern_open {
+                    return Err(Error::at(*line, "repeat must follow a pattern"));
+                }
+                if self.pending_repeat.is_some() {
+                    return Err(Error::at(
+                        *line,
+                        "repeat must be the last line of a pattern",
+                    ));
+                }
+                self.pending_repeat = Some(self.eval_repeat_count(count, *line)?);
                 Ok(())
             }
         }
+    }
+
+    /// Reject a command or pattern call placed after a `repeat`.
+    fn reject_statement_after_repeat(&self, line: usize) -> Result<()> {
+        if self.pending_repeat.is_some() {
+            return Err(Error::at(line, "repeat must be the last line of a pattern"));
+        }
+        Ok(())
+    }
+
+    /// Evaluate a `repeat N` count: an exact integer in `1..=10_000`.
+    fn eval_repeat_count(&self, count: &str, line: usize) -> Result<usize> {
+        let mut stack = Vec::new();
+        let expanded = self.env.expand(count, line, None, &mut stack)?;
+        let value = parse_scalar(&expanded, line)?;
+        if !(value.is_finite() && value.fract() == 0.0) {
+            return Err(Error::at(line, "repeat count must be an exact integer"));
+        }
+        if !(1.0..=10_000.0).contains(&value) {
+            return Err(Error::at(line, "repeat count must be between 1 and 10000"));
+        }
+        Ok(value as usize)
+    }
+
+    /// Prepare and enqueue one command, optionally under an inherited scope.
+    fn push_command(
+        &mut self,
+        command: &Command,
+        base_scope: Option<Rc<LocalFrame>>,
+    ) -> Result<()> {
+        self.seen_music = true;
+        self.pattern_open = true;
+        let prepared = self.prepare_command(command, base_scope)?;
+        self.record_command_buses(&prepared.recipe);
+        self.pending_duration = self.pending_duration.max(prepared.values.logical_duration);
+        self.pending.push(prepared);
+        Ok(())
+    }
+
+    /// Expand a `: %name k=v ...` call into the open pattern.
+    ///
+    /// Override bindings form a [`LocalFrame`] chained onto `base`, so nested
+    /// calls inherit the caller's overrides unless they shadow them.
+    fn expand_pattern_call(
+        &mut self,
+        call: &PatternCall,
+        base: Option<Rc<LocalFrame>>,
+        stack: &mut Vec<String>,
+    ) -> Result<()> {
+        let Some(block) = self.pattern_blocks.get(&call.name).cloned() else {
+            return Err(Error::at(
+                call.line,
+                format!("undefined pattern block '%{}'", call.name),
+            ));
+        };
+        if stack.contains(&call.name) {
+            return Err(Error::at(
+                call.line,
+                format!("cyclic pattern block reference '%{}'", call.name),
+            ));
+        }
+        let mut scope = base;
+        let mut seen: Vec<&str> = Vec::new();
+        for (name, value) in &call.params {
+            if seen.contains(&name.as_str()) {
+                return Err(Error::at(
+                    call.line,
+                    format!("duplicate parameter '{}'", name),
+                ));
+            }
+            seen.push(name);
+            builtin::check_local_binding(name, call.line)?;
+            if matches!(name.as_str(), "pitch" | "degree" | "tie") {
+                return Err(Error::at(
+                    call.line,
+                    format!("'{}' cannot be overridden on a pattern call", name),
+                ));
+            }
+            scope = Some(Rc::new(LocalFrame {
+                name: name.clone(),
+                source: value.clone(),
+                line: call.line,
+                parent: scope,
+            }));
+        }
+        stack.push(call.name.clone());
+        let result = (|| {
+            for step in &block.body {
+                match step {
+                    PatternStep::Command(command) => {
+                        self.push_command(command, scope.clone())?;
+                    }
+                    PatternStep::Call(inner) => {
+                        self.expand_pattern_call(inner, scope.clone(), stack)?;
+                    }
+                }
+            }
+            Ok(())
+        })();
+        stack.pop();
+        result
     }
 
     /// Commit the open pattern into the selected-pattern list and clear it.
@@ -206,62 +349,68 @@ impl Evaluator {
         }
         let mut commands = std::mem::take(&mut self.pending);
         let pattern_logical = self.pending_duration;
-        let mut voices: Vec<Voice> = Vec::new();
-        let mut metas: Vec<CommandMeta> = Vec::new();
-        let mut rendered_len = 0usize;
-
+        let repeat = self.pending_repeat.take().unwrap_or(1);
+        // Fill the commands once against the logical length; each repetition
+        // then rebuilds independent voices whose `score_start` advances by
+        // `pattern_logical`, so `sync=free` signals run continuously.
         for command in &mut commands {
             if command.values.logical_duration < pattern_logical * (1.0 - FILL_REL_EPS) {
                 command.values = command.recipe.fill(pattern_logical)?;
             }
-            let command_index = metas.len();
-            let template = &command.recipe.dsp;
-            let bus = template.has_bus;
-            let post_mods = if bus {
-                build_post_bus_tracks(&template.post_bus.mods)
-            } else {
-                Vec::new()
-            };
-            let built = command
-                .recipe
-                .build_voices(&command.values.notes, command_index)?;
-            let mut active_end = command.values.logical_end_sample;
-            for voice in &built {
-                active_end = active_end.max(voice.end);
-            }
-            let sr = command.recipe.sample_rate;
-            let (quiet_samples, max_end) = if bus {
-                let quiet = quiet_window_samples(&template.post_bus.nodes, sr);
-                let tail_samples = (template.tail * sr).round() as usize;
-                (quiet, active_end + tail_samples)
-            } else {
-                (0, active_end)
-            };
-            metas.push(CommandMeta {
-                line: command.recipe.line,
-                bus,
-                template: template.clone(),
-                post_mods,
-                route: command
-                    .recipe
-                    .route
-                    .clone()
-                    .unwrap_or_else(|| "master".to_string()),
-                sends: command.recipe.sends.clone(),
-                active_end,
-                quiet_samples,
-                max_end,
-            });
-            rendered_len = rendered_len.max(max_end);
-            voices.extend(built);
         }
-
-        self.patterns.push(Pattern {
-            voices,
-            commands: metas,
-            logical_duration: pattern_logical,
-            rendered_len,
-        });
+        for _ in 0..repeat {
+            let mut voices: Vec<Voice> = Vec::new();
+            let mut metas: Vec<CommandMeta> = Vec::new();
+            let mut rendered_len = 0usize;
+            for command in &commands {
+                let command_index = metas.len();
+                let template = &command.recipe.dsp;
+                let bus = template.has_bus;
+                let post_mods = if bus {
+                    build_post_bus_tracks(&template.post_bus.mods)
+                } else {
+                    Vec::new()
+                };
+                let built = command
+                    .recipe
+                    .build_voices(&command.values.notes, command_index)?;
+                let mut active_end = command.values.logical_end_sample;
+                for voice in &built {
+                    active_end = active_end.max(voice.end);
+                }
+                let sr = command.recipe.sample_rate;
+                let (quiet_samples, max_end) = if bus {
+                    let quiet = quiet_window_samples(&template.post_bus.nodes, sr);
+                    let tail_samples = (template.tail * sr).round() as usize;
+                    (quiet, active_end + tail_samples)
+                } else {
+                    (0, active_end)
+                };
+                metas.push(CommandMeta {
+                    line: command.recipe.line,
+                    bus,
+                    template: template.clone(),
+                    post_mods,
+                    route: command
+                        .recipe
+                        .route
+                        .clone()
+                        .unwrap_or_else(|| "master".to_string()),
+                    sends: command.recipe.sends.clone(),
+                    active_end,
+                    quiet_samples,
+                    max_end,
+                });
+                rendered_len = rendered_len.max(max_end);
+                voices.extend(built);
+            }
+            self.patterns.push(Pattern {
+                voices,
+                commands: metas,
+                logical_duration: pattern_logical,
+                rendered_len,
+            });
+        }
         self.pending_duration = 0.0;
         self.pattern_open = false;
         Ok(())
@@ -371,8 +520,12 @@ impl Evaluator {
         Ok(())
     }
 
-    fn command_scope(&self, command: &Command) -> Result<Option<Rc<LocalFrame>>> {
-        let mut locals: Option<Rc<LocalFrame>> = None;
+    fn command_scope(
+        &self,
+        command: &Command,
+        base_scope: Option<Rc<LocalFrame>>,
+    ) -> Result<Option<Rc<LocalFrame>>> {
+        let mut locals: Option<Rc<LocalFrame>> = base_scope;
         let mut seen: Vec<&str> = Vec::new();
         for (name, value) in &command.params {
             if seen.contains(&name.as_str()) {
@@ -393,9 +546,13 @@ impl Evaluator {
         Ok(locals)
     }
 
-    fn prepare_command(&self, command: &Command) -> Result<PreparedCommand> {
+    fn prepare_command(
+        &self,
+        command: &Command,
+        base_scope: Option<Rc<LocalFrame>>,
+    ) -> Result<PreparedCommand> {
         let line = command.line;
-        let locals = self.command_scope(command)?;
+        let locals = self.command_scope(command, base_scope)?;
         let scope = locals.as_ref();
 
         let (sample_rate, _channels, _bits) = self.env.output_settings(line)?;
@@ -487,7 +644,9 @@ impl Evaluator {
             self.resolve_slots(&command.prefix, &step.slots(), SeqKind::Duration, line)?;
         let duration_map =
             self.resolve_slots(&command.prefix, &duration.slots(), SeqKind::Duration, line)?;
-        let tie_map = self.resolve_slots(&command.prefix, &tie.slots(), SeqKind::Duration, line)?;
+        // `tie=` is boolean data: numeric array/compact slots, rejecting
+        // duration tokens like `[1/2b]`.
+        let tie_map = self.resolve_slots(&command.prefix, &tie.slots(), SeqKind::Numeric, line)?;
 
         // A named block and an inline `: line` compile through the identical
         // block pipeline; only the `Block` value differs.
@@ -514,6 +673,7 @@ impl Evaluator {
         // `osc amp=` / `gain level=`, `SeqKind::Numeric` otherwise.
         let mut numeric: Vec<String> = Vec::new();
         let mut amps: Vec<String> = Vec::new();
+        let mut durations: Vec<String> = Vec::new();
         for (signal, kind) in template
             .pre_bus
             .mods
@@ -527,10 +687,12 @@ impl Evaluator {
                     .zip(template.post_bus.mod_kinds.iter()),
             )
         {
-            let refs = if *kind == SeqKind::Amp {
-                &mut amps
-            } else {
-                &mut numeric
+            let refs = match kind {
+                SeqKind::Amp => &mut amps,
+                SeqKind::Duration => &mut durations,
+                SeqKind::Numeric => &mut numeric,
+                // Pitch/Degree/Transpose slots never back a DSP mod.
+                _ => &mut numeric,
             };
             for name in signal.slots() {
                 if !refs.contains(&name) {
@@ -540,6 +702,13 @@ impl Evaluator {
         }
         let dsp_slots = self.resolve_slots(&command.prefix, &numeric, SeqKind::Numeric, line)?;
         let dsp_amp_slots = self.resolve_slots(&command.prefix, &amps, SeqKind::Amp, line)?;
+        // Duration mods read seconds: pre-convert typed beat/ms steps here so
+        // the scalar track evaluator can consume them directly.
+        let dsp_duration_slots = self
+            .resolve_slots(&command.prefix, &durations, SeqKind::Duration, line)?
+            .into_iter()
+            .map(|(name, seq)| (name, seq.durations_to_seconds(bpm)))
+            .collect();
 
         let recipe = CommandRecipe {
             line,
@@ -564,6 +733,7 @@ impl Evaluator {
             dsp: Arc::new(template),
             dsp_slots,
             dsp_amp_slots,
+            dsp_duration_slots,
             route: command.route.clone(),
             sends,
         };
@@ -585,7 +755,13 @@ impl Evaluator {
             }
             return Ok(SignalParam::Rest);
         }
-        let raw = signal_expr::parse_signal_expr(source, name == "pitch", source_line)?;
+        // Command-level `pitch=`/`degree=` accept chord atoms; every other
+        // parameter (and all monophonic DSP contexts) rejects them.
+        let raw = if name == "pitch" || name == "degree" {
+            signal_expr::parse_chord_signal_expr(source, name == "pitch", source_line)?
+        } else {
+            signal_expr::parse_signal_expr(source, false, source_line)?
+        };
         Ok(SignalParam::Expr(self.resolve_signal(
             &raw,
             scope,
@@ -604,6 +780,7 @@ impl Evaluator {
     ) -> Result<ResolvedSignal> {
         Ok(match raw {
             RawSignalExpr::Num(value) => ResolvedSignal::Num(*value),
+            RawSignalExpr::Chord(values) => ResolvedSignal::Chord(values.clone()),
             RawSignalExpr::Slot(name) => ResolvedSignal::Slot(name.clone()),
             RawSignalExpr::Signal(name) => self.resolve_named_signal(name, scope, line, bpm)?,
             RawSignalExpr::VoicePitch => ResolvedSignal::VoicePitch,
@@ -657,6 +834,7 @@ impl Evaluator {
         match constructor {
             "env" | "adsr" => Ok(ResolvedSignal::Env(parse_env(tokens, decl.line, bpm)?)),
             "lfo" => Ok(ResolvedSignal::Lfo(parse_lfo(tokens, decl.line, bpm)?)),
+            "ramp" => Ok(ResolvedSignal::Ramp(parse_ramp(tokens, decl.line, bpm)?)),
             "slide" => Err(Error::at(
                 line,
                 format!("signal '~{}' is a slide; use '~{}<target'", name, name),
@@ -692,6 +870,10 @@ impl Evaluator {
             "lfo" => Err(Error::at(
                 line,
                 format!("signal '~{}' is an lfo, not a slide", name),
+            )),
+            "ramp" => Err(Error::at(
+                line,
+                format!("signal '~{}' is a ramp, not a slide", name),
             )),
             other => Err(Error::at(
                 decl.line,

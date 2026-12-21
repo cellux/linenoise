@@ -11,8 +11,9 @@
 #     `send to=@bus level=...` with LFO-modulated send depth
 #   - sidechaining both an audible bus (`@drums` -> `compress sidechain=`) and a
 #     silent ghost-trigger bus (`@ghost` -> `follow` -> `gain` / `filter`)
+#   - reusable `%bed:` pattern block across sections
 
-bpm=118 step=0.25b ch=2 scale=minor root=D4
+bpm=118 step=1/4b ch=2 scale=minor root=D4
 
 # --- Envelopes & LFOs -------------------------------------------------------
 
@@ -22,8 +23,8 @@ bpm=118 step=0.25b ch=2 scale=minor root=D4
 ~b.env:   adsr attack=4ms decay=120ms:exp sustain=0.6 release=60ms:exp
 ~p.env:   adsr attack=6ms decay=170ms:exp sustain=0.35 release=160ms:exp
 ~l.env:   adsr attack=12ms decay=210ms:exp sustain=0.55 release=220ms:exp
-~pad.env: adsr attack=180ms decay=300ms:exp sustain=0.75 release=400ms:exp
-~sendlfo: lfo shape=sine period=4b sync=free
+~pad.env: adsr attack=180ms:in decay=300ms:exp sustain=0.75 release=400ms:exp
+~sendlfo: lfo shape=sine period=4b sync=pattern
 
 # --- Instrument blocks ------------------------------------------------------
 
@@ -115,40 +116,37 @@ gain level=0.45
 @master:
 compress threshold=-6 ratio=2.2 attack=8ms release=140ms level=0.95
 
-# --- Patterns (32 steps at 0.25b = 2 bars = 4.0 s each) ---------------------
+# --- Patterns (32 steps at 1/4b = 2 bars = 4.0 s each) ---------------------
 
-&k.four: 0...0...0...0...
-&k.sync: 0...0...0...0...0...0...0..00.0.
-&g.trig: z...z...z...z...
-&h.hit:  0000000000000000
-&h.vel:  63c363c363c364g4
-&bass:   0.70.0700.70.0565.c5.5c56.d6.643
-&arp:    0.2.4.7.9.7.4.2.0.2.4.7.5.4.2.0.
-&lead.a: 7..6.4..2.4.7...9..7.6..4.2.0...
-&lead.b: 7.9.b.9.7..6.4..5.7.9.7.6.4.7...
+&k.four: 0... 0... 0... 0...
+&k.sync: 0... 0... 0... 0... | 0... 0... 0..0 0.0.
+&g.trig: z... z... z... z...
+&h.hit:  0000 0000 0000 0000
+&h.vel:  63c3 63c3 63c3 64g4
+&bass:   0.70 .070 0.70 .056 | 5.c5 .5c5 6.d6 .643
+&arp:    0.2. 4.7. 9.7. 4.2. | 0.2. 4.7. 5.4. 2.0.
+&lead.a: 7..6 .4.. 2.4. 7... | 9..7 .6.. 4.2. 0...
+&lead.b: 7.9. b.9. 7..6 .4.. | 5.7. 9.7. 6.4. 7...
 &pad.lo: 0056
 
+%bed:
+: hat   pitch=&h.hit  amp=&h.vel*${h.amp=0.18} >>@drums
+: osc   pitch=C1 amp=&g.trig dur=0.08s >>@ghost
+: pad   degree=&pad.lo root=D3 step=2b dur=1.9b amp=${p.amp=0.13} >>@pad >@dub*0.2
+: pluck degree=&arp root=D4 dur=${pl.dur=0.28b} amp=${pl.amp=0.14}
+
 # Section 1: Intro (0-4 s) -- kick, hats, ghost-pumped pad, and S&H pluck.
-: kick  pitch=&k.four amp=0.45 >>@drums
-: hat   pitch=&h.hit  amp=&h.vel*0.16 >>@drums
-: osc  pitch=C1 amp=&g.trig dur=0.08s >>@ghost
-: pad   degree=&pad.lo root=D3 step=2b dur=1.9b amp=0.14 >>@pad >@dub*0.2
-: pluck degree=&arp root=D4 dur=0.32b amp=0.18
+: kick pitch=&k.four amp=0.45 >>@drums
+: %bed h.amp=0.16 p.amp=0.14 pl.dur=0.32b pl.amp=0.18
 
 # Section 2: Groove (4-8 s) -- add sidechain-ducked `mod_bass` and `lead`.
 : kick     pitch=&k.four amp=0.48 >>@drums
-: hat      pitch=&h.hit  amp=&h.vel*0.18 >>@drums
-: osc     pitch=C1 amp=&g.trig dur=0.08s >>@ghost
+: %bed
 : mod_bass degree=&bass   root=D2 dur=0.22b amp=0.24 >>@bass
-: pad      degree=&pad.lo root=D3 step=2b dur=1.9b amp=0.13 >>@pad >@dub*0.2
-: pluck    degree=&arp    root=D4 dur=0.28b amp=0.14
 : lead     degree=&lead.a root=D4 dur=0.38b amp=0.16 >@dub*0.3
 
 # Section 3: Finale (8-12 s) -- syncopated drums + soaring lead into dub tail.
 : kick     pitch=&k.sync amp=0.48 >>@drums
-: hat      pitch=&h.hit  amp=&h.vel*0.18 >>@drums
-: osc     pitch=C1 amp=&g.trig dur=0.08s >>@ghost
+: %bed pl.amp=0.13
 : mod_bass degree=&bass   root=D2 dur=0.22b amp=0.24 >>@bass
-: pad      degree=&pad.lo root=D3 step=2b dur=1.9b amp=0.13 >>@pad >@dub*0.25
-: pluck    degree=&arp    root=D4 dur=0.28b amp=0.13
 : lead     degree=&lead.b root=D4 dur=0.42b amp=0.17 >@dub*0.35

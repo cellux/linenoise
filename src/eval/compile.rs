@@ -790,7 +790,7 @@ impl CompileCtx for BlockCompiler<'_> {
     fn mod_duration(&mut self, value: &str, line: usize) -> Result<ModId> {
         let expanded = self.expand(value, line)?;
         let raw = signal_expr::parse_duration_signal_expr(&expanded, self.bpm, line)?;
-        self.register_signal(raw, line, SeqKind::Numeric)
+        self.register_signal(raw, line, SeqKind::Duration)
     }
 
     fn mod_amp(&mut self, value: &str, line: usize) -> Result<ModId> {

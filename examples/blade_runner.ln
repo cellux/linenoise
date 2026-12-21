@@ -1,31 +1,32 @@
 # Cinematic noir synthscape in the spirit of Vangelis's Blade Runner.
 #
-# A 72 BPM C minor rain-soaked sci-fi elegy showcasing classic CS-80 synthesis
-# and colossal dark reverb:
+# A 72 BPM C minor rain-soaked sci-fi elegy showcasing classic CS-80 synthesis,
+# polyphonic chord array slots, inline `-` sustains, `:in` swells, and a
+# colossal Lexicon-style Dattorro plate/hall reverb:
 #   - `cs80_brass`: dual detuned saw/pulse oscillators through series HP12 +
-#     resonant LP24 brass filters with slow swelling filter envelope, delayed
-#     aftertouch pitch+cutoff vibrato, modulatable `degree` portamento slides
-#     (`~cs.slide<`), and 3-voice stereo unison
-#   - `noir_pad`: 4-voice unison saw/tri string choir with slow-sweeping filter
-#     and warm 3-voice stereo chorus
+#     resonant LP24 brass filters with ease-in swelling filter envelope,
+#     delayed aftertouch pitch+cutoff vibrato, modulatable `degree` portamento
+#     slides (`~cs.slide<`), and 3-voice stereo unison
+#   - `noir_pad`: 4-voice unison saw/tri string choir voiced with a single
+#     polyphonic chord line (`C3:m9` and an array progression slot)
 #   - `noir_bass`: deep subterranean C minor sub-bass with soft analog warmth
 #   - `neon_bell`: sparse glassy FM chimes echoing across the dark void
 #   - `rain`: gentle stereo-widened filtered pink/brown noise rainfall
-#   - `@lexicon:`: dark, modulated 6.5 s FDN reverb + diffuser (Lexicon 224 style)
+#   - `@lexicon:`: dark, modulated 6.5 s `reverb type=dattorro` + diffuser
 
 bpm=72 step=1b ch=2 scale=minor root=C4
 
 # --- Envelopes and LFOs ---
-~cs.amp:  adsr attack=260ms:exp decay=800ms:exp sustain=0.76 release=1.1s:exp
-~cs.flt:  adsr attack=420ms:exp decay=1.4s:exp  sustain=0.58 release=900ms:exp
-~at.env:  adsr attack=550ms:lin decay=0s        sustain=1    release=400ms:lin
-~pad.amp: adsr attack=1.2s:lin  decay=0s        sustain=1    release=2.2s:exp
+~cs.amp:  adsr attack=260ms:in  decay=800ms:exp sustain=0.76 release=1.1s:exp
+~cs.flt:  adsr attack=420ms:in  decay=1.4s:exp  sustain=0.58 release=900ms:exp
+~at.env:  adsr attack=550ms:in  decay=0s        sustain=1    release=400ms:lin
+~pad.amp: adsr attack=1.2s:in   decay=0s        sustain=1    release=2.2s:exp
 ~bas.amp: adsr attack=180ms:exp decay=400ms:exp sustain=0.82 release=1.2s:exp
 ~bel.amp: env  attack=8ms:lin   decay=2.2s:exp
 ~bel.fm:  env  attack=4ms:lin   decay=650ms:exp
-~rn.amp:  adsr attack=1.5s:lin  decay=0s        sustain=1    release=2.5s:exp
+~rn.amp:  adsr attack=1.5s:in   decay=0s        sustain=1    release=2.5s:exp
 
-~cs.slide: slide dur=1/2b:exp
+~cs.slide: slide dur=1/2b:s
 ~vib:      lfo shape=sine        rate=4.8hz   sync=key
 ~pad.flt:  lfo shape=sine        period=12b   sync=free
 ~rn.sway:  lfo shape=rand.smooth rate=0.35hz  sync=free seed=1982
@@ -85,14 +86,13 @@ bus tail=0.3s
 haas time=12ms mix=0.85
 diffuse size=1.1 decay=0.45 mix=0.35
 
-# --- Dark Lexicon 224 Cathedral Hall & Mastering ---
+# --- Dark Lexicon 224 Hall (Dattorro Plate/Hall) & Mastering ---
 
-@lexicon: tail=2.5s
+@lexicon: tail=2.8s
 diffuse size=1.6 decay=0.56 mix=0.30
-reverb decay=6.5s size=1.95 predelay=45ms damp=0.52 mod=0.38 width=1.0 mix=0.62
+reverb type=dattorro decay=6.5s size=1.95 predelay=45ms damp=0.52 mod=0.38 width=1.0 mix=0.62 level=0.95
 eq type=lowshelf  freq=160  gain=-2.2 q=0.7
 eq type=highshelf freq=4800 gain=-3.0 q=0.7
-gain level=1.75
 
 @master:
 dcblock freq=20
@@ -105,38 +105,28 @@ limit ceiling=-0.4 release=80ms
 # ============================================================================
 &b1: 4.9.
 
-: rain      pitch=C4     step=4b dur=4b amp=0.045 >>@master
-: noir_bass root=C2 degree=7 step=4b dur=4b amp=0.28 >>@master >@lexicon*0.18
-: noir_pad  root=C3 degree=0 step=4b dur=4b amp=0.14 >>@lexicon
-: noir_pad  root=C3 degree=4 step=4b dur=4b amp=0.13 >>@lexicon
-: noir_pad  root=C4 degree=1 step=4b dur=4b amp=0.11 >>@lexicon
-: noir_pad  root=C4 degree=2 step=4b dur=4b amp=0.12 >>@lexicon
-: neon_bell root=C5 degree=&b1 step=1b dur=1b amp=0.10 >>@lexicon
+: rain      pitch=C4            step=4b dur=4b amp=0.045 >>@master
+: noir_bass pitch=C3            step=4b dur=4b amp=0.28  >>@master >@lexicon*0.18
+: noir_pad  pitch=C3,G3,D4,Eb4  step=4b dur=4b amp=0.12  >>@lexicon
+: neon_bell root=C5 degree=&b1  step=1b dur=1b amp=0.10  >>@lexicon
 
 # ============================================================================
 # Pattern 2 (16 beats): The CS-80 Brass Lament
-# Harmony (4 beats each): Cm -> Bb -> Abmaj7 -> Fm9
+# Harmony (4 beats each): Cm9 -> Bbadd9 -> Abmaj7 -> Fm9
 # ============================================================================
-&t4:     0111011101110111
-&p2.bas: 7777666655553333
-&p2.v1:  7777666655553333
-&p2.v2:  2222111122220000
-&p2.v3:  4444333344444444
-&p2.v4:  8888777777775555
+&p2.bas: [C3 - - - | Bb2 - - - | Ab2 - - - | F2 - - -]
+&p2.pad: [C3,Eb3,G3,D4 - - - | Bb2,D3,F3,C4 - - - | Ab2,Eb3,G3,C4 - - - | F2,C3,G3,Ab3 - - -]
 
-# Soaring CS-80 melody with slow arriving slides (`~cs.slide<`) and aftertouch
-# pitch vibrato (`transpose=~at.env*~vib*0.18`).
-&lead:   4476664322476434
-&lead.t: 0110011001010101
-&lead.v: ruzxtrqoptvzvtqp
-&b2:     4...2...0...7...4...6...9...7...
+# Soaring CS-80 melody with slow S-curve arriving slides (`~cs.slide<`) and
+# aftertouch pitch vibrato (`transpose=~at.env*~vib*0.18`).
+&lead:   4-76 | 6-43 | 2-47 | 6434
+&lead.t: 0010 | 0010 | 0001 | 0101
+&lead.v: ruzx | trqo | ptvz | vtqp
+&b2:     4... 2... | 0... 7... | 4... 6... | 9... 7...
 
 : rain       pitch=C4          step=16b dur=16b amp=0.045 >>@master
-: noir_bass  root=C2 degree=&p2.bas tie=&t4 dur=1b amp=0.30 >>@master >@lexicon*0.18
-: noir_pad   root=C2 degree=&p2.v1  tie=&t4 dur=1b amp=0.13 >>@lexicon
-: noir_pad   root=C3 degree=&p2.v2  tie=&t4 dur=1b amp=0.12 >>@lexicon
-: noir_pad   root=C3 degree=&p2.v3  tie=&t4 dur=1b amp=0.12 >>@lexicon
-: noir_pad   root=C3 degree=&p2.v4  tie=&t4 dur=1b amp=0.11 >>@lexicon
+: noir_bass  pitch=&p2.bas     dur=1b   amp=0.30 >>@master >@lexicon*0.18
+: noir_pad   pitch=&p2.pad     dur=1b   amp=0.12 >>@lexicon
 : cs80_brass root=C4 degree=~cs.slide<&lead tie=&lead.t dur=1b transpose=~at.env*~vib*0.18 amp=&lead.v*0.30 >>@lexicon >@master*0.24
 : neon_bell  root=C5 degree=&b2 step=1/2b dur=1/2b amp=0.08 >>@lexicon
 
@@ -144,14 +134,11 @@ limit ceiling=-0.4 release=80ms
 # Pattern 3 (4 beats): Tears in Rain -- Cm9 resolution melting into the 6.5 s
 # Lexicon hall as the rain softly fades.
 # ============================================================================
-&end.l:  8777
-&end.lt: 0111
+&end.l:  87--
+&end.lt: 0100
 
-: rain       pitch=C4     step=4b dur=4b amp=0.045 >>@master
-: noir_bass  root=C2 degree=0 step=4b dur=4b amp=0.28 >>@master >@lexicon*0.18
-: noir_pad   root=C3 degree=0 step=4b dur=4b amp=0.13 >>@lexicon
-: noir_pad   root=C3 degree=4 step=4b dur=4b amp=0.13 >>@lexicon
-: noir_pad   root=C4 degree=1 step=4b dur=4b amp=0.11 >>@lexicon
-: noir_pad   root=C4 degree=2 step=4b dur=4b amp=0.12 >>@lexicon
+: rain       pitch=C4          step=4b dur=4b amp=0.045 >>@master
+: noir_bass  pitch=C3          step=4b dur=4b amp=0.28  >>@master >@lexicon*0.18
+: noir_pad   pitch=C3,G3,D4,Eb4 step=4b dur=4b amp=0.12 >>@lexicon
 : cs80_brass root=C4 degree=~cs.slide<&end.l tie=&end.lt dur=1b transpose=~at.env*~vib*0.20 amp=0.26 >>@lexicon >@master*0.22
-: neon_bell  root=C5 degree=4 step=4b dur=2b amp=0.09 >>@lexicon
+: neon_bell  root=C5 degree=4  step=4b dur=2b amp=0.09  >>@lexicon

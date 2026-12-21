@@ -1,32 +1,31 @@
 # Absolute note durations and rhythmic step sequences.
 #
 # `dur` is an absolute duration: the time from a note's onset to its release
-# trigger. It is a typed expression with `b` (beats), `s` (seconds), or `ms`
-# (milliseconds) units and may reference base-36 slots. Onset spacing is
-# controlled by `step` (which may also be slot-backed), so a pattern's logical
-# length is the sum of its steps while a longer `dur` lets voices ring and
-# overlap like a harp or vibraphone.
+# trigger. Both `dur` and `step` accept typed expressions (`b`, `s`, `ms`),
+# tight fractions (`1/4b`), and array duration slots (`[1/4b 1/2b 1b ...]`),
+# letting voices ring and overlap like a harp or vibraphone while onset spacing
+# follows arbitrary rhythmic groupings.
 
-bpm=116 step=0.5b
+bpm=116 step=1/2b
 
 ~harp: env attack=6ms decay=450ms:exp sustain=0.25 release=220ms:exp
 ~bell: env attack=3ms decay=180ms:exp
 ~pad:  env attack=60ms decay=250ms:exp sustain=0.7 release=250ms:exp
 
-# Pattern 1: overlapping harp arpeggio whose notes ring past later onsets
-# (`dur` grows from 0.25b to 1.5b via `&len`), over a sustained two-beat pedal.
-&arp:   047be740259ce952
-&len:   12464212
-&pedal: 0...7...2...7...
-: osc pitch=C4+&arp   dur=0.25b*&len amp=~harp*0.26
-: osc pitch=C3+&pedal dur=2b         amp=~pad*0.22
+# Pattern 1: overlapping harp arpeggio whose durations grow from 1/4b to 3/2b
+# via an array duration slot (`&len`), over a sustained two-beat pedal.
+&arp:   047b e740 | 259c e952
+&len:   [1/4b 1/2b 1b 3/2b | 1b 1/2b 1/4b 1/2b]
+&pedal: 0... 7... | 2... 7...
+: osc pitch=C4+&arp   dur=&len amp=~harp*0.26
+: osc pitch=C3+&pedal dur=2b   amp=~pad*0.22
 
-# Pattern 2: polyrhythmic dance -- slot-backed `step` gives the upper melody a
-# syncopated 3+3+2 / 2+2+4 clave rhythm while `dur=120ms` creates crisp
+# Pattern 2: polyrhythmic dance -- an array `step` slot gives the upper melody
+# a syncopated 3+3+2 / 2+2+4 clave rhythm while `dur=120ms` creates crisp
 # staccato hits over a ringing bass counterpoint.
-&clave:  047c9742059ce974
-&rhythm: 33222411
-&bass:   0...5...7...0...
-: osc pitch=C5+&clave step=0.25b*&rhythm dur=120ms amp=~bell*0.26
-: osc pitch=C4+&arp   step=0.5b          dur=0.8b  amp=~harp*0.16
-: osc pitch=C3+&bass  step=0.5b          dur=1.8b  amp=~pad*0.22
+&clave:  047c 9742 | 059c e974
+&rhythm: [3/4b 3/4b 1/2b 1/2b | 1/2b 1b 1/4b 1/4b]
+&bass:   0... 5... | 7... 0...
+: osc pitch=C5+&clave step=&rhythm dur=120ms amp=~bell*0.26
+: osc pitch=C4+&arp   step=1/2b    dur=4/5b  amp=~harp*0.16
+: osc pitch=C3+&bass  step=1/2b    dur=9/5b  amp=~pad*0.22

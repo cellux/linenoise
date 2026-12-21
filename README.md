@@ -27,8 +27,6 @@ from the contents below.
 - [Chapter 8. The DSP Catalogue](#chapter-8-the-dsp-catalogue)
 - [Chapter 9. Score-Level Buses, Mixing, and Sidechaining](#chapter-9-score-level-buses-mixing-and-sidechaining)
 - [Chapter 10. Rendering, Listening, and Watch Mode](#chapter-10-rendering-listening-and-watch-mode)
-- [Appendix A. Reserved Words](#appendix-a-reserved-words)
-- [Appendix B. Guided Tour of the Examples](#appendix-b-guided-tour-of-the-examples)
 
 ---
 
@@ -81,12 +79,12 @@ shimmering Cmaj9 arpeggio over a warm bass drone:
 ```text
 # A first score: a shimmering Cmaj9 arpeggio over a warm bass drone.
 
-bpm=112 step=0.5b
+bpm=112 step=1/2b
 ~bell: env attack=8ms decay=420ms:exp
 ~pad:  env attack=60ms decay=250ms:exp sustain=0.65 release=200ms:exp
 
-&arp:  047be747047bge74
-&bass: 0...7...9...5...
+&arp:  047b e747 | 047b ge74
+&bass: 0... 7... | 9... 5...
 
 : osc pitch=C4+&arp  dur=0.45b amp=~bell*0.32
 : osc pitch=C3+&bass dur=1.9b  amp=~pad*0.24
@@ -95,12 +93,13 @@ bpm=112 step=0.5b
 Read it from top to bottom as `lnc` does:
 
 1. `# ...` is a comment.
-2. `bpm=112 step=0.5b` sets the tempo to 112 beats per minute and the default
+2. `bpm=112 step=1/2b` sets the tempo to 112 beats per minute and the default
    spacing between notes to half a beat (an eighth note).
 3. `~bell:` and `~pad:` declare two time-varying envelopes—one a percussive
    one-shot pluck, the other a gated ADSR pad.
 4. `&arp:` and `&bass:` declare two 16-step sequence slots of base-36 semitone
-   offsets (`b` is 11, `e` is 14, `g` is 16) and rests (`.`).
+   offsets (`b` is 11, `e` is 14, `g` is 16), rests (`.`), and visual barlines
+   (`|` and spaces, ignored by the compiler).
 5. The two `:` lines are commands sitting next to each other with no blank line
    between them, so they form a single pattern and play concurrently. Each runs
    an oscillator (`osc`) at its chosen pitch, gate duration (`dur`), and
@@ -182,11 +181,65 @@ next pattern starts at the exact logical end of the previous one. Consecutive
 blank lines collapse into a single separator—they never create silent gaps or
 empty patterns—and leading or trailing blank lines in a file are harmless.
 
-Declarations (settings, variables, slots, signals, blocks, and buses) are
-global and may appear before the first pattern or after a blank line that has
-committed a pattern. Placing a declaration directly inside an open pattern
-(after a command with no intervening blank line) is a compile error; insert a
-blank line first.
+Declarations (settings, variables, slots, signals, blocks, pattern blocks, and
+buses) are global and may appear before the first pattern or after a blank line
+that has committed a pattern. Placing a declaration directly inside an open
+pattern (after a command with no intervening blank line) is a compile error;
+insert a blank line first.
+
+#### Repeating a Pattern (`repeat N`)
+
+The final line of an open pattern may be `repeat N`, which plays that pattern
+`N` times in a row:
+
+```text
+: osc pitch=C4+&riff amp=0.4
+repeat 4
+```
+
+`N` is evaluated in the current scope (so `repeat $bars` works) and must be an
+exact integer in `1..=10000`. `repeat` must be the last line of the pattern,
+and a second `repeat`, or any command after it, is an error unless a blank line
+commits the pattern first. `repeat=4` is still an ordinary variable assignment.
+Each repetition is an independent pattern, so `sync=free` signals run
+continuously across repeats while `sync=pattern` signals reset at each one.
+
+#### Reusable Pattern Blocks (`%name:`)
+
+A `%name:` block names a reusable group of commands so you can layer or repeat
+a groove across sections without copy-pasting:
+
+```text
+%drums:
+: kick_909 pitch=A1+&k.1 dur=1/2b amp=0.5
+: hat_cl   pitch=C4+&ch.1 dur=1/4b amp=&ch.v*0.14
+
+: %drums
+: bass degree=&b1 root=A2 dur=1/4b amp=0.35
+repeat 2
+```
+
+The body is one or more `: ...` commands (nested `: %other` calls are allowed)
+and ends at the first blank line; a header followed immediately by a blank line
+is an empty-body error. Invoking `: %name` expands those commands into the
+current pattern and may pass overrides that the block's commands inherit unless
+they set their own value:
+
+```text
+%chorus:
+: pad pitch=$root dur=2b amp=${p.amp=0.2}
+
+: %chorus root=D3
+: %chorus root=G3 p.amp=0.26
+```
+
+Overrides accept scoped settings (`bpm`, `step`, `dur`, `root`, `scale`, `amp`,
+`transpose`) and user variables. `sr`/`ch`/`bits`, the note-identity parameters
+`pitch`/`degree`/`tie`, duplicate keys, command prefixes, pipes, and bus routing
+are rejected. Defining `%name:` does not emit audio on its own, counts as a
+music statement (so `sr`/`ch`/`bits` must precede it), and may be redefined
+between patterns. Undefined calls and cyclic chains (`%a` -> `%b` -> `%a`) are
+errors.
 
 ### Logical Duration, Pattern Filling, and Release Tails
 
@@ -201,7 +254,7 @@ Every command has two distinct lengths:
 Within a pattern, the pattern's logical duration is the *maximum* logical
 duration among its commands. **Any command shorter than the pattern is extended
 to fill it:** its sequences continue cycling (or holding, if terminated with
-`|`) until its cumulative `step` time reaches or passes the pattern's logical
+`||`) until its cumulative `step` time reaches or passes the pattern's logical
 end. A two-step bass ostinato under a sixteen-step melody therefore repeats
 eight times instead of dropping out after bar one. Filling stops at the
 pattern's logical end—it never repeats merely to cover another voice's release
@@ -362,6 +415,23 @@ Negative and large modes wrap modulo the number of notes in the scale (so
 `mode=-1` on a 7-note scale is Locrian, `mode=6`). A one-note scale is
 unaffected by `mode`.
 
+The diatonic church modes are also available directly as `scale=` names, so a
+piece can say `scale=dorian` rather than `scale=major mode=1`:
+
+| Name | Alias | Offsets |
+|---|---|---|
+| `ionian` | *(alias of `major`)* | `024579b` |
+| `dorian` | `dor` | `023579a` |
+| `phrygian` | `phr` | `013578a` |
+| `lydian` | `lyd` | `024679b` |
+| `mixolydian` | `mix` | `024579a` |
+| `aeolian` | *(alias of `minor`)* | `023578a` |
+| `locrian` | `loc` | `013568a` |
+| `phrygian-dominant` | `pd` | `014578a` |
+
+None of these names collide with a compact custom offset string, which only
+accepts `0`–`9` and `a`–`b`.
+
 For a scale of `n` notes, degree `0` lands on `root`, degree `n` lands one
 octave above `root`, and negative degrees wrap downward via Euclidean division
 (`degree=-1` in C major is `B3`).
@@ -454,6 +524,55 @@ that step. (`amp` never creates a rest: `.` inside an `amp` slot evaluates to
   step and holds its previous value, while envelopes keep running and
   non-resting parameters continue to update.
 
+### Chords
+
+`pitch=` and `degree=` can voice a **chord**—several notes launched together as
+independent voices. Write the voices as comma-separated atoms (no spaces), or
+name a chord with `Note:quality`:
+
+```text
+: noir_pad pitch=C3,G3,D4,Eb4 step=4b dur=4b amp=0.13
+: noir_pad root=C3 degree=0,2,4,8 step=4b dur=4b amp=0.13
+: stab     pitch=C3:m9 step=2b dur=1b amp=0.2
+: piano    pitch=C2,C3:m9 step=4b dur=4b amp=0.14   # bass note + named voicing
+```
+
+Chords work inline and inside array slots (and combine cleanly with `-` sustains
+and slides):
+
+```text
+&prog: [C3,Eb3,G3,D4 - - - | Bb2,D3,F3,C4 - - - | Ab2,Eb3,G3,C4 - - -]
+: noir_pad pitch=&prog dur=1b amp=0.12
+
+# Lane-for-lane polyphonic chord glide:
+&triads: [C3:m D3:m]
+: pad pitch=~glide<&triads tie=01 step=2b dur=2b amp=0.15
+```
+
+The named qualities span the usual triads, sixths, sevenths, and extensions:
+`5`, `maj`/`M`, `m`/`min`, `dim`, `aug`, `sus2`, `sus4`, `6`, `m6`, `add9`,
+`madd9`, `7`, `maj7`/`M7`, `m7`, `mM7`/`mmaj7`, `dim7`, `m7b5`/`hdim7`,
+`7sus4`, `9`, `maj9`/`M9`, `m9`, `7b9`, `7#9`, `7b13`, `11`, `m11`, `maj7#11`,
+and `13`. Matching is case-sensitive, so `M7` (major seventh) is distinct from
+`m7` (minor seventh). Chord symbols belong only to `pitch=`; a named chord in
+`degree=` (or in a monophonic DSP parameter such as `osc pitch=`) is an error.
+
+The comma binds tighter than arithmetic and slides, so the chord stays whole
+while the rest of the expression broadcasts across its voices:
+
+```text
+: lead pitch=C3,E3,G3+12        # every voice up an octave
+: pad  pitch=~glide<C3,E3,G3    # every voice glides into place
+```
+
+A single expression may draw on **one** chord source—one literal or one
+chord-valued slot. Combining two distinct chord sources (`&c1+&c2`, or
+`C3:m+&c1`) is an error, but repeating the same chord slot (`&c1*2`) broadcasts
+lane by lane. Untied steps may mix arities (`[E2 E2,B2]` launches one voice then
+two); tied steps must share their arity, which is what makes chord glides
+lane-for-lane. A tied rest on a chord (`[C3,E3,G3 .]` with `tie=01`) holds every
+lane.
+
 ---
 
 ## Chapter 4. Slots, Variables, and Scopes
@@ -465,7 +584,7 @@ one or more `[A-Za-z0-9_]+` segments joined by single `.` characters
 dots (`.a`, `a.`, `a..b`) are rejected, and `-` always remains subtraction so
 `$pitch-12` means `($pitch) - 12`.
 
-The four sigils occupy **separate namespaces**:
+The five sigils occupy **separate namespaces**:
 
 | Sigil | Namespace | Declaration | Reference |
 |---|---|---|---|
@@ -473,9 +592,10 @@ The four sigils occupy **separate namespaces**:
 | `&` | Sequence slots | `&name: 0123` | `&name` |
 | `~` | Time-varying signals | `~name: env ...` | `~name`, `~name<target`, `~name>target` |
 | `@` | Score-level mix buses | `@name:` | `@name`, `>>@name`, `>@name`, `send to=@name` |
+| `%` | Reusable pattern blocks | `%name:` | `: %name [k=v ...]` |
 
 Because the namespaces never collide, a variable `env`, a slot `env`, a signal
-`env`, and a bus `env` can all coexist in the same score.
+`env`, a bus `env`, and a pattern block `env` can all coexist in the same score.
 
 ### Sequence Slots (`&`)
 
@@ -484,7 +604,7 @@ a dotted identifier, and a colon:
 
 ```text
 &0: 01234567
-&v1.melody: 047b.74|
+&v1.melody: 047b.74||
 &levels: z840
 ```
 
@@ -493,16 +613,25 @@ with nothing after the colon opens an [instrument block](#defining-reusable-inst
 A settings line whose *value* happens to contain a colon, like `seg=0.1s:lin`,
 still parses as a setting because `=` precedes `:`.
 
-Slot values are strings of lowercase **base-36 digits** (`0`–`9` = 0–9, `a`–`z`
-= 10–35), `.`, and an optional trailing `|`:
+A **compact** slot is a string of lowercase **base-36 digits** (`0`–`9` = 0–9,
+`a`–`z` = 10–35), `.` rests, `-` sustains, and single `|` **barlines**. Spaces,
+tabs, and single `|` characters are purely visual and may appear anywhere—lead
+or trail a value, separate steps, or group a bar:
 
-- By default a slot **cycles** back to its first character once exhausted.
-- A trailing **`|`** marks the slot as **holding**: once it reaches the last
-  character before `|`, it holds that final value for all subsequent steps.
-  (`|` is only valid at the very end of a slot value, and a slot cannot be
-  empty.)
-- Slots are global and may be redefined between patterns; later definitions
-  affect only later patterns.
+```text
+&kick:  | 1... | 1... | 1... | 1... |
+&ride:  1..1.1 1..1.1
+&hold:  0 1 2 3||
+```
+
+A raw **`||`** at the very end of a slot marks it as **holding**: once the
+sequence is exhausted it holds its final value instead of cycling back to the
+start. `||` is only legal at the very end—an interior or leading `||`, or a run
+of three or more `|`, is an error. A single trailing `|` is purely a visual
+barline and does **not** hold.
+
+Slots are global and may be redefined between patterns; later definitions affect
+only later patterns.
 
 How each character is interpreted depends on the parameter that reads the slot:
 
@@ -511,6 +640,64 @@ How each character is interpreted depends on the parameter that reads the slot:
 | `pitch`, `degree`, `transpose` | `0.0` – `35.0` | Rest |
 | `amp`, `osc amp=`, `gain level=` | `0.0` – `1.0` (`digit / 35.0`) | `0.0` |
 | `step`, `dur`, `tie`, and all other DSP parameters | `0.0` – `35.0` | Compile error |
+
+#### Sustains (`-`)
+
+A **`-`** repeats the previous step's value and marks that step as a **sustain**.
+At step 0, or immediately after a `.` rest, a `-` is an error.
+
+```text
+&mel: 4-76 --43 | 2--- ....
+&vel: q-rs --op | n--- ....
+```
+
+In `pitch=` and `degree=`, a sustain is also an **auto-tie**: the note holds the
+active voice instead of retriggering, exactly as if `tie=1` had been written.
+
+```text
+# These two commands sound identical.
+&held: 4-7-
+: osc pitch=C4+&held
+
+&tied: 4477
+: osc pitch=C4+&tied tie=0101
+```
+
+In every other parameter (`amp`, `transpose`, `dur`, `step`, `tie`, and DSP
+slots) `-` repeats the value without tying. When a `-` meets a rest in another
+slot (`pitch=C4+&a+&b` with `&a: 0-` and `&b: .0`), the rest wins and cuts the
+note; a sustain that follows an overall rest simply starts a fresh note.
+
+#### Array Slots (`[ ... ]`)
+
+Any slot whose value starts with `[` is an **array slot**: a whitespace-separated
+list of full tokens instead of single base-36 characters. Rests, sustains,
+barlines, and a trailing `||` all work as in compact slots.
+
+```text
+&bass:  [D2 . . F2 . . A2 . . Ab2 . .]
+&deg:   [0 - - - | -1 - - - | -2 - - - | -4 - - -]
+&vel:   [0.9 0.5 0.6 0.4 ||]
+&durs:  [1/2b 1/4b 1/4b | 3/4b 1/4b]
+```
+
+Tokens are read according to the consuming parameter:
+
+| Context | Accepted tokens |
+|---|---|
+| `pitch` | note literals (`D2`, `F#4`), signed/unsigned numbers, chords |
+| `degree` | signed/unsigned numbers, chords |
+| `transpose` | signed/unsigned numbers |
+| `amp`, `osc amp=`, `gain level=` | direct linear amplitudes (not divided by 35) |
+| `dur`, `step`, and DSP duration mods | duration literals (`1/2b`, `250ms`) or plain numbers |
+| `tie` and numeric DSP parameters | signed/unsigned numbers |
+
+A duration token is a strict literal—`<number><unit>` or
+`<number>/<number><unit>` with a `b`, `s`, or `ms` unit—or a plain number. In
+`dur=` and `step=` a typed token keeps its unit and resolves beats through the
+command's `bpm`; modulated DSP durations (`delay time=&d`, `comb time=`,
+`reverb decay=`, `haas time=`) accept the same tokens and convert to seconds
+automatically.
 
 Slots participate freely in arithmetic: `amp=&levels/2`,
 `degree=&melody+$offset`, `dur=1b*&durations/16`, `filter freq=400+&cut*100`.
@@ -657,11 +844,11 @@ degree=~glide<&melody+~env*2
 
 Signal expressions are accepted in four command parameters (`pitch`,
 `degree`, `transpose`, `amp`), in every modulatable DSP parameter inside inline
-commands and instrument blocks (pre-bus; post-bus and `@bus:` accept `~lfo` and
-taps but not voice-bound signals), and on standalone `~...` signal-push lines
-inside blocks. Using `~` in a non-modulatable command parameter (`bpm`, `step`,
-`dur`, `tie`), a scalar DSP parameter, a slide target, or a signal constructor
-argument is a compile error.
+commands and instrument blocks (pre-bus; post-bus and `@bus:` accept `~lfo`,
+`~ramp`, and taps, but not voice-bound signals), and on standalone `~...`
+signal-push lines inside blocks. Using `~` in a non-modulatable command
+parameter (`bpm`, `step`, `dur`, `tie`), a scalar DSP parameter, a slide target,
+or a signal constructor argument is a compile error.
 
 **Division safety.** Division by zero and non-finite results are always compile
 errors. Pure scalar/slot subexpressions (including slide targets and mixed
@@ -682,9 +869,9 @@ constructor body:
 ~vib:   lfo shape=sine rate=5.5hz sync=key
 ```
 
-The four recognized constructors are `env`, `adsr` (an exact alias for `env`),
-`slide`, and `lfo`. At parse time, `lnc` checks that the body is non-empty and
-begins with one of those four names. Everything inside the body—including `$`
+The recognized constructors are `env`, `adsr` (an exact alias for `env`),
+`slide`, `lfo`, and `ramp`. At parse time, `lnc` checks that the body is
+non-empty and begins with one of those names. Everything inside the body—including `$`
 variable expansion and parameter validation—is resolved **lazily** in the
 command's scope when a command uses `~NAME`. Signals may be redefined between
 patterns (affecting later patterns), may not appear inside an open pattern, and
@@ -699,16 +886,22 @@ bleeding state between them.
 `env` (and its alias `adsr`) builds an envelope from up to five parameters in
 any order:
 
-- **`attack`** — duration with optional `:CURVE` (`lin` or `exp`, default `lin`), default `0s`
+- **`attack`** — duration with optional `:CURVE` (`lin`, `exp`, `in`, or `s`, default `lin`), default `0s`
 - **`hold`** — plain duration (no `:CURVE` suffix), default `0s`
 - **`decay`** — duration with optional `:CURVE`, default `0s`
 - **`sustain`** — any finite number (need not stay in `[0, 1]`)
 - **`release`** — duration with optional `:CURVE`, default `0s`
 
 All segment durations must be finite and non-negative (`>= 0s`, no slot
-references). The `exp` curve is the endpoint-safe ease-out
-`(1 - e^(-5t)) / (1 - e^(-5))`, which starts rapidly and lands cleanly on exact
-endpoints including zero.
+references). Curves are named `lin` (linear), `exp` (endpoint-safe ease-out,
+`(1 - e^(-5t)) / (1 - e^(-5))`), `in` (its exact ease-in mirror,
+`(e^(5t) - 1) / (e^5 - 1)`), and `s` (a smooth cosine S-curve,
+`0.5 * (1 - cos(pi t))`). All four land cleanly on exact endpoints:
+
+```text
+~swell: adsr attack=2s:in decay=0s sustain=1 release=1.5s:exp
+~glide: slide dur=1/2b:s
+```
 
 Which parameters you supply selects one of three **envelope families**:
 
@@ -752,7 +945,7 @@ though they keep evaluating for as long as the voice remains alive.
 
 A `slide` smoothly interpolates between consecutive targets across tied notes.
 It takes a single required parameter, `dur`, which must be a finite **strictly
-positive** duration with an optional `:lin` or `:exp` curve:
+positive** duration with an optional `:lin`, `:exp`, `:in`, or `:s` curve:
 
 ```text
 ~glide: slide dur=80ms:exp
@@ -782,9 +975,16 @@ pitch=~s1<&a+~s2<&b      # two independent slides summed together
 ```
 
 A slide target is a scalar/slot expression in the consuming parameter's type
-(note-aware inside `pitch`) and may not contain `~` signals or taps. Applying
-`<`/`>` to an `env` or `lfo`, or using a `slide` without `<`/`>`, is a compile
-error.
+(note-aware inside `pitch`) and may not contain `~` signals or taps. It may also
+be a **chord**, in which case every voice glides lane-for-lane:
+
+```text
+pitch=~s<C3,E3,G3     # glide a voicing into the triad
+pitch=~s<&prog        # glide through a chord-valued slot
+```
+
+A one-element (scalar) target broadcasts to every lane. Applying `<`/`>` to an
+`env`, `lfo`, or `ramp`, or using a `slide` without `<`/`>`, is a compile error.
 
 ### Low-Frequency Oscillators (`lfo`)
 
@@ -813,12 +1013,38 @@ Parameters (all constant scalars/durations—no `&` slots or `~` signals):
   - `free` runs continuously on score time (`phase + score_time * freq`),
     staying phase-locked across overlapping voices and sequential selected
     patterns while resetting at a `/` selection boundary.
+  - `pattern` restarts at the beginning of every pattern (`phase +
+    pattern_time * freq`), so each step-aligned pattern—including each `repeat
+    N` repetition—gets an identical LFO sweep.
 - **`seed`** (default `0`, exact integer): deterministic seed for `rand.step`
   and `rand.smooth` derived from `(seed, cycle)`.
 
 An `lfo` never extends voice lifetime on its own and cannot be used with `<`/`>`
 slide syntax. *(If you need an LFO whose rate itself is modulated at audio rate,
 Chapter 7 introduces the stateful `lfo` DSP word inside blocks.)*
+
+### Ramps (`ramp`)
+
+A `ramp` is a one-shot control signal: it interpolates once from `from` to `to`
+over `dur`, then holds `to`. It is the natural way to open a filter, raise an
+amplitude, or sweep a parameter across a phrase.
+
+```text
+~open:  ramp dur=2b from=0.2 to=1 sync=pattern
+~sweep: ramp dur=500ms:exp from=200 to=8000 sync=free
+```
+
+Parameters:
+
+- **`dur`** (required, strictly positive): a duration with an optional
+  `:lin`/`:exp`/`:in`/`:s` curve (default `lin`).
+- **`from`** / **`to`** (default `0` and `1`): finite scalars.
+- **`sync`** (default `pattern`): `key`, `free`, or `pattern`, selecting the
+  clock exactly as for `lfo`.
+
+For `t <= 0` a ramp returns `from`; for `t >= dur` it holds `to`. Like an
+`lfo`, a `ramp` is a control modulator—it does not extend voice lifetime—and it
+cannot be used with `<`/`>` slide syntax.
 
 ---
 
@@ -926,8 +1152,9 @@ distort type=soft drive=0.3 level=0.45
 
 Block rules in detail:
 
-- **Names.** Any dotted identifier not in [Appendix A. Reserved Words](#appendix-a-reserved-words).
-  User blocks may be named `sine`, `kick`, `synth.lead`, etc.
+- **Names.** Any dotted identifier that is not a reserved word (built-in DSP
+  words, stack words, `bus`, `send`, `repeat`, or score builtins). User blocks
+  may be named `sine`, `kick`, `synth.lead`, etc.
 - **Delimiters.** Blank lines and `#` comments immediately after `NAME:` are
   skipped until the first body line; once started, `#` comments inside the body
   do not end it, and the block ends at the next blank line, selection marker
@@ -1022,8 +1249,8 @@ Inserting `bus` splits a block into two sections:
    stereo command bus, starts at stack depth `1`, and must end at stack depth
    `1`. Voice-only constructs (`&slots`, `~env`/`~adsr`/`~slide`, `$pitch`,
    `$amp`, pre-bus taps, `filter track=`) are forbidden after `bus`, while
-   `~lfo`, post-bus taps, stateful `lfo`, `send`, and `@bus` reads are all
-   welcome.
+   `~lfo`, `~ramp`, post-bus taps, stateful `lfo`, `send`, and `@bus` reads are
+   all welcome.
 
 `bus` may appear at most once in a block, cannot carry a tap suffix (`bus >x`
 is an error), and cannot appear inside a sub-block or a `@bus:` strip. Its
@@ -1186,9 +1413,12 @@ Every DSP word below follows two uniform parameter conventions:
   parameters clamp smoothly to their safe domain so modulation never aborts a
   render.
 - **Slot lookup in DSP parameters:** `osc amp=` and `gain level=` read `&slot`
-  as amplitudes (`0`–`z` → `0.0`–`1.0`, `.` → `0.0`); all other pre-bus Mod
-  parameters read `&slot` as numeric base-36 integers (`0`–`z` → `0`–`35`, `.`
-  is an error).
+  as amplitudes (`0`–`z` → `0.0`–`1.0`, `.` → `0.0` in compact slots, direct
+  linear gains in array slots); modulated duration parameters (`delay time=`,
+  `comb time=`, `allpass time=`, `reverb decay=`, `haas time=`) also accept
+  typed duration tokens in array slots (`[1/8b 1/4b 250ms]`); all other pre-bus
+  Mod parameters read `&slot` as numeric values (`0`–`z` → `0`–`35` in compact
+  slots, signed/decimal numbers in array slots; `.` is an error).
 
 ### Generators
 
@@ -1198,15 +1428,26 @@ Every DSP word below follows two uniform parameter conventions:
 | Param | Kind | Default | Domain / Notes |
 |---|---|---|---|
 | `wave` | Scalar | `sine` | `sine`, `tri` (PolyBLAMP), `saw` (PolyBLEP), `pulse` (PolyBLEP), `noise` (white), `pink` (7-stage Kellet), `brown` (leaky integrated) |
-| `pitch` | Mod (note-aware) | voice `$pitch` | Required after `bus` / in `@bus:`; clamped to `0..127` MIDI before Hz conversion |
+| `pitch` | Mod (note-aware) | voice `$pitch` | Required after `bus` / in `@bus:`; clamped to `0..127` MIDI before Hz conversion; mutually exclusive with `freq` |
+| `freq` | Mod | *(off)* | Unitless frequency in Hz (`freq=440`, `freq=200+&cut*10`); bypasses `midi_to_freq` and works post-bus; mutually exclusive with `pitch` |
 | `pw` | Mod | `0.5` | Clamped `[0.01, 0.99]` (and tightened near Nyquist to avoid PolyBLEP overshoot) |
 | `detune` | Mod | `0` | Semitones (`>= 0`); splits into two sub-oscillators at `±detune/2` |
 | `phase` | Scalar | `0` | Initial phase in cycles wrapped `[0, 1)`, or literal `free` (deterministic hash per voice/unison/node) |
 | `fm` | Mod | *(off)* | Thru-zero phase modulation index in cycles; pops 1 frame and mono-downmixes it |
 | `sync` | Mod | `0` | Nonzero enables hard sync (resets phase, or resets PRNG and color filters for noise waves) |
-| `sync.pitch` | Mod (note-aware) | voice `$pitch` | Master sync oscillator pitch (clamped `0..127`); ignored when `sync` is omitted, required post-bus if `sync` is given |
+| `sync.pitch` | Mod (note-aware) | voice `$pitch` | Master sync oscillator pitch (clamped `0..127`); ignored when `sync` is omitted, required post-bus if `sync` is given; mutually exclusive with `sync.freq` |
+| `sync.freq` | Mod | *(off)* | Master sync frequency in Hz; the `freq` counterpart to `sync.pitch` |
 | `seed` | Scalar int | `0` | Deterministic seed for noise and `phase=free` |
 | `amp` | Mod (Amp) | `1` | Linear amplitude multiplier; extends voice lifetime pre-bus; not hoisted on inline first stage |
+
+`freq=` is especially handy for drums, bells, and post-bus tones where Hz is
+more natural than MIDI note numbers:
+
+```text
+kick:
+osc wave=sine freq=54+~k.pit*120
+gain level=$amp*~k.amp
+```
 
 #### `lfo` — Stateful modulatable-rate LFO
 *Stack:* `( -- sig )`. Bipolar output in `[-1.0, 1.0]`.
@@ -1356,18 +1597,35 @@ Every DSP word below follows two uniform parameter conventions:
 | `freq.min` | Scalar Hz | `200` | Lower sweep bound `[20, 0.45*sr]` |
 | `freq.max` | Scalar Hz | `4000` | Upper sweep bound `[freq.min, 0.45*sr]` |
 
-#### `reverb` — Algorithmic FDN stereo reverb
-*Stack:* `( a -- out )`. Pre-delay + 4-stage input diffusion + 8-line modulated Hadamard feedback delay network.
+#### `reverb` — Algorithmic stereo reverb
+*Stack:* `( a -- out )`. Two selectable topologies:
+
+- `type=fdn` (default) — pre-delay + 4-stage input diffusion + 8-line
+  modulated Hadamard feedback delay network.
+- `type=dattorro` — Jon Dattorro's 1997 figure-eight plate/hall: shared
+  pre-delay, a bandwidth low-pass, four input allpass diffusers, and a
+  cross-coupled stereo tank.
+
+Both topologies are **unity-calibrated**: at `mix=1`, `level=1` the wet return
+has roughly the same RMS as a dry stereo signal, so a reverb no longer hides a
+level jump when it is blended in.
 
 | Param | Kind | Default | Domain / Notes |
 |---|---|---|---|
-| `decay` | Mod-duration | `2s` | RT60 decay time, clamped `[50ms, 30s]` |
+| `type` | Scalar | `fdn` | `fdn` or `dattorro` |
+| `decay` | Mod-duration | `2s` | RT60 decay time, clamped `[50ms, 30s]`; both topologies track it |
 | `size` | Scalar | `1` | Room scale `[0.25, 2]` (scales tank delay lengths) |
 | `predelay` | Scalar dur | `0s` | Pre-delay `[0s, 500ms]` |
 | `damp` | Mod | `0.4` | High-frequency tank damping `[0, 1]` |
 | `mod` | Mod | `0.2` | Tank LFO modulation depth `[0, 1]` |
 | `width` | Mod | `1` | Wet return stereo width `[0, 1]` |
 | `mix` | Mod | `0.3` | Dry/wet blend `[0, 1]` |
+| `level` | Mod | `1` | Post-reverb output gain (`>= 0`), applied to both dry and wet |
+
+```text
+@hall: tail=4s
+reverb type=dattorro decay=4.5s size=1.8 predelay=35ms damp=0.45 mix=0.85 level=0.9
+```
 
 #### `diffuse` — Four-stage stereo all-pass diffuser
 *Stack:* `( a -- out )`. Smears transients into lush stereo clouds.
@@ -1533,9 +1791,10 @@ Rules for `@NAME:` definitions:
   `sr`/`ch`/`bits` must precede it).
 - Its body is a post-bus stack program: it starts at stack depth `1` (the sum
   of all audio routed or sent to it), must leave depth `1`, and accepts `|`
-  piping, `lfo`, `slew`, `sh`, `follow`, `send`, taps, feedback, signal pushes,
-  `@other` reads, and helper sub-blocks. Voice-only syntax (`bus`, `&slots`,
-  `~env`/`~adsr`/`~slide`, `$pitch`, `$amp`, `filter track=`) is rejected.
+  piping, `~lfo`, `~ramp`, stateful `lfo`, `slew`, `sh`, `follow`, `send`,
+  taps, feedback, signal pushes, `@other` reads, and helper sub-blocks.
+  Voice-only syntax (`bus`, `&slots`, `~env`/`~adsr`/`~slide`, `$pitch`,
+  `$amp`, `filter track=`) is rejected.
 - Effects on a `@NAME:` strip run continuously from sample 0 across all pattern
   boundaries, so reverb and delay tails glide effortlessly from section to
   section before trimming at the quiet window (capped by `tail=`). A bus stays

@@ -10,9 +10,10 @@ use crate::eval::command::NoteValues;
 use crate::eval::scope::parse_scalar;
 use crate::eval::to_sample_index;
 use crate::expr::{self, Expr};
-use crate::params::{self, SlotSeq, TimedExpr, TimedValue};
+use crate::params::{self, SlotSeq, SlotValue, TimedExpr, TimedValue};
 use crate::signal::{
-    Curve, EnvelopeMode, EnvelopeRecipe, LfoRecipe, LfoShape, LfoSync, SlideDir, SlideRecipe,
+    Curve, EnvelopeMode, EnvelopeRecipe, LfoRecipe, LfoShape, LfoSync, RampRecipe, SlideDir,
+    SlideRecipe,
 };
 use crate::util::exact_int;
 
@@ -21,8 +22,11 @@ use crate::util::exact_int;
 pub(crate) enum ResolvedSignal {
     Num(f64),
     Slot(String),
+    /// A polyphonic chord literal (absolute MIDI notes or scale degrees).
+    Chord(Vec<f64>),
     Env(EnvelopeRecipe),
     Lfo(LfoRecipe),
+    Ramp(RampRecipe),
     VoicePitch,
     VoiceAmp,
     /// An intra-block signal tap, reading the mono downmix of `taps[id]`.
@@ -53,8 +57,10 @@ impl ResolvedSignal {
     fn collect_slots(&self, out: &mut Vec<String>) {
         match self {
             ResolvedSignal::Num(_)
+            | ResolvedSignal::Chord(_)
             | ResolvedSignal::Env(_)
             | ResolvedSignal::Lfo(_)
+            | ResolvedSignal::Ramp(_)
             | ResolvedSignal::VoicePitch
             | ResolvedSignal::VoiceAmp
             | ResolvedSignal::Tap { .. } => {}
@@ -83,17 +89,23 @@ impl ResolvedSignal {
 
     /// True when any referenced slot is a rest at `index`.
     pub(crate) fn has_rest_at(&self, index: usize, slot_map: &HashMap<String, SlotSeq>) -> bool {
-        self.slots()
-            .iter()
-            .any(|name| slot_map.get(name).and_then(|seq| seq.at(index)).is_none())
+        self.slots().iter().any(|name| {
+            slot_map
+                .get(name)
+                .and_then(|seq| seq.value_at(index))
+                .is_none()
+        })
     }
 
-    /// True when the subtree contains no envelope, lfo, voice binding, tap, or slide node.
+    /// True when the subtree contains no envelope, lfo, voice binding, tap,
+    /// slide, or chord node.
     pub(crate) fn is_pure(&self) -> bool {
         match self {
             ResolvedSignal::Num(_) | ResolvedSignal::Slot(_) => true,
+            ResolvedSignal::Chord(_) => false,
             ResolvedSignal::Env(_)
             | ResolvedSignal::Lfo(_)
+            | ResolvedSignal::Ramp(_)
             | ResolvedSignal::VoicePitch
             | ResolvedSignal::VoiceAmp
             | ResolvedSignal::Tap { .. }
@@ -121,7 +133,9 @@ impl ResolvedSignal {
             }
             ResolvedSignal::Num(_)
             | ResolvedSignal::Slot(_)
+            | ResolvedSignal::Chord(_)
             | ResolvedSignal::Lfo(_)
+            | ResolvedSignal::Ramp(_)
             | ResolvedSignal::VoicePitch
             | ResolvedSignal::VoiceAmp
             | ResolvedSignal::Tap { .. }
@@ -168,11 +182,15 @@ impl ResolvedSignal {
             }
             ResolvedSignal::Env(_)
             | ResolvedSignal::Lfo(_)
+            | ResolvedSignal::Ramp(_)
             | ResolvedSignal::VoicePitch
             | ResolvedSignal::VoiceAmp
             | ResolvedSignal::Tap { .. }
-            | ResolvedSignal::Slide { .. } => {
-                unreachable!("a pure subtree has no envelope, lfo, voice binding, tap, or slide")
+            | ResolvedSignal::Slide { .. }
+            | ResolvedSignal::Chord(_) => {
+                unreachable!(
+                    "a pure subtree has no envelope, lfo, ramp, voice binding, tap, slide, or chord"
+                )
             }
         }
     }
@@ -219,9 +237,14 @@ impl ResolvedSignal {
                 b.validate_scalars_at(index, slot_map, line)?;
             }
             ResolvedSignal::Slide { target, .. } => {
-                let resolve = |name: &str| slot_map.get(name).and_then(|seq| seq.at(index));
-                if let Some(value) = expr::eval(target, line, &resolve)? {
-                    if !value.is_finite() {
+                let resolve =
+                    |name: &str| match slot_map.get(name).and_then(|seq| seq.value_at(index)) {
+                        Some(SlotValue::Scalar(value)) => Some(vec![*value]),
+                        Some(SlotValue::Chord(values)) => Some(values.clone()),
+                        _ => None,
+                    };
+                if let Some(values) = expr::eval_voices(target, line, &resolve)? {
+                    if values.iter().any(|value| !value.is_finite()) {
                         return Err(Error::at(
                             line,
                             "a slide target produced a non-finite value",
@@ -231,9 +254,11 @@ impl ResolvedSignal {
             }
             ResolvedSignal::Env(_)
             | ResolvedSignal::Lfo(_)
+            | ResolvedSignal::Ramp(_)
             | ResolvedSignal::VoicePitch
             | ResolvedSignal::VoiceAmp
             | ResolvedSignal::Tap { .. }
+            | ResolvedSignal::Chord(_)
             | ResolvedSignal::Num(_)
             | ResolvedSignal::Slot(_) => {}
         }
@@ -306,8 +331,10 @@ pub(crate) enum SignalTrack {
     Slide(Vec<Segment>),
     /// An envelope.
     Env(EnvelopeRecipe),
-    /// A stateless LFO driven by voice or score time.
+    /// A stateless LFO driven by voice, score, or pattern time.
     Lfo(LfoRecipe),
+    /// A ramp interpolation driven by voice, score, or pattern time.
+    Ramp(RampRecipe),
     /// The current voice's pitch track.
     VoicePitch,
     /// The current voice's amp track.
@@ -364,12 +391,16 @@ impl SignalTrack {
     /// Evaluate the signal at `sample`, checking every division at runtime.
     ///
     /// `elapsed` is seconds since the voice onset; `score_seconds` is seconds
-    /// since the start of the selected render, used by `sync=free` LFOs.
+    /// since the start of the selected render, used by `sync=free` LFOs;
+    /// `pattern_seconds` is seconds since the current pattern began, used by
+    /// `sync=pattern` LFOs and ramps.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn eval(
         &self,
         sample: usize,
         elapsed: f64,
         score_seconds: f64,
+        pattern_seconds: f64,
         refs: &VoiceRefs,
         line: usize,
         taps: &[Frame],
@@ -383,8 +414,17 @@ impl SignalTrack {
                 let base = match recipe.sync {
                     LfoSync::Key => elapsed,
                     LfoSync::Free => score_seconds,
+                    LfoSync::Pattern => pattern_seconds,
                 };
                 recipe.value(recipe.phase + base * recipe.freq)
+            }
+            SignalTrack::Ramp(recipe) => {
+                let t = match recipe.sync {
+                    LfoSync::Key => elapsed,
+                    LfoSync::Free => score_seconds,
+                    LfoSync::Pattern => pattern_seconds,
+                };
+                recipe.value(t)
             }
             SignalTrack::Tap(id) => taps
                 .get(*id)
@@ -393,7 +433,15 @@ impl SignalTrack {
             SignalTrack::VoicePitch => {
                 let pitch = match refs.pitch {
                     Some(SignalTrack::Const(value)) => *value,
-                    Some(track) => track.eval(sample, elapsed, score_seconds, refs, line, taps)?,
+                    Some(track) => track.eval(
+                        sample,
+                        elapsed,
+                        score_seconds,
+                        pattern_seconds,
+                        refs,
+                        line,
+                        taps,
+                    )?,
                     None => {
                         return Err(Error::at(
                             line,
@@ -403,14 +451,30 @@ impl SignalTrack {
                 };
                 let transpose = match refs.transpose {
                     Some(SignalTrack::Const(value)) => *value,
-                    Some(track) => track.eval(sample, elapsed, score_seconds, refs, line, taps)?,
+                    Some(track) => track.eval(
+                        sample,
+                        elapsed,
+                        score_seconds,
+                        pattern_seconds,
+                        refs,
+                        line,
+                        taps,
+                    )?,
                     None => 0.0,
                 };
                 pitch + transpose + refs.pitch_offset
             }
             SignalTrack::VoiceAmp => match refs.amp {
                 Some(SignalTrack::Const(value)) => *value,
-                Some(track) => track.eval(sample, elapsed, score_seconds, refs, line, taps)?,
+                Some(track) => track.eval(
+                    sample,
+                    elapsed,
+                    score_seconds,
+                    pattern_seconds,
+                    refs,
+                    line,
+                    taps,
+                )?,
                 None => {
                     return Err(Error::at(
                         line,
@@ -423,7 +487,15 @@ impl SignalTrack {
                 root,
                 offsets,
             } => {
-                let degree = inner.eval(sample, elapsed, score_seconds, refs, line, taps)?;
+                let degree = inner.eval(
+                    sample,
+                    elapsed,
+                    score_seconds,
+                    pattern_seconds,
+                    refs,
+                    line,
+                    taps,
+                )?;
                 crate::scale::degree_f64_to_midi(offsets, *root, degree).ok_or_else(|| {
                     Error::at(
                         line,
@@ -431,25 +503,94 @@ impl SignalTrack {
                     )
                 })?
             }
-            SignalTrack::Neg(e) => -e.eval(sample, elapsed, score_seconds, refs, line, taps)?,
+            SignalTrack::Neg(e) => -e.eval(
+                sample,
+                elapsed,
+                score_seconds,
+                pattern_seconds,
+                refs,
+                line,
+                taps,
+            )?,
             SignalTrack::Add(a, b) => {
-                a.eval(sample, elapsed, score_seconds, refs, line, taps)?
-                    + b.eval(sample, elapsed, score_seconds, refs, line, taps)?
+                a.eval(
+                    sample,
+                    elapsed,
+                    score_seconds,
+                    pattern_seconds,
+                    refs,
+                    line,
+                    taps,
+                )? + b.eval(
+                    sample,
+                    elapsed,
+                    score_seconds,
+                    pattern_seconds,
+                    refs,
+                    line,
+                    taps,
+                )?
             }
             SignalTrack::Sub(a, b) => {
-                a.eval(sample, elapsed, score_seconds, refs, line, taps)?
-                    - b.eval(sample, elapsed, score_seconds, refs, line, taps)?
+                a.eval(
+                    sample,
+                    elapsed,
+                    score_seconds,
+                    pattern_seconds,
+                    refs,
+                    line,
+                    taps,
+                )? - b.eval(
+                    sample,
+                    elapsed,
+                    score_seconds,
+                    pattern_seconds,
+                    refs,
+                    line,
+                    taps,
+                )?
             }
             SignalTrack::Mul(a, b) => {
-                a.eval(sample, elapsed, score_seconds, refs, line, taps)?
-                    * b.eval(sample, elapsed, score_seconds, refs, line, taps)?
+                a.eval(
+                    sample,
+                    elapsed,
+                    score_seconds,
+                    pattern_seconds,
+                    refs,
+                    line,
+                    taps,
+                )? * b.eval(
+                    sample,
+                    elapsed,
+                    score_seconds,
+                    pattern_seconds,
+                    refs,
+                    line,
+                    taps,
+                )?
             }
             SignalTrack::Div(a, b) => {
-                let denominator = b.eval(sample, elapsed, score_seconds, refs, line, taps)?;
+                let denominator = b.eval(
+                    sample,
+                    elapsed,
+                    score_seconds,
+                    pattern_seconds,
+                    refs,
+                    line,
+                    taps,
+                )?;
                 if denominator == 0.0 {
                     return Err(Error::at(line, "division by zero"));
                 }
-                a.eval(sample, elapsed, score_seconds, refs, line, taps)? / denominator
+                a.eval(
+                    sample,
+                    elapsed,
+                    score_seconds,
+                    pattern_seconds,
+                    refs,
+                    line,
+                    taps,
+                )? / denominator
             }
         })
     }
@@ -718,7 +859,9 @@ pub(crate) fn collect_env_duration_with_taps(
         }
         ResolvedSignal::Num(_)
         | ResolvedSignal::Slot(_)
+        | ResolvedSignal::Chord(_)
         | ResolvedSignal::Lfo(_)
+        | ResolvedSignal::Ramp(_)
         | ResolvedSignal::VoicePitch
         | ResolvedSignal::Slide { .. } => {}
     }
@@ -869,6 +1012,92 @@ fn eval_lfo_slot_free(expr: &Expr, line: usize) -> Result<f64> {
 fn lfo_int_value(source: &str, line: usize) -> Result<i64> {
     let value = lfo_scalar_value(source, line)?;
     exact_int(value).ok_or_else(|| Error::at(line, "lfo seed must be an exact integer"))
+}
+
+/// Parse a `ramp` declaration's arguments into a recipe.
+///
+/// `dur=<duration>[:<curve>]` is required; `from`, `to`, and
+/// `sync=key|pattern|free` are optional (`from` defaults to `0.0`, `to` to
+/// `1.0`, and `sync` to `pattern`).
+pub(crate) fn parse_ramp<'a>(
+    tokens: impl Iterator<Item = &'a str>,
+    line: usize,
+    bpm: f64,
+) -> Result<RampRecipe> {
+    let mut dur: Option<(f64, Curve)> = None;
+    let mut from: Option<f64> = None;
+    let mut to: Option<f64> = None;
+    let mut sync: Option<LfoSync> = None;
+    for token in tokens {
+        let (name, value) = token
+            .split_once('=')
+            .ok_or_else(|| Error::at(line, format!("expected NAME=VALUE, found '{}'", token)))?;
+        match name {
+            "dur" => {
+                if dur.is_some() {
+                    return Err(Error::at(line, "duplicate ramp parameter 'dur'"));
+                }
+                let (expr, curve) = params::parse_duration_curve(value, line)?;
+                let seconds = match params::eval_timed(&expr, line, bpm, &|_| None)? {
+                    Some(TimedValue::Dur(seconds)) => seconds,
+                    Some(TimedValue::Num(_)) => {
+                        return Err(Error::at(
+                            line,
+                            "ramp dur must be a duration with a 'b', 's', or 'ms' unit",
+                        ))
+                    }
+                    None => return Err(Error::at(line, "ramp dur must not be a rest")),
+                };
+                if !(seconds.is_finite() && seconds > 0.0) {
+                    return Err(Error::at(
+                        line,
+                        "ramp dur must be a finite positive duration",
+                    ));
+                }
+                dur = Some((seconds, curve));
+            }
+            "from" => {
+                if from.is_some() {
+                    return Err(Error::at(line, "duplicate ramp parameter 'from'"));
+                }
+                let value = lfo_scalar_value(value, line)?;
+                if !value.is_finite() {
+                    return Err(Error::at(line, "ramp from must be finite"));
+                }
+                from = Some(value);
+            }
+            "to" => {
+                if to.is_some() {
+                    return Err(Error::at(line, "duplicate ramp parameter 'to'"));
+                }
+                let value = lfo_scalar_value(value, line)?;
+                if !value.is_finite() {
+                    return Err(Error::at(line, "ramp to must be finite"));
+                }
+                to = Some(value);
+            }
+            "sync" => {
+                if sync.is_some() {
+                    return Err(Error::at(line, "duplicate ramp parameter 'sync'"));
+                }
+                sync = Some(LfoSync::parse(value, line)?);
+            }
+            other => {
+                return Err(Error::at(
+                    line,
+                    format!("unknown ramp parameter '{}'", other),
+                ))
+            }
+        }
+    }
+    let (dur, curve) = dur.ok_or_else(|| Error::at(line, "ramp requires a dur parameter"))?;
+    Ok(RampRecipe {
+        dur,
+        curve,
+        from: from.unwrap_or(0.0),
+        to: to.unwrap_or(1.0),
+        sync: sync.unwrap_or(LfoSync::Pattern),
+    })
 }
 
 /// Parse an `env` (or `adsr` alias) declaration's arguments into a recipe.

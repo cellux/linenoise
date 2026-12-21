@@ -66,8 +66,14 @@ impl Scale {
 /// Resolve a named scale or one of its exact aliases.
 fn named_offsets(name: &str) -> Option<&'static [u32]> {
     Some(match name {
-        "major" | "M" => &[0, 2, 4, 5, 7, 9, 11],
-        "minor" | "m" => &[0, 2, 3, 5, 7, 8, 10],
+        "major" | "M" | "ionian" => &[0, 2, 4, 5, 7, 9, 11],
+        "minor" | "m" | "aeolian" => &[0, 2, 3, 5, 7, 8, 10],
+        "dorian" | "dor" => &[0, 2, 3, 5, 7, 9, 10],
+        "phrygian" | "phr" => &[0, 1, 3, 5, 7, 8, 10],
+        "lydian" | "lyd" => &[0, 2, 4, 6, 7, 9, 11],
+        "mixolydian" | "mix" => &[0, 2, 4, 5, 7, 9, 10],
+        "locrian" | "loc" => &[0, 1, 3, 5, 6, 8, 10],
+        "phrygian-dominant" | "pd" => &[0, 1, 4, 5, 7, 8, 10],
         "harmonic-minor" | "hm" => &[0, 2, 3, 5, 7, 8, 11],
         "melodic-minor" | "mm" => &[0, 2, 3, 5, 7, 9, 11],
         "major-pentatonic" | "Mp" => &[0, 2, 4, 7, 9],
@@ -189,6 +195,37 @@ mod tests {
         assert_eq!(offsets("wt"), offsets("whole-tone"));
         assert_eq!(offsets("diminished"), vec![0, 2, 3, 5, 6, 8, 9, 11]);
         assert_eq!(offsets("dim"), offsets("diminished"));
+    }
+
+    #[test]
+    fn built_in_modes_and_aliases() {
+        // Ionian and aeolian are exact aliases of major and minor.
+        assert_eq!(offsets("ionian"), offsets("major"));
+        assert_eq!(offsets("aeolian"), offsets("minor"));
+        assert_eq!(offsets("dorian"), vec![0, 2, 3, 5, 7, 9, 10]);
+        assert_eq!(offsets("dor"), offsets("dorian"));
+        assert_eq!(offsets("phrygian"), vec![0, 1, 3, 5, 7, 8, 10]);
+        assert_eq!(offsets("phr"), offsets("phrygian"));
+        assert_eq!(offsets("lydian"), vec![0, 2, 4, 6, 7, 9, 11]);
+        assert_eq!(offsets("lyd"), offsets("lydian"));
+        assert_eq!(offsets("mixolydian"), vec![0, 2, 4, 5, 7, 9, 10]);
+        assert_eq!(offsets("mix"), offsets("mixolydian"));
+        assert_eq!(offsets("locrian"), vec![0, 1, 3, 5, 6, 8, 10]);
+        assert_eq!(offsets("loc"), offsets("locrian"));
+        assert_eq!(offsets("phrygian-dominant"), vec![0, 1, 4, 5, 7, 8, 10]);
+        assert_eq!(offsets("pd"), offsets("phrygian-dominant"));
+        // The diatonic modes are rotations of the major scale.
+        for (mode, name) in [
+            (0, "ionian"),
+            (1, "dorian"),
+            (2, "phrygian"),
+            (3, "lydian"),
+            (4, "mixolydian"),
+            (5, "aeolian"),
+            (6, "locrian"),
+        ] {
+            assert_eq!(offsets(name), mode_offsets("major", mode));
+        }
     }
 
     #[test]

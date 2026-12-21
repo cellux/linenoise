@@ -7,14 +7,15 @@
 #   - `transient` attack/sustain shaping on drums and the drum bus
 #   - `compress` extensions `knee`, `mix`, and `sc.hpf`
 #   - an `@master:` mastering chain (compress + limit)
+#   - reusable `%base:` pattern block and polyphonic gated chord pad
 
-bpm=124 step=0.25b ch=2 scale=minor root=D4
+bpm=124 step=1/4b ch=2 scale=minor root=D4
 
 ~k:     env attack=1ms decay=170ms:exp
 ~s.amp: env attack=1ms decay=110ms:exp
 ~h.amp: env attack=1ms decay=35ms:exp
 ~b:     adsr attack=4ms decay=120ms:exp sustain=0.5 release=60ms:exp
-~pad:   adsr attack=220ms decay=400ms:exp sustain=0.7 release=320ms:exp
+~pad:   adsr attack=220ms:in decay=400ms:exp sustain=0.7 release=320ms:exp
 
 # Kick: pitched sine drop, transient punch, and soft clipping.
 kick:
@@ -73,29 +74,30 @@ gain level=0.7
 compress threshold=-6 ratio=2 knee=4 mix=0.9 sc.hpf=120
 limit ceiling=-0.3 gain=1 lookahead=2ms release=50ms
 
-# Patterns (16 steps at 0.25b = 1 bar).
-&k.four: 0...0...0...0...
-&k.sync: 0...0...0..00..0
-&s:      ..0...0...0...0.
-&h:      0000000000000000
-&h.vel:  53a353a353a353a3
-&bass:   0.0.5.5.3.3.7.7.
-&pad:    0...2...4...2...
+# Patterns (16 steps at 1/4b = 1 bar).
+&k.four: 0... 0... 0... 0...
+&k.sync: 0... 0... 0..0 0..0
+&s:      .... 0... .... 0...
+&h:      0000 0000 0000 0000
+&h.vel:  53a3 53a3 53a3 53a3
+&bass:   0.0. 5.5. | 3.3. 7.7.
+&pad:    [0,2,4 2,4,6 4,6,8 2,4,7]
+
+%base:
+: hat  pitch=&h     amp=&h.vel*${h.amp=0.18} >>@drums
+: bass degree=&bass root=D2 dur=0.22b amp=${b.amp=0.24}
 
 # Section 1: Intro -- kick, hats, and clipped bass.
 : kick pitch=&k.four amp=0.52 >>@drums
-: hat  pitch=&h      amp=&h.vel*0.16 >>@drums
-: bass degree=&bass  root=D2 dur=0.22b amp=0.24
+: %base h.amp=0.16
 
 # Section 2: Groove -- add the snare backbeat.
 : kick  pitch=&k.four amp=0.54 >>@drums
-: snare pitch=C4      amp=0.30 >>@drums
-: hat   pitch=&h      amp=&h.vel*0.18 >>@drums
-: bass  degree=&bass  root=D2 dur=0.22b amp=0.24
+: snare pitch=&s      amp=0.30 >>@drums
+: %base
 
-# Section 3: Finale -- syncopated kick and rhythmically gated pad.
-: kick pitch=&k.sync amp=0.54 >>@drums
-: snare pitch=C4     amp=0.32 >>@drums
-: hat  pitch=&h      amp=&h.vel*0.18 >>@drums
-: bass degree=&bass  root=D2 dur=0.22b amp=0.23
-: pad  degree=&pad   root=D3 step=2b dur=1.9b amp=0.18 >>@gated
+# Section 3: Finale -- syncopated kick and rhythmically gated chord pad.
+: kick  pitch=&k.sync amp=0.54 >>@drums
+: snare pitch=&s      amp=0.32 >>@drums
+: %base b.amp=0.23
+: pad   degree=&pad root=D3 step=2b dur=1.9b amp=0.11 >>@gated

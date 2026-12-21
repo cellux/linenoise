@@ -3,15 +3,15 @@
 # A 96 BPM swung-triplet (`step=1/3b`) late-night lounge tune in D minor
 # (`Dm9 -> Gm9 -> C9 -> Fmaj9 -> Bbmaj7#11 -> Em7b5 -> A7b9 -> Dm9/A7b13 -> Dm9`):
 #   - `upright_bass`: wooden plucked double bass walking in quarter notes with
-#     chromatic half-step approaches (`transpose=&b.chr-1`) and swung pickups
-#   - `jazz_piano` & `piano_lead`: warm slightly detuned bar-piano chord comping
-#     (rootless Bill Evans-style voice leading) and a laid-back bluesy melody
-#     with delicate grace-note slides (`~pn.sl<`), ending on a lazily rolled chord
-#   - `jazz_ride`, `hihat_foot`, `brush_snare`, `brush_swish`, `jazz_kick`:
-#     swung K-style dark ride cymbal, 2-and-4 foot hi-hat chick, coated snare
-#     brush swishes/ghost comping, and softly feathered acoustic bop kick
-#   - `@club:` & `@master:`: intimate wood-paneled basement bar reverb and warm
-#     vintage ribbon-mic / tube-console tone
+#     chromatic approaches written directly as note-name array slots (`[D2 ... Ab2]`)
+#   - `jazz_piano` & `piano_lead`: rootless Bill Evans-style comping voiced on
+#     a single polyphonic chord line (`[F3,C4,E4 ...]`, `[G3,Bb3,C#4 ...]`),
+#     paired with a laid-back melody using `-` sustains and grace-note slides
+#   - `%drums:`: reusable swung jazz drum kit (`jazz_ride`, `hihat_foot`,
+#     `brush_snare` with `osc freq=195`, `brush_swish`, and `jazz_kick` with
+#     `osc freq=54+~jk.pit*62`)
+#   - `@club:` & `@master:`: intimate wood-paneled basement bar Dattorro room
+#     and warm vintage ribbon-mic / tube-console tone
 
 bpm=96 step=1/3b ch=2 scale=minor root=D4
 
@@ -97,10 +97,10 @@ osc wave=pink seed=33 | filter type=hp12 freq=5800 q=0.8 | filter type=bp12 freq
 gain level=$amp*~hh.amp
 pan pos=-0.42
 
-# Coated snare drum played softly with wire brushes (comping hits).
+# Coated snare drum played softly with wire brushes (195 Hz shell body).
 brush_snare:
 osc wave=pink seed=59 | filter type=hp12 freq=1500 q=0.7 | filter type=bp12 freq=3500 q=1.1 | gain level=0.85*~bs.amp
-osc wave=sine pitch=G3 phase=free | gain level=0.22*~bs.body
+osc wave=sine freq=195 phase=free | gain level=0.22*~bs.body
 add
 gain level=$amp
 pan pos=0.16
@@ -111,9 +111,9 @@ osc wave=pink seed=88 | filter type=bp12 freq=3200+~room.air*350 q=1.0
 gain level=$amp*~sw.amp
 pan pos=0.14
 
-# Softly feathered 18" acoustic jazz bop kick drum (drops A2 -> A1).
+# Softly feathered 18" acoustic jazz bop kick drum (drops 116 Hz -> 54 Hz).
 jazz_kick:
-osc wave=sine pitch=A1+~jk.pit*11
+osc wave=sine freq=54+~jk.pit*62
 filter type=lp12 freq=240 q=0.8
 distort type=soft drive=0.14 cutoff=600 level=0.92
 gain level=$amp*~jk.amp
@@ -122,10 +122,9 @@ gain level=$amp*~jk.amp
 
 @club: tail=2.6s
 diffuse size=1.05 decay=0.46 mix=0.30
-reverb decay=1.75s size=1.05 predelay=20ms damp=0.58 mod=0.20 width=0.95 mix=0.82
+reverb type=dattorro decay=1.75s size=1.05 predelay=20ms damp=0.58 mod=0.20 width=0.95 mix=0.82 level=0.85
 eq type=lowshelf  freq=180  gain=-2.5 q=0.7
 eq type=highshelf freq=4400 gain=-3.6 q=0.7
-gain level=2.0
 
 @master:
 dcblock freq=20
@@ -137,96 +136,75 @@ compress threshold=-14 ratio=2.0 knee=6 attack=24ms release=160ms sc.hpf=100 mix
 limit ceiling=-0.6 release=80ms
 
 # --- Shared Swung Drum Grooves (12 steps = 1 bar at step=1/3b) ---
-# Ride pattern: "ding - ding-a - ding - ding-a"
-&rd.g: 1..1.11..1.1
-&rd.v: r..o.kq..n.j
-&hh.g: ...1.....1..
-&sw.g: ...1.....1..
-# 2-bar (24-step) brush snare comping & soft feathered kick
-&bs.g: .....1..1.....1...1....1
-&bs.v: .....i..k.....h...l....i
-&jk.g: 1.....1.....1.....1....1
-&jk.v: l.....i.....k.....i....h
+&rd.g: 1.. 1.1 | 1.. 1.1
+&rd.v: r.. o.k | q.. n.j
+&hh.g: ... 1.. | ... 1..
+&sw.g: ... 1.. | ... 1..
+&bs.g: ... ..1 ..1 ... | ..1 ... 1.. ..1
+&bs.v: ... ..i ..k ... | ..h ... l.. ..i
+&jk.g: 1.. ... 1.. ... | 1.. ... 1.. ..1
+&jk.v: l.. ... i.. ... | k.. ... i.. ..h
+
+%drums:
+: jazz_ride   pitch=C4+&rd.g dur=2/3b amp=&rd.v*0.17 >>@master >@club*0.46
+: hihat_foot  pitch=C4+&hh.g dur=1/3b amp=0.11       >>@master >@club*0.34
+: brush_snare pitch=C4+&bs.g dur=1/3b amp=&bs.v*0.16 >>@master >@club*0.44
+: brush_swish pitch=C4+&sw.g dur=2/3b amp=0.08       >>@master >@club*0.40
+: jazz_kick   pitch=C4+&jk.g dur=1/3b amp=&jk.v*0.22 >>@master >@club*0.16
 
 # ============================================================================
 # Pattern 1 (4 bars, 48 triplet steps): Head A
 # Harmony: Dm9 | Gm9 | C9 | Fmaj9
 # ============================================================================
-# Walking upright bass (root=D2): chromatic approaches via `transpose=&b1.c-1`
-&b1.d: 0..2..4..4.43..5..7..7..6..3..1..2..2..4..6..5..
-&b1.c: 111111111010111111111011111111111211111111111211
-&b1.v: u..r..s..q.kv..r..s..q..t..q..r..q..u..r..s..q..
+&b1:   [D2 . . F2 . . A2 . . Ab2 . Ab2 | G2 . . Bb2 . . D3 . . Db3 . . | C3 . . G2 . . E2 . . Gb2 . . | F2 . . A2 . . C3 . . B2 . .]
+&b1.v: u.. r.. s.. q.k | v.. r.. s.. q.. | t.. q.. r.. q.. | u.. r.. s.. q..
 
-# Syncopated rootless piano comping (root=D3): Dm9 -> Gm9 -> C9 -> Fmaj9
-&c1.1: 2....2..2...2....2....2.1....1..1...1....1..1...
-&c1.2: 6....6..6...5....5....5.5....5..5...4....4..4...
-&c1.3: 8....8..8...7....7....7.7....7..7...7....7..7...
-&c1.v: q....m..o...p....l....n.q....m..o...p....m..n...
+&c1:   [F3,C4,E4 . . . . F3,C4,E4 . . F3,C4,E4 . . . | F3,Bb3,D4 . . . . F3,Bb3,D4 . . . . F3,Bb3,D4 . | E3,Bb3,D4 . . . . E3,Bb3,D4 . . E3,Bb3,D4 . . . | E3,A3,D4 . . . . E3,A3,D4 . . E3,A3,D4 . . .]
+&c1.v: q.. ..m ..o ... | p.. ..l ... .n. | q.. ..m ..o ... | p.. ..m ..n ...
 
-# Smoky laid-back right-hand melody (root=D4) with bluesy slides
-&m1.d: .....4..688876.777..5.4.3..3..5776..4444....3.4.
-&m1.t: 000000000011000011000000000000001000011100000000
-&m1.v: .....n..pssspo.qrr..n.m.n..o..prrq..oppp....l.n.
+&m1.d: ... ..4 ..6 8-- | 76. 7-- ..5 .4. | 3.. 3.. 57- 6.. | 4-- -.. ..3 .4.
+&m1.v: ... ..n ..p s-- | po. q-- ..n .m. | n.. o.. pr- q.. | o-- -.. ..l .n.
 
-: upright_bass root=D2 degree=&b1.d transpose=&b1.c-1 dur=5/6b amp=&b1.v*0.35 >>@master >@club*0.24
-: jazz_piano   root=D3 degree=&c1.1 dur=2/3b amp=&c1.v*0.20 >>@master >@club*0.54
-: jazz_piano   root=D3 degree=&c1.2 dur=2/3b amp=&c1.v*0.19 >>@master >@club*0.54
-: jazz_piano   root=D3 degree=&c1.3 dur=2/3b amp=&c1.v*0.18 >>@master >@club*0.54
-: piano_lead   root=D4 degree=~pn.sl<&m1.d tie=&m1.t dur=2/3b amp=&m1.v*0.28 >>@master >@club*0.62
-: jazz_ride    pitch=C4+&rd.g dur=2/3b amp=&rd.v*0.17 >>@master >@club*0.50
-: hihat_foot   pitch=C4+&hh.g dur=1/3b amp=0.11 >>@master >@club*0.36
-: brush_snare  pitch=C4+&bs.g dur=1/3b amp=&bs.v*0.16 >>@master >@club*0.48
-: brush_swish  pitch=C4+&sw.g dur=2/3b amp=0.08 >>@master >@club*0.44
-: jazz_kick    pitch=C4+&jk.g dur=1/3b amp=&jk.v*0.22 >>@master >@club*0.18
+: upright_bass pitch=&b1 dur=5/6b amp=&b1.v*0.35 >>@master >@club*0.24
+: jazz_piano   pitch=&c1 dur=2/3b amp=&c1.v*0.19 >>@master >@club*0.50
+: piano_lead   root=D4 degree=~pn.sl<&m1.d dur=2/3b amp=&m1.v*0.28 >>@master >@club*0.58
+: %drums
 
 # ============================================================================
 # Pattern 2 (4 bars, 48 triplet steps): Head B & Smoky Turnaround
 # Harmony: Bbmaj7#11 | Em7b5 | A7b9 | Dm9 -> A7b13
 # ============================================================================
-&b2.d: 5..4..3..2..1..3..5..3.34..3..2..1..0..2..4..1.1
-&b2.c: 111111111111111111111212111111111111111111111010
-&b2.v: u..r..s..q..t..r..s..q.kv..r..s..q..u..r..s..q.j
+&b2:   [Bb2 . . A2 . . G2 . . F2 . . | E2 . . G2 . . Bb2 . . G#2 . G#2 | A2 . . G2 . . F2 . . E2 . . | D2 . . F2 . . A2 . . Eb2 . Eb2]
+&b2.v: u.. r.. s.. q.. | t.. r.. s.. q.k | v.. r.. s.. q.. | u.. r.. s.. q.j
 
-# Rootless comping with C# (transpose +1 on v3 for A7b9 and A7b13 via &c2.c-1)
-&c2.1: 0....0..0...3....3....3.3....3..3...2....22..2..
-&c2.2: 4....4..4...5....5....5.5....5..5...4....43..3..
-&c2.3: 8....8..8...7....7....7.6....6..6...6....66..6..
-&c2.c: 111111111111111111111111222222222222111111222222
-&c2.v: q....m..o...p....l....n.q....m..o...p....mq..n..
+&c2:   [D3,A3,E4 . . . . D3,A3,E4 . . D3,A3,E4 . . . | G3,Bb3,D4 . . . . G3,Bb3,D4 . . . . G3,Bb3,D4 . | G3,Bb3,C#4 . . . . G3,Bb3,C#4 . . G3,Bb3,C#4 . . . | F3,A3,C4 . . . . F3,A3,C4 F3,G3,C#4 . . F3,G3,C#4 . .]
+&c2.v: q.. ..m ..o ... | p.. ..l ... .n. | q.. ..m ..o ... | p.. ..m q.. n..
 
-# Right-hand solo climbs to E5 (#11 over Bbmaj7), then dark A7b9 descent
-&m2.d: 888..7..4...3..5..76.5..5.4.3.2.1...2..4..3.....
-&m2.t: 011000000000000000000000000000000000000000000000
-&m2.v: rqq..o..n...n..p..qp.o..q.o.n.m.n...o..q..n.....
+&m2.d: 8-- ..7 ..4 ... | 3.. 5.. 76. 5.. | 5.4 .3. 2.1 ... | 2.. 4.. 3.. ...
+&m2.v: r-- ..o ..n ... | n.. p.. qp. o.. | q.o .n. m.n ... | o.. q.. n.. ...
 
-: upright_bass root=D2 degree=&b2.d transpose=&b2.c-1 dur=5/6b amp=&b2.v*0.35 >>@master >@club*0.24
-: jazz_piano   root=D3 degree=&c2.1 dur=2/3b amp=&c2.v*0.20 >>@master >@club*0.54
-: jazz_piano   root=D3 degree=&c2.2 dur=2/3b amp=&c2.v*0.19 >>@master >@club*0.54
-: jazz_piano   root=D3 degree=&c2.3 transpose=&c2.c-1 dur=2/3b amp=&c2.v*0.18 >>@master >@club*0.54
-: piano_lead   root=D4 degree=~pn.sl<&m2.d tie=&m2.t dur=2/3b amp=&m2.v*0.28 >>@master >@club*0.62
-: jazz_ride    pitch=C4+&rd.g dur=2/3b amp=&rd.v*0.17 >>@master >@club*0.50
-: hihat_foot   pitch=C4+&hh.g dur=1/3b amp=0.11 >>@master >@club*0.36
-: brush_snare  pitch=C4+&bs.g dur=1/3b amp=&bs.v*0.16 >>@master >@club*0.48
-: brush_swish  pitch=C4+&sw.g dur=2/3b amp=0.08 >>@master >@club*0.44
-: jazz_kick    pitch=C4+&jk.g dur=1/3b amp=&jk.v*0.22 >>@master >@club*0.18
+: upright_bass pitch=&b2 dur=5/6b amp=&b2.v*0.35 >>@master >@club*0.24
+: jazz_piano   pitch=&c2 dur=2/3b amp=&c2.v*0.19 >>@master >@club*0.50
+: piano_lead   root=D4 degree=~pn.sl<&m2.d dur=2/3b amp=&m2.v*0.28 >>@master >@club*0.58
+: %drums
 
 # ============================================================================
 # Pattern 3 (4 beats): Midnight Closing Chord
 # Lazily rolled Dm9(11) over a resonant D2 bass note and a soft cymbal shimmer.
 # ============================================================================
-&end.b: 0...........
-&end.1: 2...........
-&end.2: .4..........
-&end.3: ..6.........
-&end.4: ...8........
-&end.5: ....3.......
-&end.r: 1...........
+&end.b: 0.. ... ... ...
+&end.1: 2.. ... ... ...
+&end.2: .4. ... ... ...
+&end.3: ..6 ... ... ...
+&end.4: ... 8.. ... ...
+&end.5: ... .3. ... ...
+&end.r: 1.. ... ... ...
 
-: upright_bass root=D2 degree=&end.b dur=4b   amp=0.34 >>@master >@club*0.26
-: jazz_piano   root=D3 degree=&end.1 dur=4b   amp=0.14 >>@master >@club*0.52
-: jazz_piano   root=D3 degree=&end.2 dur=11/3b amp=0.13 >>@master >@club*0.52
-: jazz_piano   root=D3 degree=&end.3 dur=10/3b amp=0.13 >>@master >@club*0.52
-: piano_lead   root=D3 degree=&end.4 dur=3b   amp=0.15 >>@master >@club*0.58
-: piano_lead   root=D4 degree=&end.5 dur=8/3b amp=0.14 >>@master >@club*0.58
-: jazz_ride    pitch=C4+&end.r       dur=4b   amp=0.10 >>@master >@club*0.48
-: brush_swish  pitch=C4+&end.r       dur=2b   amp=0.07 >>@master >@club*0.40
+: upright_bass root=D2 degree=&end.b dur=4b    amp=0.34 >>@master >@club*0.26
+: jazz_piano   root=D3 degree=&end.1 dur=4b    amp=0.14 >>@master >@club*0.48
+: jazz_piano   root=D3 degree=&end.2 dur=11/3b amp=0.13 >>@master >@club*0.48
+: jazz_piano   root=D3 degree=&end.3 dur=10/3b amp=0.13 >>@master >@club*0.48
+: piano_lead   root=D3 degree=&end.4 dur=3b    amp=0.15 >>@master >@club*0.54
+: piano_lead   root=D4 degree=&end.5 dur=8/3b  amp=0.14 >>@master >@club*0.54
+: jazz_ride    pitch=C4+&end.r       dur=4b    amp=0.10 >>@master >@club*0.44
+: brush_swish  pitch=C4+&end.r       dur=2b    amp=0.07 >>@master >@club*0.36

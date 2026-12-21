@@ -160,6 +160,396 @@ fn overlapping_voices_extend_the_buffer() {
     assert_eq!(render.samples.len(), 12);
 }
 
+// --- Slot barlines and sustain ---
+
+#[test]
+fn slot_barlines_and_whitespace_are_visual_only() {
+    let plain = render_ok("bpm=120 step=1b sr=8\n&0: 0123\n: osc pitch=C4+&0 amp=0.5\n");
+    for source in [
+        "bpm=120 step=1b sr=8\n&0: | 0 1 2 3 |\n: osc pitch=C4+&0 amp=0.5\n",
+        "bpm=120 step=1b sr=8\n&0: 0|1|2|3\n: osc pitch=C4+&0 amp=0.5\n",
+        "bpm=120 step=1b sr=8\n&0: | 0 1 | | 2 3 |\n: osc pitch=C4+&0 amp=0.5\n",
+    ] {
+        assert_eq!(render_ok(source).samples, plain.samples, "{source}");
+    }
+}
+
+#[test]
+fn double_barline_holds_the_final_value() {
+    // `&v` makes the command three steps long; `01||` holds `1` on step 2
+    // instead of cycling back to `0`.
+    let holding =
+        render_ok("bpm=120 step=1b sr=8\n&0: 01||\n&v: 111\n: osc pitch=C4+&0 amp=&v*0.1\n");
+    let explicit =
+        render_ok("bpm=120 step=1b sr=8\n&0: 011\n&v: 111\n: osc pitch=C4+&0 amp=&v*0.1\n");
+    let cycling =
+        render_ok("bpm=120 step=1b sr=8\n&0: 01\n&v: 111\n: osc pitch=C4+&0 amp=&v*0.1\n");
+    assert_eq!(holding.samples, explicit.samples);
+    assert_ne!(holding.samples, cycling.samples);
+    assert_eq!(holding.samples.len(), 12);
+}
+
+#[test]
+fn auto_tie_sustain_matches_explicit_tie() {
+    let explicit =
+        render_ok("bpm=120 step=1b sr=8\n&0: 002\n&t: 010\n: osc pitch=C4+&0 tie=&t amp=0.5\n");
+    let auto = render_ok("bpm=120 step=1b sr=8\n&0: 0-2\n: osc pitch=C4+&0 amp=0.5\n");
+    assert_eq!(explicit.samples, auto.samples);
+}
+
+#[test]
+fn sustain_in_non_pitch_slots_does_not_tie() {
+    // `-` in `amp` repeats the previous value but must not create a voice tie.
+    let held = render_ok("bpm=120 step=1b sr=8\n&a: 0-2\n: osc pitch=C4+&a amp=&a*0.1\n");
+    let plain = render_ok("bpm=120 step=1b sr=8\n&a: 002\n: osc pitch=C4+&a amp=&a*0.1\n");
+    assert_eq!(held.samples, plain.samples);
+}
+
+#[test]
+fn sustain_after_a_rest_in_another_slot_cuts_the_note() {
+    // The rest in `&b` wins over the auto-tie from `&a`; no phantom held note.
+    let sustained =
+        render_ok("bpm=120 step=1b sr=8\n&a: 0-\n&b: 0.\n: osc pitch=C4+&a+&b amp=0.5\n");
+    let plain = render_ok("bpm=120 step=1b sr=8\n&a: 00\n&b: 0.\n: osc pitch=C4+&a+&b amp=0.5\n");
+    assert_eq!(sustained.samples, plain.samples);
+}
+
+#[test]
+fn sustain_after_a_preceding_rest_starts_a_fresh_note() {
+    // Step 0 rests overall (`&b: .`), step 1 has a sustain in `&a` but no
+    // active voice: it must start fresh rather than erroring on an orphan tie.
+    let render = render_ok("bpm=120 step=1b sr=8\n&a: 0-\n&b: .0\n: osc pitch=C4+&a+&b amp=0.5\n");
+    let plain = render_ok("bpm=120 step=1b sr=8\n&a: 00\n&b: .0\n: osc pitch=C4+&a+&b amp=0.5\n");
+    assert_eq!(render.samples, plain.samples);
+}
+
+#[test]
+fn explicit_tie_after_a_rest_still_errors() {
+    let err = render("bpm=120 step=1b sr=8\n&0: .1\n&t: 11\n: osc pitch=C4+&0 tie=&t\n");
+    assert!(err.is_err());
+}
+
+#[test]
+fn sustain_errors_are_reported() {
+    assert!(render("bpm=120 step=1b sr=8\n&0: -01\n: osc pitch=C4+&0\n").is_err());
+    assert!(render("bpm=120 step=1b sr=8\n&0: 0.-1\n: osc pitch=C4+&0\n").is_err());
+    assert!(render("bpm=120 step=1b sr=8\n&0: 01||2\n: osc pitch=C4+&0\n").is_err());
+    assert!(render("bpm=120 step=1b sr=8\n&0: 01|||\n: osc pitch=C4+&0\n").is_err());
+}
+
+// --- Array slots ---
+
+#[test]
+fn array_slots_work_in_step_and_dur() {
+    // Typed duration arrays resolve beat units through the command bpm.
+    let render = render_ok(
+        "bpm=120 sr=8\n&n: [0 1]\n&s: [1b 2b]\n&d: [0.5b 250ms]\n: osc pitch=C4+&n amp=0.5 step=&s dur=&d\n",
+    );
+    // Logical time is 1b + 2b = 1.5 s = 12 samples at 8 Hz.
+    assert_eq!(render.samples.len(), 12);
+}
+
+#[test]
+fn array_duration_slots_work_in_dsp_duration_mods() {
+    let render = render_ok(
+        "bpm=120 step=1b sr=8000 ch=2\n&d: [1/8b 1/4b]\necho:\nosc pitch=$pitch\ndelay time=&d feedback=0.3 mix=0.5\ngain level=$amp\n\n: echo pitch=C4 amp=0.2\n",
+    );
+    assert!(!render.samples.is_empty());
+}
+
+#[test]
+fn array_amp_slots_are_direct_linear_values() {
+    let array = render_ok("bpm=120 step=1b sr=8\n&v: [0.5 1]\n: osc pitch=C4 amp=&v\n");
+    let inline = render_ok("bpm=120 step=1b sr=8\n: osc pitch=C4 amp=0.5\n");
+    assert_eq!(array.samples[..4], inline.samples[..4]);
+}
+
+#[test]
+fn array_pitch_slots_accept_notes_rests_and_sustains() {
+    let array = render_ok("bpm=120 step=1b sr=8\n&b: [D2 . . F2 -]\n: osc pitch=&b amp=0.5\n");
+    assert_eq!(array.samples.len(), 20);
+}
+
+#[test]
+fn array_slot_errors_are_reported() {
+    for source in [
+        "bpm=120 step=1b sr=8\n&p: [0 1\n: osc pitch=C4+&p\n",
+        "bpm=120 step=1b sr=8\n&p: [0 1] [2]\n: osc pitch=C4+&p\n",
+        "bpm=120 step=1b sr=8\n&p: []\n: osc pitch=C4+&p\n",
+        "bpm=120 step=1b sr=8\n&d: [1/2]\n: osc dur=&d\n",
+        "bpm=120 step=1b sr=8\n&d: [-1ms]\n: osc dur=&d\n",
+    ] {
+        assert!(render(source).is_err(), "{source}");
+    }
+}
+
+// --- Polyphonic chords ---
+
+#[test]
+fn inline_chords_spawn_multiple_voices() {
+    let chord = render_ok("bpm=120 step=1b sr=8\n: osc pitch=C3,E3,G3 amp=0.3\n");
+    let single = render_ok("bpm=120 step=1b sr=8\n: osc pitch=C3 amp=0.3\n");
+    assert_eq!(chord.samples.len(), single.samples.len());
+    assert_ne!(chord.samples, single.samples);
+    // Exactly three independent voices phase-decorrelate.
+    assert!(chord.samples.iter().any(|&sample| sample != 0.0));
+}
+
+#[test]
+fn named_chords_expand_to_their_voices() {
+    let named = render_ok("bpm=120 step=1b sr=8\n: osc pitch=C3:m9 amp=0.2\n");
+    let expanded = render_ok("bpm=120 step=1b sr=8\n: osc pitch=C3,Eb3,G3,Bb3,D4 amp=0.2\n");
+    assert_eq!(named.samples, expanded.samples);
+}
+
+#[test]
+fn arithmetic_and_slides_broadcast_over_a_chord() {
+    // `Chord + 12` transposes every voice.
+    let transposed = render_ok("bpm=120 step=1b sr=8\n: osc pitch=C3,E3,G3+12 amp=0.2\n");
+    let played = render_ok("bpm=120 step=1b sr=8\n: osc pitch=C4,E4,G4 amp=0.2\n");
+    assert_eq!(transposed.samples, played.samples);
+}
+
+#[test]
+fn chord_slots_hold_all_lanes_and_tie() {
+    // Four steps of a sustained three-note chord (2 s at 8 Hz = 16 samples).
+    let held = render_ok(
+        "bpm=120 step=1b sr=8\n&p: [C3,E3,G3 - - -]\n&v: 1111\n: osc pitch=&p amp=&v*0.1\n",
+    );
+    assert_eq!(held.samples.len(), 16);
+    // An explicit `tie=1` tied rest on a chord holds all three lanes.
+    let tied_rest = render_ok(
+        "bpm=120 step=1b sr=8\n&p: [C3,E3,G3 .]\n&t: 01\n: osc pitch=&p tie=&t amp=0.2\n",
+    );
+    assert_eq!(tied_rest.samples.len(), 8);
+}
+
+#[test]
+fn mixed_untied_single_and_chord_steps() {
+    let mixed = render_ok("bpm=120 step=1b sr=8\n&p: [E2 E2,B2]\n: osc pitch=&p amp=0.3\n");
+    assert_eq!(mixed.samples.len(), 8);
+}
+
+#[test]
+fn repeating_the_same_chord_slot_broadcasts_lane_by_lane() {
+    let repeated = render_ok("bpm=120 step=1b sr=8\n&c: [C3,E3]\n: osc pitch=&c*2 amp=0.2\n");
+    let played = render_ok("bpm=120 step=1b sr=8\n: osc pitch=96,104 amp=0.2\n");
+    assert_eq!(repeated.samples, played.samples);
+}
+
+#[test]
+fn degree_chords_expand() {
+    let chord = render_ok("bpm=120 step=1b sr=8\n: osc degree=0,2,4 amp=0.2\n");
+    let single = render_ok("bpm=120 step=1b sr=8\n: osc degree=0 amp=0.2\n");
+    assert_eq!(chord.samples.len(), single.samples.len());
+    assert_ne!(chord.samples, single.samples);
+}
+
+#[test]
+fn chord_errors_are_reported() {
+    for source in [
+        // Two distinct chord sources.
+        "bpm=120 step=1b sr=8\n&c1: [C3,E3]\n&c2: [G3,B3]\n: osc pitch=&c1+&c2\n",
+        "bpm=120 step=1b sr=8\n&c1: [C3,E3]\n: osc pitch=C3:m+&c1\n",
+        // Tying chords of differing arity.
+        "bpm=120 step=1b sr=8\n&p: [C3,E3,G3 C3,E3,G3,B3]\n&t: 01\n: osc pitch=&p tie=&t\n",
+        // Chords are monophonic-context errors in block DSP parameters.
+        "bpm=120 step=1b sr=8\nblk:\nosc pitch=C3:m9\n\n: blk\n",
+        "bpm=120 step=1b sr=8\nblk:\ncomb pitch=C3,E3\n\n: blk\n",
+        "bpm=120 step=1b sr=8\n: osc amp=C3,E3\n",
+        // Trailing/leading/empty elements.
+        "bpm=120 step=1b sr=8\n: osc pitch=C3,\n",
+        "bpm=120 step=1b sr=8\n: osc pitch=,C3\n",
+        "bpm=120 step=1b sr=8\n: osc pitch=C3,,E3\n",
+    ] {
+        assert!(render(source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn chord_arity_error_mentions_the_conflict() {
+    let err =
+        render("bpm=120 step=1b sr=8\n&p: [C3,E3,G3 C3,E3,G3,B3]\n&t: 01\n: osc pitch=&p tie=&t\n")
+            .unwrap_err();
+    assert!(
+        err.message.contains("different note counts"),
+        "{}",
+        err.message
+    );
+}
+
+// --- Pattern blocks and repeat ---
+
+#[test]
+fn repeat_duplicates_the_pattern() {
+    let repeated = render_ok("bpm=120 step=1b sr=8\n: osc pitch=C4 amp=0.5\nrepeat 3\n");
+    let explicit = render_ok(
+        "bpm=120 step=1b sr=8\n: osc pitch=C4 amp=0.5\n\n: osc pitch=C4 amp=0.5\n\n: osc pitch=C4 amp=0.5\n",
+    );
+    assert_eq!(repeated.samples, explicit.samples);
+    assert_eq!(repeated.samples.len(), 12);
+}
+
+#[test]
+fn pattern_blocks_expand_and_repeat_together() {
+    let expanded = render_ok(
+        "bpm=120 step=1b sr=8\n%riff:\n: osc pitch=C4 amp=0.5\n\n: %riff\n: %riff\nrepeat 2\n",
+    );
+    // The two calls overlap in one 0.5 s pattern; `repeat 2` adds a second.
+    assert_eq!(expanded.samples.len(), 8);
+}
+
+#[test]
+fn pattern_call_overrides_inherit_into_inner_commands() {
+    let call = render_ok(
+        "bpm=120 step=1b sr=8\n%riff:\n: osc pitch=$note amp=$level\n\n: %riff note=C4 level=0.5\n",
+    );
+    let explicit = render_ok("bpm=120 step=1b sr=8\n: osc pitch=C4 amp=0.5\n");
+    assert_eq!(call.samples, explicit.samples);
+}
+
+#[test]
+fn nested_pattern_calls_inherit_then_shadow_overrides() {
+    let nested = render_ok(
+        "bpm=120 step=1b sr=8\n%inner:\n: osc pitch=$note amp=0.5\n\n%outer:\n: %inner\n\n: %outer note=C4\n",
+    );
+    let explicit = render_ok("bpm=120 step=1b sr=8\n: osc pitch=C4 amp=0.5\n");
+    assert_eq!(nested.samples, explicit.samples);
+}
+
+#[test]
+fn pattern_and_repeat_errors_are_reported() {
+    for source in [
+        // repeat outside a pattern
+        "bpm=120 step=1b sr=8\nrepeat 2\n",
+        // out-of-range or non-integer counts
+        "bpm=120 step=1b sr=8\n: osc\nrepeat 0\n",
+        "bpm=120 step=1b sr=8\n: osc\nrepeat 1.5\n",
+        "bpm=120 step=1b sr=8\n: osc\nrepeat 10001\n",
+        // a statement after repeat without a separator
+        "bpm=120 step=1b sr=8\n: osc\nrepeat 2\n: osc\n",
+        // undefined and cyclic blocks
+        "bpm=120 step=1b sr=8\n: %missing\n",
+        "bpm=120 step=1b sr=8\n%a:\n: %b\n\n%b:\n: %a\n\n: %a\n",
+        // rejected override keys
+        "bpm=120 step=1b sr=8\n%a:\n: osc\n\n: %a sr=8000\n",
+        "bpm=120 step=1b sr=8\n%a:\n: osc\n\n: %a pitch=C4\n",
+        "bpm=120 step=1b sr=8\n%a:\n: osc\n\n: %a tie=1\n",
+        "bpm=120 step=1b sr=8\n%a:\n: osc\n\n: %a dup=1 dup=2\n",
+        "bpm=120 step=1b sr=8\n%a:\n: osc\n\n: %a >>@master\n",
+    ] {
+        assert!(render(source).is_err(), "{source}");
+    }
+}
+
+// --- Pattern-sync LFOs and ramps ---
+
+#[test]
+fn lfo_sync_pattern_resets_each_pattern() {
+    let pattern_sync = render_ok(
+        "bpm=120 step=1b sr=8000\n~l: lfo shape=sine rate=2 sync=pattern\nblk:\nosc pitch=C4 amp=0.5\ngain level=0.5+~l*0.2\n\n: blk\n\n: blk\n",
+    );
+    let n = pattern_sync.samples.len() / 2;
+    assert_eq!(pattern_sync.samples[..n], pattern_sync.samples[n..n * 2]);
+
+    let free = render_ok(
+        "bpm=120 step=1b sr=8000\n~l: lfo shape=sine rate=2 sync=free\nblk:\nosc pitch=C4 amp=0.5\ngain level=0.5+~l*0.2\n\n: blk\n\n: blk\n",
+    );
+    assert_ne!(free.samples[..n], free.samples[n..n * 2]);
+}
+
+#[test]
+fn lfo_sync_pattern_resets_across_repeat() {
+    let repeated = render_ok(
+        "bpm=120 step=1b sr=8000\n~l: lfo shape=sine rate=2 sync=pattern\nblk:\nosc pitch=C4 amp=0.5\ngain level=0.5+~l*0.2\n\n: blk\nrepeat 2\n",
+    );
+    let n = repeated.samples.len() / 2;
+    assert_eq!(repeated.samples[..n], repeated.samples[n..n * 2]);
+}
+
+#[test]
+fn ramp_signal_renders_pre_and_post_bus() {
+    let pre = render_ok(
+        "bpm=120 step=1b sr=8000\n~r: ramp dur=0.5s from=0 to=1 sync=pattern\nblk:\nosc pitch=C4 amp=0.5\ngain level=~r+0.1\n\n: blk\n",
+    );
+    assert!(!pre.samples.is_empty());
+
+    let post = render_ok(
+        "bpm=120 step=1b sr=8000 ch=2\n~r: ramp dur=0.2s from=0 to=1 sync=free\nblk:\nosc pitch=C4 amp=0.3\nbus\ngain level=~r\n\n: blk\n",
+    );
+    assert!(!post.samples.is_empty());
+}
+
+#[test]
+fn ramp_errors_are_reported() {
+    for source in [
+        "bpm=120 step=1b sr=8000\n~r: ramp from=0 to=1\n: osc amp=~r\n",
+        "bpm=120 step=1b sr=8000\n~r: ramp dur=0s\n: osc amp=~r\n",
+        "bpm=120 step=1b sr=8000\n~r: ramp dur=1s sync=loose\n: osc amp=~r\n",
+        "bpm=120 step=1b sr=8000\n~r: ramp dur=1s dur=2s\n: osc amp=~r\n",
+        "bpm=120 step=1b sr=8000\n~r: ramp dur=1s wibble=1\n: osc amp=~r\n",
+    ] {
+        assert!(render(source).is_err(), "{source}");
+    }
+    let err = render("bpm=120 step=1b sr=8000\n~r: ramp dur=1s\n: osc pitch=~r<C4\n").unwrap_err();
+    assert!(err.message.contains("not a slide"), "{}", err.message);
+}
+
+// --- Reverb topology and level ---
+
+#[test]
+fn reverb_type_and_level_render() {
+    for topology in ["fdn", "dattorro"] {
+        let source = format!(
+            "bpm=120 step=1b sr=8000 ch=2\nfx:\nosc pitch=$pitch amp=$amp\nreverb type={topology} decay=1s size=1 predelay=10ms damp=0.5 mod=0.2 width=1 mix=0.5 level=0.5\n\n: fx pitch=C4 amp=0.3\n"
+        );
+        let render = render_ok(&source);
+        assert!(!render.samples.is_empty(), "{topology}");
+    }
+    assert!(render("bpm=120 step=1b sr=8000\nblk:\nosc\nreverb type=plate\n\n: blk\n").is_err());
+}
+
+// --- Chord slide targets ---
+
+#[test]
+fn literal_and_slot_chord_slide_targets_match() {
+    let literal = render_ok(
+        "bpm=120 step=1b sr=8000\n~s: slide dur=0.2s:lin\n&t: 01\n: osc pitch=~s<C3,E3,G3 tie=&t amp=0.3\n",
+    );
+    let slot = render_ok(
+        "bpm=120 step=1b sr=8000\n~s: slide dur=0.2s:lin\n&c: [C3,E3,G3 -]\n&t: 01\n: osc pitch=~s<&c tie=&t amp=0.3\n",
+    );
+    assert_eq!(literal.samples, slot.samples);
+}
+
+#[test]
+fn chord_slide_glides_every_voice() {
+    // Arriving on the second chord glides all three voices, so the render
+    // differs from the same tied chords without a slide.
+    let glided = render_ok(
+        "bpm=120 step=1b sr=8000\n~s: slide dur=0.2s:lin\n&p: [C3,E3,G3 C4,E4,G4]\n&t: 01\n: osc pitch=~s<&p tie=&t amp=0.3\n",
+    );
+    let stepped = render_ok(
+        "bpm=120 step=1b sr=8000\n&p: [C3,E3,G3 C4,E4,G4]\n&t: 01\n: osc pitch=&p tie=&t amp=0.3\n",
+    );
+    assert_eq!(glided.samples.len(), stepped.samples.len());
+    assert_ne!(glided.samples, stepped.samples);
+}
+
+#[test]
+fn chord_slide_source_conflicts_are_reported() {
+    // A literal chord target plus a chord slot is two polyphonic sources.
+    assert!(render(
+        "bpm=120 step=1b sr=8000\n~s: slide dur=0.2s:lin\n&c: [C3,E3,G3]\n: osc pitch=~s<C3,E3,G3+&c\n"
+    )
+    .is_err());
+    // Two distinct chord slots are also rejected.
+    assert!(render(
+        "bpm=120 step=1b sr=8000\n~s: slide dur=0.2s:lin\n&c1: [C3,E3]\n&c2: [G3,B3]\n: osc pitch=~s<&c1+&c2\n"
+    )
+    .is_err());
+}
+
 // --- Envelopes ---
 
 #[test]
@@ -2491,6 +2881,46 @@ fn osc_amp_and_gain_level_share_one_amp_slot_interpretation() {
 }
 
 #[test]
+fn osc_freq_matches_the_equivalent_pitch() {
+    // A4 is exactly 440 Hz, so `freq=440` and `pitch=A4` are identical.
+    let freq = render_ok("bpm=120 step=1b sr=8000\n: osc wave=saw freq=440 amp=0.4\n");
+    let pitch = render_ok("bpm=120 step=1b sr=8000\n: osc wave=saw pitch=A4 amp=0.4\n");
+    assert_eq!(freq.samples, pitch.samples);
+}
+
+#[test]
+fn osc_freq_and_detune_compose_and_work_after_bus() {
+    let freq = render_ok("bpm=120 step=1b sr=8000\n: osc wave=saw freq=440 detune=0.5 amp=0.4\n");
+    let pitch = render_ok("bpm=120 step=1b sr=8000\n: osc wave=saw pitch=A4 detune=0.5 amp=0.4\n");
+    assert_eq!(freq.samples, pitch.samples);
+
+    // A `freq` oscillator needs no voice pitch, so it works post-bus.
+    let post = render_ok(
+        "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc freq=220 amp=0.3\nbus\nosc freq=330 amp=0.2\nadd\n\n: blk\n",
+    );
+    assert!(!post.samples.is_empty());
+
+    // `sync.freq` drives hard sync without a voice pitch.
+    let synced = render_ok(
+        "bpm=120 step=1b sr=8000\n: osc wave=saw freq=220 sync=1 sync.freq=880 amp=0.4\n",
+    );
+    assert!(!synced.samples.is_empty());
+}
+
+#[test]
+fn osc_freq_conflicts_are_reported() {
+    for source in [
+        "bpm=120 step=1b sr=8000\n: osc freq=440 pitch=C4\n",
+        "bpm=120 step=1b sr=8000\n: osc freq=440 degree=0\n",
+        "bpm=120 step=1b sr=8000\n: osc freq=440 sync.pitch=C4 sync.freq=880\n",
+        "bpm=120 step=1b sr=8000\nblk:\nosc freq=440 pitch=C4\n\n: blk\n",
+        "bpm=120 step=1b sr=8000\nblk:\nosc freq=440 sync.freq=880 sync.pitch=C4\n\n: blk\n",
+    ] {
+        assert!(render(source).is_err(), "{source}");
+    }
+}
+
+#[test]
 fn osc_pitch_and_amp_work_after_bus() {
     // `osc pitch=C4` needs no `sync.pitch` when `sync` is omitted.
     let ok = render(
@@ -3100,4 +3530,29 @@ fn degree_error_cases() {
         "bpm=120 step=1b sr=8\n~glide: slide dur=0.1s:lin\n: osc degree=~glide amp=0.5\n"
     )
     .is_err());
+}
+
+#[test]
+fn multiple_inline_chord_literals_are_rejected() {
+    for expr in ["C3:5+C4:m", "C3:m+C4:m", "C3,E3+G3,B3"] {
+        let err = render(&format!(
+            "bpm=120 step=1b sr=8000 ch=1\n: osc pitch={expr} amp=0.2\n"
+        ))
+        .unwrap_err();
+        assert!(
+            err.message.contains("multiple chord sources"),
+            "{expr}: {}",
+            err.message
+        );
+    }
+}
+
+#[test]
+fn negative_modulated_osc_freq_is_clamped_cleanly() {
+    let r = render_ok(
+        "bpm=120 step=1b sr=8000 ch=1\n\
+         ~l: lfo shape=sine rate=4hz sync=key\n\
+         : osc wave=saw freq=100+~l*250 amp=0.4\n",
+    );
+    assert!(r.samples.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
 }

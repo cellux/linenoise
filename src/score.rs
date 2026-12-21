@@ -18,7 +18,7 @@
 use crate::error::{Error, Result};
 use crate::util::is_identifier;
 
-const SIGNAL_CONSTRUCTORS: &[&str] = &["env", "adsr", "slide", "lfo"];
+const SIGNAL_CONSTRUCTORS: &[&str] = &["env", "adsr", "slide", "lfo", "ramp"];
 
 /// Built-in command and DSP/stack word names that cannot name a block.
 pub const RESERVED_WORDS: &[&str] = &[
@@ -163,6 +163,31 @@ pub struct Command {
     pub sends: Vec<SendTarget>,
 }
 
+/// One line inside a `%name:` reusable pattern block.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PatternStep {
+    /// A `: ...` command.
+    Command(Command),
+    /// A nested `: %other ...` invocation.
+    Call(PatternCall),
+}
+
+/// A `: %name [k=v ...]` pattern-block invocation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatternCall {
+    pub line: usize,
+    pub name: String,
+    pub params: Vec<(String, String)>,
+}
+
+/// A `%name:` reusable pattern block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatternBlock {
+    pub line: usize,
+    pub name: String,
+    pub body: Vec<PatternStep>,
+}
+
 /// A top-level `@NAME:` score-level mix bus strip.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BusBlock {
@@ -200,6 +225,12 @@ pub enum Statement {
     Block(Block),
     /// A top-level `@NAME:` score-level mix bus definition.
     Bus(BusBlock),
+    /// A `%NAME:` reusable pattern block definition.
+    PatternBlock(PatternBlock),
+    /// A `: %NAME [k=v ...]` pattern block invocation.
+    PatternCall(PatternCall),
+    /// A `repeat N` pattern repetition directive.
+    Repeat { line: usize, count: String },
 }
 
 /// One item in the parsed source stream.
@@ -303,6 +334,23 @@ pub fn parse(source: &str) -> Result<Vec<Item>> {
             items.push(Item::SelectionEnd);
             break;
         }
+        if trimmed.split_whitespace().next() == Some("repeat") {
+            let mut tokens = trimmed.split_whitespace();
+            tokens.next();
+            let count = tokens.next();
+            let Some(count) = count else {
+                return Err(Error::at(line, "repeat takes a count expression"));
+            };
+            if tokens.next().is_some() {
+                return Err(Error::at(line, "repeat takes exactly one count expression"));
+            }
+            items.push(Item::Statement(Statement::Repeat {
+                line,
+                count: count.to_string(),
+            }));
+            index += 1;
+            continue;
+        }
         if trimmed.starts_with('@') {
             let (bus, next) = parse_bus(&lines, index, trimmed, line)?;
             items.push(Item::Statement(Statement::Bus(bus)));
@@ -310,9 +358,15 @@ pub fn parse(source: &str) -> Result<Vec<Item>> {
             continue;
         }
         if let Some(body) = trimmed.strip_prefix(':') {
-            items.push(Item::Statement(Statement::Command(parse_command(
-                body, line,
-            )?)));
+            if body.trim_start().starts_with('%') {
+                items.push(Item::Statement(Statement::PatternCall(parse_pattern_call(
+                    body, line,
+                )?)));
+            } else {
+                items.push(Item::Statement(Statement::Command(parse_command(
+                    body, line,
+                )?)));
+            }
             index += 1;
             continue;
         }
@@ -321,6 +375,18 @@ pub fn parse(source: &str) -> Result<Vec<Item>> {
             if equals.is_none_or(|e| colon < e) {
                 let head = &trimmed[..colon];
                 let value = trimmed[colon + 1..].trim().to_string();
+                if let Some(name) = head.strip_prefix('%') {
+                    if !value.is_empty() {
+                        return Err(Error::at(
+                            line,
+                            "a pattern block header must be written '%name:'",
+                        ));
+                    }
+                    let (block, next) = parse_pattern_block(&lines, index, name, line)?;
+                    items.push(Item::Statement(Statement::PatternBlock(block)));
+                    index = next;
+                    continue;
+                }
                 if let Some(name) = head.strip_prefix('&') {
                     if !is_identifier(name) {
                         return Err(Error::at(line, format!("invalid slot name '{}'", name)));
@@ -389,6 +455,121 @@ fn is_bare_colon(trimmed: &str) -> Option<&str> {
         }
         _ => None,
     }
+}
+
+/// Parse a `: %name [k=v ...]` pattern block invocation.
+fn parse_pattern_call(body: &str, line: usize) -> Result<PatternCall> {
+    if !body.starts_with([' ', '\t']) {
+        return Err(Error::at(
+            line,
+            "command prefixes are not allowed on pattern calls",
+        ));
+    }
+    let rest = body.trim_start();
+    let rest = rest
+        .strip_prefix('%')
+        .expect("the caller matched a '%' call");
+    if rest.contains('|') {
+        return Err(Error::at(
+            line,
+            "piped stages are not allowed on pattern calls",
+        ));
+    }
+    let mut parts = rest.split_whitespace();
+    let name = parts
+        .next()
+        .ok_or_else(|| Error::at(line, "expected a pattern block name after '%'"))?;
+    if !is_identifier(name) {
+        return Err(Error::at(
+            line,
+            format!("invalid pattern block name '%{}'", name),
+        ));
+    }
+    let (params, route, sends) = parse_named_command_tail(parts, line)?;
+    if route.is_some() || !sends.is_empty() {
+        return Err(Error::at(
+            line,
+            "pattern calls cannot route or send to a bus",
+        ));
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for (param, _) in &params {
+        if seen.contains(&param.as_str()) {
+            return Err(Error::at(line, format!("duplicate parameter '{}'", param)));
+        }
+        seen.push(param);
+    }
+    Ok(PatternCall {
+        line,
+        name: name.to_string(),
+        params,
+    })
+}
+
+/// Parse a `%NAME:` reusable pattern block header and its body lines.
+///
+/// Unlike [`parse_block`], leading blank lines are **not** skipped: the body
+/// terminates at the first blank line, selection marker, or EOF, so a header
+/// followed immediately by a blank line is an empty-body error. Only `: ...`
+/// command lines and nested `: %name` calls are allowed.
+fn parse_pattern_block(
+    lines: &[(String, usize)],
+    header_index: usize,
+    name: &str,
+    header_line: usize,
+) -> Result<(PatternBlock, usize)> {
+    if !is_identifier(name) {
+        return Err(Error::at(
+            header_line,
+            format!("invalid pattern block name '%{}'", name),
+        ));
+    }
+    if RESERVED_WORDS.contains(&name) {
+        return Err(Error::at(
+            header_line,
+            format!(
+                "'{}' is a reserved word and cannot name a pattern block",
+                name
+            ),
+        ));
+    }
+    let mut index = header_index + 1;
+    let mut body = Vec::new();
+    while index < lines.len() {
+        let (raw, line) = &lines[index];
+        let line = *line;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed == "/" || trimmed == "." {
+            break;
+        }
+        if trimmed.starts_with('#') {
+            index += 1;
+            continue;
+        }
+        let Some(stripped) = trimmed.strip_prefix(':') else {
+            return Err(Error::at(
+                line,
+                "pattern block bodies may contain only ': ...' commands",
+            ));
+        };
+        if stripped.trim_start().starts_with('%') {
+            body.push(PatternStep::Call(parse_pattern_call(stripped, line)?));
+        } else {
+            body.push(PatternStep::Command(parse_command(stripped, line)?));
+        }
+        index += 1;
+    }
+    if body.is_empty() {
+        return Err(Error::at(header_line, "empty pattern block definition"));
+    }
+    Ok((
+        PatternBlock {
+            line: header_line,
+            name: name.to_string(),
+            body,
+        },
+        index,
+    ))
 }
 
 /// Parse a `NAME:` block header at `header_index` and its body lines.
@@ -1064,6 +1245,30 @@ fn parse_inline_first_stage(
         }
         seen.push(name);
         params.push((name.to_string(), value.to_string()));
+    }
+
+    // Inline hoisting would otherwise hide a `pitch=`/`degree=` conflict from
+    // the oscillator, so reject the ambiguous combination here.
+    if first == "osc" {
+        let has = |name: &str| params.iter().any(|(param, _)| param == name);
+        if has("freq") && has("degree") {
+            return Err(Error::at(
+                line,
+                "osc cannot specify both 'degree' and 'freq'",
+            ));
+        }
+        if has("freq") && has("pitch") {
+            return Err(Error::at(
+                line,
+                "osc cannot specify both 'pitch' and 'freq'",
+            ));
+        }
+        if has("sync.freq") && has("sync.pitch") {
+            return Err(Error::at(
+                line,
+                "osc cannot specify both 'sync.pitch' and 'sync.freq'",
+            ));
+        }
     }
 
     let mut command_params = Vec::new();
@@ -1913,5 +2118,53 @@ mod tests {
         }
         // A colon before the first `=` is still a colon definition.
         assert!(parse("a:1=2\n").is_err());
+    }
+
+    #[test]
+    fn repeat_directive_parses_without_shadowing_settings() {
+        let items = parse(": osc\nrepeat 4\n").unwrap();
+        assert!(matches!(
+            &items[1],
+            Item::Statement(Statement::Repeat { count, .. }) if count == "4"
+        ));
+        // `repeat=4` is still a settings assignment.
+        let items = parse("repeat=4\n").unwrap();
+        assert!(matches!(
+            items[0],
+            Item::Statement(Statement::Settings { .. })
+        ));
+        assert!(parse(": osc\nrepeat\n").is_err());
+        assert!(parse(": osc\nrepeat 2 3\n").is_err());
+    }
+
+    #[test]
+    fn pattern_blocks_parse_with_commands_and_nested_calls() {
+        let items = parse("%drums:\n: kick\n: %other x=1\n\n: %drums\n").unwrap();
+        let Item::Statement(Statement::PatternBlock(block)) = &items[0] else {
+            panic!("expected a pattern block, got {:?}", items[0]);
+        };
+        assert_eq!(block.name, "drums");
+        assert_eq!(block.body.len(), 2);
+        assert!(matches!(block.body[0], PatternStep::Command(_)));
+        assert!(matches!(&block.body[1], PatternStep::Call(call) if call.name == "other"));
+        assert!(matches!(
+            &items[2],
+            Item::Statement(Statement::PatternCall(call)) if call.name == "drums"
+        ));
+    }
+
+    #[test]
+    fn pattern_block_parse_errors() {
+        // A header followed immediately by a blank line is an empty body.
+        assert!(parse("%empty:\n\n: osc\n").is_err());
+        // Only commands and nested calls belong in a body.
+        assert!(parse("%x:\nbpm=120\n").is_err());
+        assert!(parse("%x:\nrepeat 2\n").is_err());
+        assert!(parse("%x:\nfoo\n").is_err());
+        // A prefixed call is rejected.
+        assert!(parse(":A_ %x\n").is_err());
+        // Piped calls and routed calls are rejected.
+        assert!(parse(": %x | osc\n").is_err());
+        assert!(parse(": %x >>@master\n").is_err());
     }
 }

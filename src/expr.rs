@@ -20,6 +20,9 @@ use crate::util::scan_identifier;
 pub enum Expr {
     Num(f64),
     Slot(String),
+    /// A polyphonic chord literal. Only produced inside a slide target, where
+    /// [`eval_voices`] reads it a lane at a time; scalar [`eval`] rejects it.
+    Chord(Vec<f64>),
     Neg(Box<Expr>),
     Add(Box<Expr>, Box<Expr>),
     Sub(Box<Expr>, Box<Expr>),
@@ -37,7 +40,7 @@ impl Expr {
 
     fn collect_slots(&self, out: &mut Vec<String>) {
         match self {
-            Expr::Num(_) => {}
+            Expr::Num(_) | Expr::Chord(_) => {}
             Expr::Slot(name) => {
                 if !out.contains(name) {
                     out.push(name.clone());
@@ -214,6 +217,10 @@ where
     match expr {
         Expr::Num(n) => Ok(Some(*n)),
         Expr::Slot(name) => Ok(resolve(name)),
+        Expr::Chord(_) => Err(Error::at(
+            line,
+            "a chord is only valid inside a slide target",
+        )),
         Expr::Neg(e) => Ok(eval(e, line, resolve)?.map(|v| -v)),
         Expr::Add(a, b) => combine(a, b, line, resolve, |x, y| Ok(x + y)),
         Expr::Sub(a, b) => combine(a, b, line, resolve, |x, y| Ok(x - y)),
@@ -236,6 +243,101 @@ where
     match (eval(a, line, resolve)?, eval(b, line, resolve)?) {
         (Some(x), Some(y)) => op(x, y).map(Some),
         _ => Ok(None),
+    }
+}
+
+/// The arity of the largest literal chord anywhere in `expr`, if any.
+pub fn chord_len(expr: &Expr) -> Option<usize> {
+    match expr {
+        Expr::Chord(values) => Some(values.len()),
+        Expr::Neg(e) => chord_len(e),
+        Expr::Add(a, b) | Expr::Sub(a, b) | Expr::Mul(a, b) | Expr::Div(a, b) => {
+            chord_len(a).or_else(|| chord_len(b))
+        }
+        Expr::Num(_) | Expr::Slot(_) => None,
+    }
+}
+
+/// Count of literal chord nodes anywhere in `expr`.
+pub fn chord_count(expr: &Expr) -> usize {
+    match expr {
+        Expr::Chord(_) => 1,
+        Expr::Neg(e) => chord_count(e),
+        Expr::Add(a, b) | Expr::Sub(a, b) | Expr::Mul(a, b) | Expr::Div(a, b) => {
+            chord_count(a) + chord_count(b)
+        }
+        Expr::Num(_) | Expr::Slot(_) => 0,
+    }
+}
+
+/// Evaluate `expr` for a single step into per-voice values.
+///
+/// This is the chord-aware sibling of [`eval`], used for slide targets: slot
+/// references resolve to a vector (a scalar slot is a one-element vector), and
+/// arithmetic broadcasts elementwise. A lone scalar can drive every lane of a
+/// chord slide, while two chords of differing arity cannot be combined.
+pub fn eval_voices<F>(expr: &Expr, line: usize, resolve: &F) -> Result<Option<Vec<f64>>>
+where
+    F: Fn(&str) -> Option<Vec<f64>>,
+{
+    match expr {
+        Expr::Num(n) => Ok(Some(vec![*n])),
+        Expr::Slot(name) => Ok(resolve(name)),
+        Expr::Chord(values) => Ok(Some(values.clone())),
+        Expr::Neg(e) => Ok(eval_voices(e, line, resolve)?
+            .map(|values| values.into_iter().map(|value| -value).collect())),
+        Expr::Add(a, b) => voices_combine(a, b, line, resolve, |x, y| Ok(x + y)),
+        Expr::Sub(a, b) => voices_combine(a, b, line, resolve, |x, y| Ok(x - y)),
+        Expr::Mul(a, b) => voices_combine(a, b, line, resolve, |x, y| Ok(x * y)),
+        Expr::Div(a, b) => voices_combine(a, b, line, resolve, |x, y| {
+            if y == 0.0 {
+                Err(Error::at(line, "division by zero"))
+            } else {
+                Ok(x / y)
+            }
+        }),
+    }
+}
+
+fn voices_combine<F, G>(
+    a: &Expr,
+    b: &Expr,
+    line: usize,
+    resolve: &F,
+    op: G,
+) -> Result<Option<Vec<f64>>>
+where
+    F: Fn(&str) -> Option<Vec<f64>>,
+    G: Fn(f64, f64) -> Result<f64>,
+{
+    let (Some(left), Some(right)) = (
+        eval_voices(a, line, resolve)?,
+        eval_voices(b, line, resolve)?,
+    ) else {
+        return Ok(None);
+    };
+    if left.len() == right.len() {
+        left.iter()
+            .zip(&right)
+            .map(|(x, y)| op(*x, *y))
+            .collect::<Result<Vec<_>>>()
+            .map(Some)
+    } else if left.len() == 1 {
+        right
+            .iter()
+            .map(|y| op(left[0], *y))
+            .collect::<Result<Vec<_>>>()
+            .map(Some)
+    } else if right.len() == 1 {
+        left.iter()
+            .map(|x| op(*x, right[0]))
+            .collect::<Result<Vec<_>>>()
+            .map(Some)
+    } else {
+        Err(Error::at(
+            line,
+            "cannot combine chords with different note counts",
+        ))
     }
 }
 
@@ -313,6 +415,51 @@ mod tests {
     #[test]
     fn variables_are_not_parsed_here() {
         assert!(parse_expr("$a", 1).is_err());
+    }
+
+    #[test]
+    fn voice_evaluation_broadcasts_across_chords() {
+        let e = parse_expr("&c+1", 1).unwrap();
+        let v = eval_voices(&e, 1, &|name| match name {
+            "c" => Some(vec![1.0, 2.0, 3.0]),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(v, Some(vec![2.0, 3.0, 4.0]));
+
+        // A one-element (scalar) operand broadcasts over every lane.
+        let e = parse_expr("&s*&c", 1).unwrap();
+        let v = eval_voices(&e, 1, &|name| match name {
+            "s" => Some(vec![2.0]),
+            "c" => Some(vec![1.0, 2.0]),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(v, Some(vec![2.0, 4.0]));
+
+        // Mismatched chord arities are an error.
+        let e = parse_expr("&a+&b", 1).unwrap();
+        assert!(eval_voices(&e, 1, &|name| match name {
+            "a" => Some(vec![1.0, 2.0]),
+            "b" => Some(vec![1.0, 2.0, 3.0]),
+            _ => None,
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn scalar_eval_rejects_chords_and_chord_len_finds_them() {
+        let chord = Expr::Chord(vec![1.0, 2.0]);
+        assert!(eval(&chord, 1, &|_| None).is_err());
+        assert_eq!(chord_len(&chord), Some(2));
+        assert_eq!(
+            chord_len(&Expr::Add(
+                Box::new(Expr::Num(1.0)),
+                Box::new(Expr::Chord(vec![1.0, 2.0, 3.0])),
+            )),
+            Some(3)
+        );
+        assert_eq!(chord_len(&Expr::Num(1.0)), None);
     }
 
     #[test]

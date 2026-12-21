@@ -1,27 +1,29 @@
-# LFO waveforms, rate/period units, phase, seed, sync modes, and mono output.
+# LFO waveforms, sync modes (`key`, `free`, `pattern`), and one-shot `ramp`.
 #
 # A three-section mono modular-synth etude demonstrating all six bipolar LFO
 # shapes (`sine`, `tri`, `saw`, `square`, `rand.step`, `rand.smooth`), `rate`
-# (Hz) and `period` (`b` and `ms`), `phase`, `seed`, `sync=key` vs `sync=free`,
-# and explicit global output settings (`sr=48000`, `ch=1`, `bits=16`).
+# (Hz) and `period` (`b` and `ms`), `phase`, `seed`, `sync=key` / `sync=free` /
+# `sync=pattern`, one-shot `ramp` sweeps, and explicit global output settings
+# (`sr=48000`, `ch=1`, `bits=16`).
 
-sr=48000 ch=1 bits=16 bpm=116 step=0.5b scale=minor root=A3
+sr=48000 ch=1 bits=16 bpm=116 step=1/2b scale=minor root=A3
 
 ~lead_env:  env attack=20ms decay=220ms:exp sustain=0.65 release=200ms:exp
 ~chord_env: env attack=60ms decay=300ms:exp sustain=0.7 release=250ms:exp
 ~pluck_env: env attack=4ms decay=180ms:exp
 
 ~sine_vib: lfo shape=sine rate=5.5hz phase=0.25 sync=key
-~tri_trem: lfo shape=tri period=1/2b sync=free
+~tri_trem: lfo shape=tri period=1/2b sync=pattern
 ~saw_drop: lfo shape=saw period=250ms sync=key
 ~sq_trill: lfo shape=square rate=6hz sync=key
 ~rstep:    lfo shape=rand.step rate=8hz sync=free seed=11
 ~rsmooth:  lfo shape=rand.smooth period=2b sync=free seed=23
+~swell:    ramp dur=8b:in from=0.4 to=1.0 sync=pattern
 
-&mel:   4.6.7.6.4.2.0...
-&bass:  0...5...3...4...
+&mel:   4.6. 7.6. | 4.2. 0...
+&bass:  0... 5... | 3... 4...
 
-# Pattern 1: expressive key-synced `sine` vibrato melody over a free-running
+# Pattern 1: expressive key-synced `sine` vibrato melody over a pattern-synced
 # `tri` tremolo chord bed.
 : osc degree=&mel  root=A4 dur=0.9b transpose=~sine_vib*0.28 amp=~lead_env*0.28
 : osc degree=&bass root=A2 dur=1.9b amp=~chord_env*(0.24+~tri_trem*0.07)
@@ -29,15 +31,15 @@ sr=48000 ch=1 bits=16 bpm=116 step=0.5b scale=minor root=A3
 
 # Pattern 2: `saw` pitch-drop accents and `square` chiptune fifth trills over
 # the walking minor bass.
-&trill: 0...4...3...2...
-&drop:  7...5...4...0...
+&trill: 0... 4... | 3... 2...
+&drop:  7... 5... | 4... 0...
 : osc degree=&trill root=A4 dur=1.6b transpose=~sq_trill*3.5 amp=~lead_env*0.20
 : osc degree=&drop  root=A3 dur=0.5b transpose=~saw_drop*2.0 amp=~pluck_env*0.22
 : osc degree=&bass  root=A2 dur=1.9b amp=~chord_env*0.24
 
-# Pattern 3: generative sample-and-hold (`rand.step`) cosmic arpeggio floating
-# above a slowly drifting `rand.smooth` drone and resolving tonic bass.
-&end_bass: 0.......0.......
-: osc pitch=A4 dur=0.45b transpose=~rstep*7 amp=~pluck_env*0.22
+# Pattern 3: generative sample-and-hold (`rand.step`) cosmic arpeggio swelling
+# via a pattern-synced `ramp` (`~swell`) above a `rand.smooth` drone and bass.
+&end_bass: 0... .... | 0... ....
+: osc pitch=A4 dur=0.45b transpose=~rstep*7 amp=~pluck_env*~swell*0.24
 : osc pitch=A3 dur=3.8b  transpose=~rsmooth*2.5 amp=~chord_env*0.18
 : osc degree=&end_bass root=A2 dur=3.8b amp=~chord_env*0.28

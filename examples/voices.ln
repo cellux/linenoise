@@ -1,22 +1,24 @@
-# Independent voices, overlapping phrasing, ties, and tied rests.
+# Independent voices, overlapping phrasing, sustains (`-`), ties, and tied rests.
 #
-# An untied note creates a new voice whose oscillator phase starts at zero. A
-# tied note updates the active voice without restarting its phase or envelope,
-# and a tied rest (`.`) holds the preceding pitch while continuing the voice.
+# An untied note creates a new voice whose oscillator phase starts at zero.
+# `-` sustains the previous step (auto-tying the voice without a separate `tie=`
+# slot), explicit `tie=` updates the active voice to a new pitch without
+# restarting its phase or envelope, and a tied rest (`.`) holds the preceding
+# pitch while continuing the voice.
 #
-# A singing legato bass/cello line with tied phrases and held rests floats
-# beneath a delicate overlapping pizzicato accompaniment.
+# A singing legato bass/cello line floats beneath a delicate overlapping
+# pizzicato accompaniment.
 
-bpm=104 step=0.5b
+bpm=104 step=1/2b
 
 ~cello: env attack=45ms:lin decay=220ms:exp sustain=0.75 release=240ms:exp
 ~pizz:  env attack=4ms decay=240ms:exp
 
 # Pattern 1: legato tied melody (three singing phrases grouped by `&ties`)
 # over an overlapping pizzicato arpeggio.
-&melody: 024797420479c974
-&ties:   0111011101110111
-&pizz:   07c747c759c97bc7
+&melody: 0247 9742 | 0479 c974
+&ties:   0111 0111 | 0111 0111
+&pizz:   07c7 47c7 | 59c9 7bc7
 
 : osc pitch=C4+&melody \
        dur=0.65b \
@@ -26,11 +28,12 @@ bpm=104 step=0.5b
        dur=0.8b \
        amp=~pizz*0.22
 
-# Pattern 2: tied rests (`.` on tied steps) let the legato line breathe and
-# sustain across off-beats before gliding to the resolving cadence.
-&held:      7.9.c..97.4.2..0
-&hold_ties: 0111111101111111
-&cadence:   07c759c97bd707c7
+# Pattern 2: inline `-` sustains hold notes without a `tie=` slot, while
+# explicit `tie=&hold_ties` lets the legato voice breathe across tied rests (`.`)
+# before landing on the resolving cadence.
+&held:      7-9. c--9 | 7.4- 2-.0
+&hold_ties: 0011 1001 | 0110 1111
+&cadence:   07c7 59c9 | 7bd7 07c7
 
 : osc pitch=C4+&held \
        tie=&hold_ties \

@@ -5,7 +5,7 @@
 # long settings, signal declarations, and commands span several physical lines.
 
 bpm=118 \
-step=0.25b \
+step=1/4b \
 scale=major \
 root=F4
 
@@ -18,10 +18,10 @@ root=F4
            sustain=0.55 \
            release=90ms:exp
 
-&melody:   4.5.7.9.7.5.4.2.0.2.4.7.5.4.2...
-&harmony:  0.2.4.5.4.2.0...0...2...4...2...
-&bassline: 0...0...3...3...4...4...0...0...
-&vel:      z8c8z8c8a8c8z888
+&melody:   4.5. 7.9. 7.5. 4.2. | 0.2. 4.7. 5.4. 2...
+&harmony:  0.2. 4.5. 4.2. 0... | 0... 2... 4... 2...
+&bassline: 0... 0... 3... 3... | 4... 4... 0... 0...
+&vel:      z8c8 z8c8 | a8c8 z888
 
 : osc degree=&melody \
        root=F4 \

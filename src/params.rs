@@ -34,10 +34,36 @@ pub enum SeqKind {
     Numeric,
 }
 
+/// One step value inside a [`SlotSeq`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum SlotValue {
+    /// A plain scalar: a compact base-36 digit or a plain number token.
+    Scalar(f64),
+    /// A typed duration literal (only from an array slot token).
+    Dur(f64, Unit),
+    /// A polyphonic chord of semitone offsets or scale degrees.
+    Chord(Vec<f64>),
+}
+
+impl SlotValue {
+    /// The value as a plain scalar, or `None` for typed/voiced values.
+    pub fn as_scalar(&self) -> Option<f64> {
+        match self {
+            SlotValue::Scalar(value) => Some(*value),
+            SlotValue::Dur(_, _) | SlotValue::Chord(_) => None,
+        }
+    }
+}
+
 /// A slot value parsed as a per-step sequence.
+///
+/// Each step carries a resolved value (`None` is a rest for the rest-capable
+/// kinds) and a `sustain` flag marking a `-` hold. A sustained step already
+/// stores the value it continues, so [`SlotSeq::at`] needs no extra lookup.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SlotSeq {
-    values: Vec<Option<f64>>,
+    values: Vec<Option<SlotValue>>,
+    sustains: Vec<bool>,
     cycling: bool,
 }
 
@@ -50,66 +76,398 @@ impl SlotSeq {
         self.values.is_empty()
     }
 
-    /// Value for `step`, applying cycling or final-value holding.
-    pub fn at(&self, step: usize) -> Option<f64> {
+    fn index_at(&self, step: usize) -> usize {
         if self.cycling {
-            self.values[step % self.values.len()]
+            step % self.values.len()
         } else {
-            self.values[step.min(self.values.len() - 1)]
+            step.min(self.values.len() - 1)
         }
+    }
+
+    /// The raw value for `step`, applying cycling or final-value holding.
+    pub fn value_at(&self, step: usize) -> Option<&SlotValue> {
+        self.values[self.index_at(step)].as_ref()
+    }
+
+    /// Scalar value for `step`.
+    ///
+    /// Typed durations and chords yield `None`, which callers that handle
+    /// them (durations, polyphony) intercept via [`SlotSeq::value_at`].
+    pub fn at(&self, step: usize) -> Option<f64> {
+        self.value_at(step).and_then(SlotValue::as_scalar)
+    }
+
+    /// True when `step` holds the previous value with a `-` sustain (including
+    /// a held final step in a non-cycling slot).
+    pub fn is_sustain(&self, step: usize) -> bool {
+        self.sustains[self.index_at(step)]
+    }
+
+    /// True when any step holds a polyphonic chord.
+    pub fn has_chord(&self) -> bool {
+        self.values
+            .iter()
+            .any(|value| matches!(value, Some(SlotValue::Chord(_))))
+    }
+
+    /// Convert typed beat/ms duration steps to plain seconds at `bpm`.
+    ///
+    /// Used to feed DSP duration mods, whose scalar track evaluator reads
+    /// plain numbers; scalar steps are already seconds and pass through.
+    pub fn durations_to_seconds(mut self, bpm: f64) -> SlotSeq {
+        for value in self.values.iter_mut() {
+            if let Some(SlotValue::Dur(amount, unit)) = value {
+                *value = Some(SlotValue::Scalar(to_seconds(*amount, *unit, bpm)));
+            }
+        }
+        self
     }
 }
 
 /// Parse a slot value into a sequence.
 ///
-/// A trailing `|` marks the sequence as non-cycling: once exhausted the final
-/// value is held instead of wrapping around.
+/// Compact slots ignore whitespace and single `|` barlines anywhere. A raw
+/// `||` at the very end marks the sequence as non-cycling (the final value is
+/// held instead of wrapping); a `||` anywhere else is an error, as is a run of
+/// three or more barlines. A `-` sustains the previous step's value.
 pub fn parse_slot_seq(value: &str, kind: SeqKind, line: usize) -> Result<SlotSeq> {
-    let mut text = value;
-    let mut cycling = true;
-    if let Some(stripped) = text.strip_suffix('|') {
-        cycling = false;
-        text = stripped;
+    let trimmed = value.trim_matches(|c| c == ' ' || c == '\t');
+    if trimmed.starts_with('[') {
+        return parse_array_slot(trimmed, kind, line);
     }
-    if text.is_empty() {
+    // Raw `||` detection happens before whitespace stripping so separated
+    // single barlines (`| 0 1 | | 2 |`) never collapse into `||`.
+    let bytes = trimmed.as_bytes();
+    let mut cycling = true;
+    let mut end = bytes.len();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'|' {
+            let start = i;
+            while i < bytes.len() && bytes[i] == b'|' {
+                i += 1;
+            }
+            let run = i - start;
+            if run >= 3 {
+                return Err(Error::at(
+                    line,
+                    format!("invalid barline '{}' in slot value", &trimmed[start..i]),
+                ));
+            }
+            if run == 2 {
+                if i != bytes.len() {
+                    return Err(Error::at(
+                        line,
+                        "'||' is only allowed at the end of a slot value",
+                    ));
+                }
+                end = start;
+                cycling = false;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    let body = &trimmed[..end];
+    let mut values: Vec<Option<SlotValue>> = Vec::new();
+    let mut sustains: Vec<bool> = Vec::new();
+    for c in body.chars() {
+        match c {
+            ' ' | '\t' | '|' => continue,
+            '-' => {
+                let Some(previous) = values.last().cloned() else {
+                    return Err(Error::at(line, "'-' cannot appear at the start of a slot"));
+                };
+                if previous.is_none() {
+                    return Err(Error::at(line, "'-' cannot follow a rest"));
+                }
+                values.push(previous);
+                sustains.push(true);
+            }
+            '.' => {
+                values.push(match kind {
+                    SeqKind::Pitch | SeqKind::Degree | SeqKind::Transpose => None,
+                    SeqKind::Amp => Some(SlotValue::Scalar(0.0)),
+                    SeqKind::Duration => {
+                        return Err(Error::at(line, "'.' is not a valid duration value"))
+                    }
+                    SeqKind::Numeric => {
+                        return Err(Error::at(line, "'.' is not a valid numeric value"))
+                    }
+                });
+                sustains.push(false);
+            }
+            c => {
+                let Some(digit) = base36_value(c) else {
+                    return Err(Error::at(
+                        line,
+                        format!("invalid character '{}' in slot value", c),
+                    ));
+                };
+                values.push(Some(SlotValue::Scalar(match kind {
+                    SeqKind::Amp => digit as f64 / 35.0,
+                    _ => digit as f64,
+                })));
+                sustains.push(false);
+            }
+        }
+    }
+    if values.is_empty() {
         return Err(Error::at(line, "slot value is empty"));
     }
-    let mut values = Vec::new();
-    for c in text.chars() {
-        if c == '|' {
-            return Err(Error::at(
-                line,
-                "'|' is only allowed at the end of a slot value",
-            ));
-        }
-        if c == '.' {
-            values.push(match kind {
-                SeqKind::Pitch | SeqKind::Degree | SeqKind::Transpose => None,
-                SeqKind::Amp => Some(0.0),
-                SeqKind::Duration => {
-                    return Err(Error::at(line, "'.' is not a valid duration value"))
+    Ok(SlotSeq {
+        values,
+        sustains,
+        cycling,
+    })
+}
+
+/// What a single array-slot token parses to.
+enum ParsedToken {
+    Rest,
+    Sustain,
+    Value(SlotValue),
+}
+
+/// Parse an array (multi-token) slot whose trimmed value starts with `[`.
+///
+/// The token grammar is per-[`SeqKind`] and accepts plain literals only: no
+/// compound arithmetic and no slot references. `||` inside the brackets is
+/// allowed only as the final token, and `||` after `]` is the alternative
+/// spelling; both mark the slot non-cycling.
+fn parse_array_slot(trimmed: &str, kind: SeqKind, line: usize) -> Result<SlotSeq> {
+    let close = trimmed
+        .find(']')
+        .ok_or_else(|| Error::at(line, "unclosed '[' in slot value"))?;
+    let inner = &trimmed[1..close];
+    if inner.contains('[') {
+        return Err(Error::at(line, "unexpected '[' in slot value"));
+    }
+    if inner.contains(']') {
+        return Err(Error::at(line, "unexpected ']' in slot value"));
+    }
+    let tail = trimmed[close + 1..].trim_matches(|c| c == ' ' || c == '\t');
+    let mut cycling = match tail {
+        "" => true,
+        "||" => false,
+        _ => return Err(Error::at(line, "unexpected text after ']' in slot value")),
+    };
+
+    // Inspect raw `|` runs inside the brackets before whitespace splitting.
+    let bytes = inner.as_bytes();
+    let mut body_end = bytes.len();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'|' {
+            let start = i;
+            while i < bytes.len() && bytes[i] == b'|' {
+                i += 1;
+            }
+            let run = i - start;
+            if run >= 3 {
+                return Err(Error::at(
+                    line,
+                    format!("invalid barline '{}' in slot value", &inner[start..i]),
+                ));
+            }
+            if run == 2 {
+                if inner[i..]
+                    .trim_matches(|c| c == ' ' || c == '\t')
+                    .is_empty()
+                {
+                    if !cycling {
+                        return Err(Error::at(
+                            line,
+                            "'||' is only allowed at the end of a slot value",
+                        ));
+                    }
+                    cycling = false;
+                    body_end = start;
+                } else {
+                    return Err(Error::at(
+                        line,
+                        "'||' is only allowed at the end of a slot value",
+                    ));
                 }
-                SeqKind::Numeric => {
-                    return Err(Error::at(line, "'.' is not a valid numeric value"))
-                }
-            });
-        } else if let Some(digit) = base36_value(c) {
-            values.push(match kind {
-                SeqKind::Pitch
-                | SeqKind::Degree
-                | SeqKind::Transpose
-                | SeqKind::Duration
-                | SeqKind::Numeric => Some(digit as f64),
-                SeqKind::Amp => Some(digit as f64 / 35.0),
-            });
+            }
         } else {
-            return Err(Error::at(
-                line,
-                format!("invalid character '{}' in slot value", c),
-            ));
+            i += 1;
         }
     }
-    Ok(SlotSeq { values, cycling })
+
+    let body = &inner[..body_end];
+    let mut values: Vec<Option<SlotValue>> = Vec::new();
+    let mut sustains: Vec<bool> = Vec::new();
+    for token in body.split_whitespace() {
+        if token == "|" {
+            continue;
+        }
+        match parse_array_token(token, kind, line)? {
+            ParsedToken::Rest => {
+                values.push(None);
+                sustains.push(false);
+            }
+            ParsedToken::Sustain => {
+                let Some(previous) = values.last().cloned() else {
+                    return Err(Error::at(line, "'-' cannot appear at the start of a slot"));
+                };
+                if previous.is_none() {
+                    return Err(Error::at(line, "'-' cannot follow a rest"));
+                }
+                values.push(previous);
+                sustains.push(true);
+            }
+            ParsedToken::Value(value) => {
+                values.push(Some(value));
+                sustains.push(false);
+            }
+        }
+    }
+    if values.is_empty() {
+        return Err(Error::at(line, "slot value is empty"));
+    }
+    Ok(SlotSeq {
+        values,
+        sustains,
+        cycling,
+    })
+}
+
+/// Parse one array-slot token according to `kind`.
+fn parse_array_token(token: &str, kind: SeqKind, line: usize) -> Result<ParsedToken> {
+    if token == "." {
+        return match kind {
+            SeqKind::Pitch | SeqKind::Degree | SeqKind::Transpose => Ok(ParsedToken::Rest),
+            SeqKind::Amp => Ok(ParsedToken::Value(SlotValue::Scalar(0.0))),
+            SeqKind::Duration => Err(Error::at(line, "'.' is not a valid duration value")),
+            SeqKind::Numeric => Err(Error::at(line, "'.' is not a valid numeric value")),
+        };
+    }
+    if token == "-" {
+        return Ok(ParsedToken::Sustain);
+    }
+    match kind {
+        SeqKind::Pitch => {
+            let values = if token.contains(',') {
+                let mut values = Vec::new();
+                for element in token.split(',') {
+                    values.extend(parse_pitch_element(element, line)?);
+                }
+                values
+            } else {
+                parse_pitch_element(token, line)?
+            };
+            if values.len() == 1 {
+                Ok(ParsedToken::Value(SlotValue::Scalar(values[0])))
+            } else {
+                Ok(ParsedToken::Value(SlotValue::Chord(values)))
+            }
+        }
+        SeqKind::Degree => {
+            if token.contains(',') {
+                let mut values = Vec::new();
+                for element in token.split(',') {
+                    let Some(value) = strict_number(element) else {
+                        return Err(Error::at(
+                            line,
+                            format!("invalid chord degree '{}'", element),
+                        ));
+                    };
+                    values.push(value);
+                }
+                Ok(ParsedToken::Value(SlotValue::Chord(values)))
+            } else {
+                let Some(value) = strict_number(token) else {
+                    return Err(Error::at(
+                        line,
+                        format!("invalid numeric token '{}'", token),
+                    ));
+                };
+                Ok(ParsedToken::Value(SlotValue::Scalar(value)))
+            }
+        }
+        SeqKind::Transpose | SeqKind::Numeric => {
+            let Some(value) = strict_number(token) else {
+                return Err(Error::at(
+                    line,
+                    format!("invalid numeric token '{}'", token),
+                ));
+            };
+            Ok(ParsedToken::Value(SlotValue::Scalar(value)))
+        }
+        SeqKind::Amp => {
+            let Some(value) = strict_number(token) else {
+                return Err(Error::at(line, format!("invalid amp token '{}'", token)));
+            };
+            if !(value.is_finite() && value >= 0.0) {
+                return Err(Error::at(line, "amp values must be non-negative"));
+            }
+            Ok(ParsedToken::Value(SlotValue::Scalar(value)))
+        }
+        SeqKind::Duration => {
+            if let Some(value) = strict_number(token) {
+                return Ok(ParsedToken::Value(SlotValue::Scalar(value)));
+            }
+            match parse_timed_expr(token, line)? {
+                TimedExpr::Dur(amount, unit) => {
+                    Ok(ParsedToken::Value(SlotValue::Dur(amount, unit)))
+                }
+                _ => Err(Error::at(
+                    line,
+                    format!("invalid duration token '{}'", token),
+                )),
+            }
+        }
+    }
+}
+
+/// Parse one pitch chord element: a note literal, a named chord, or a signed
+/// number. A named chord expands to several absolute MIDI values.
+fn parse_pitch_element(element: &str, line: usize) -> Result<Vec<f64>> {
+    if element.is_empty() {
+        return Err(Error::at(line, "empty chord element"));
+    }
+    if let Some(values) = crate::chord::try_parse_named_chord(element, line)? {
+        return Ok(values);
+    }
+    if let Some(value) = strict_number(element) {
+        return Ok(vec![value]);
+    }
+    let bytes = element.as_bytes();
+    if let Some((midi, len)) = try_parse_note_literal(bytes, 0, line)? {
+        if len == bytes.len() {
+            return Ok(vec![midi]);
+        }
+    }
+    Err(Error::at(
+        line,
+        format!("invalid pitch token '{}'", element),
+    ))
+}
+
+/// Parse a strict signed decimal literal (no exponent, `inf`, or `nan`).
+fn strict_number(token: &str) -> Option<f64> {
+    let bytes = token.as_bytes();
+    let mut i = 0;
+    if matches!(bytes.first(), Some(b'+') | Some(b'-')) {
+        i += 1;
+    }
+    let mut digits = 0;
+    while matches!(bytes.get(i), Some(c) if c.is_ascii_digit()) {
+        i += 1;
+        digits += 1;
+    }
+    if bytes.get(i) == Some(&b'.') {
+        i += 1;
+        while matches!(bytes.get(i), Some(c) if c.is_ascii_digit()) {
+            i += 1;
+            digits += 1;
+        }
+    }
+    if i != bytes.len() || digits == 0 {
+        return None;
+    }
+    token.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
 /// Parse a note literal beginning at `pos`.
@@ -553,13 +911,13 @@ pub fn eval_timed<F>(
     resolve: &F,
 ) -> Result<Option<TimedValue>>
 where
-    F: Fn(&str) -> Option<f64>,
+    F: Fn(&str) -> Option<TimedValue>,
 {
     let value = match expr {
         TimedExpr::Num(n) => TimedValue::Num(*n),
         TimedExpr::Dur(amount, unit) => TimedValue::Dur(to_seconds(*amount, *unit, bpm)),
         TimedExpr::Slot(name) => match resolve(name) {
-            Some(value) => TimedValue::Num(value),
+            Some(value) => value,
             None => return Ok(None),
         },
         TimedExpr::ApplyUnit(inner, unit) => {
@@ -624,7 +982,7 @@ fn additive<F>(
     plus: bool,
 ) -> Result<Option<TimedValue>>
 where
-    F: Fn(&str) -> Option<f64>,
+    F: Fn(&str) -> Option<TimedValue>,
 {
     let (Some(left), Some(right)) = (
         eval_timed(a, line, bpm, resolve)?,
@@ -652,7 +1010,7 @@ fn multiply<F>(
     resolve: &F,
 ) -> Result<Option<TimedValue>>
 where
-    F: Fn(&str) -> Option<f64>,
+    F: Fn(&str) -> Option<TimedValue>,
 {
     let (Some(left), Some(right)) = (
         eval_timed(a, line, bpm, resolve)?,
@@ -775,7 +1133,7 @@ mod tests {
         assert_eq!(s.at(7), Some(7.0));
         assert_eq!(s.at(8), Some(0.0)); // cycles
 
-        let s = parse_slot_seq("0z|", SeqKind::Amp, 1).unwrap();
+        let s = parse_slot_seq("0z||", SeqKind::Amp, 1).unwrap();
         assert_eq!(s.at(0), Some(0.0));
         assert_eq!(s.at(1), Some(1.0));
         assert_eq!(s.at(5), Some(1.0)); // holds
@@ -792,11 +1150,237 @@ mod tests {
     }
 
     #[test]
-    fn rejects_bad_slot_content() {
-        assert!(parse_slot_seq("", SeqKind::Pitch, 1).is_err());
-        assert!(parse_slot_seq("|", SeqKind::Pitch, 1).is_err());
-        assert!(parse_slot_seq("0|1", SeqKind::Pitch, 1).is_err());
-        assert!(parse_slot_seq("0 1", SeqKind::Pitch, 1).is_err());
+    fn barlines_and_whitespace_are_ignored() {
+        for source in ["0123", "| 0 1 2 3 |", "0|1|2|3", "| 0 1 | | 2 3 |"] {
+            let s = parse_slot_seq(source, SeqKind::Pitch, 1).unwrap();
+            assert_eq!(s.len(), 4, "{source}");
+            assert_eq!(
+                (0..4).map(|i| s.at(i)).collect::<Vec<_>>(),
+                vec![Some(0.0), Some(1.0), Some(2.0), Some(3.0)],
+                "{source}"
+            );
+            // Separated single pipes never collapse into `||`: still cycling.
+            assert_eq!(s.at(4), Some(0.0), "{source}");
+            assert!(!s.is_sustain(0), "{source}");
+        }
+        // Trailing whitespace does not create a raw `||`.
+        let s = parse_slot_seq("0 1 | |  ", SeqKind::Pitch, 1).unwrap();
+        assert_eq!(s.at(2), Some(0.0));
+    }
+
+    #[test]
+    fn double_barline_holds_and_is_only_allowed_at_the_end() {
+        let s = parse_slot_seq("0123||", SeqKind::Pitch, 1).unwrap();
+        assert_eq!(s.at(3), Some(3.0));
+        assert_eq!(s.at(9), Some(3.0)); // holds
+        let s = parse_slot_seq("0123 ||", SeqKind::Pitch, 1).unwrap();
+        assert_eq!(s.at(9), Some(3.0));
+        let s = parse_slot_seq("0123||   ", SeqKind::Pitch, 1).unwrap();
+        assert_eq!(s.at(9), Some(3.0));
+
+        for source in ["||0123", "01||23"] {
+            let err = parse_slot_seq(source, SeqKind::Pitch, 3).unwrap_err();
+            assert_eq!(err.line, Some(3), "{source}");
+        }
+        assert!(parse_slot_seq("01|||23", SeqKind::Pitch, 1).is_err());
+        assert!(parse_slot_seq("0123|||", SeqKind::Pitch, 1).is_err());
+        // A run of three or more is an explicit barline error.
+        assert!(parse_slot_seq("0|1|2|||", SeqKind::Pitch, 1).is_err());
+    }
+
+    #[test]
+    fn empty_slots_are_rejected() {
+        for source in ["", "|", "| |", "||", "   ", "| ||"] {
+            assert!(
+                parse_slot_seq(source, SeqKind::Pitch, 1).is_err(),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn sustain_repeats_the_previous_step() {
+        let s = parse_slot_seq("4-76", SeqKind::Pitch, 1).unwrap();
+        assert_eq!(s.at(0), Some(4.0));
+        assert_eq!(s.at(1), Some(4.0));
+        assert_eq!(s.at(2), Some(7.0));
+        assert_eq!(s.at(3), Some(6.0));
+        assert!(s.is_sustain(1));
+        assert!(!s.is_sustain(0));
+        assert!(!s.is_sustain(2));
+
+        // Chains carry the first value forward.
+        let s = parse_slot_seq("4---", SeqKind::Pitch, 1).unwrap();
+        assert_eq!(
+            (0..4).map(|i| s.at(i)).collect::<Vec<_>>(),
+            vec![Some(4.0); 4]
+        );
+        assert!((1..4).all(|i| s.is_sustain(i)));
+
+        // Amp sustains carry the resolved linear amplitude.
+        let s = parse_slot_seq("z-", SeqKind::Amp, 1).unwrap();
+        assert_eq!(s.at(1), Some(1.0));
+        // Duration and numeric slots accept `-` too, without note semantics.
+        let s = parse_slot_seq("12-3", SeqKind::Duration, 1).unwrap();
+        assert_eq!(s.at(2), Some(2.0));
+        assert!(s.is_sustain(2));
+        let s = parse_slot_seq("12-3", SeqKind::Numeric, 1).unwrap();
+        assert_eq!(s.at(2), Some(2.0));
+
+        // Non-cycling final sustain keeps holding, flag included.
+        let s = parse_slot_seq("0-||", SeqKind::Pitch, 1).unwrap();
+        assert_eq!(s.at(9), Some(0.0));
+        assert!(s.is_sustain(9));
+    }
+
+    #[test]
+    fn array_slots_parse_plain_tokens() {
+        let s = parse_slot_seq("[0 1 2 3]", SeqKind::Pitch, 1).unwrap();
+        assert_eq!(s.len(), 4);
+        assert_eq!(s.at(0), Some(0.0));
+        assert_eq!(s.at(3), Some(3.0));
+        assert_eq!(s.at(4), Some(0.0)); // cycles
+
+        // Rests become `None`, `-` sustains the previous step.
+        let s = parse_slot_seq("[0 . 2 - 4]", SeqKind::Pitch, 1).unwrap();
+        assert_eq!(s.at(1), None);
+        assert_eq!(s.at(3), Some(2.0));
+        assert!(s.is_sustain(3));
+
+        // Amp tokens are direct linear amplitudes, not base-36 halved values.
+        let s = parse_slot_seq("[0.5 1 0]", SeqKind::Amp, 1).unwrap();
+        assert_eq!(s.at(0), Some(0.5));
+        assert_eq!(s.at(1), Some(1.0));
+
+        let s = parse_slot_seq("[-1 +2 0.5]", SeqKind::Transpose, 1).unwrap();
+        assert_eq!(s.at(0), Some(-1.0));
+        assert_eq!(s.at(1), Some(2.0));
+        assert_eq!(s.at(2), Some(0.5));
+
+        let s = parse_slot_seq("[-1 0 3.5 11]", SeqKind::Degree, 1).unwrap();
+        assert_eq!(s.at(2), Some(3.5));
+
+        let s = parse_slot_seq("[D2 . F#2 Ab2]", SeqKind::Pitch, 1).unwrap();
+        assert_eq!(s.at(0), Some(38.0));
+        assert_eq!(s.at(2), Some(42.0));
+        assert_eq!(s.at(3), Some(44.0));
+
+        // Standalone `|` tokens are ignored visual barlines.
+        let s = parse_slot_seq("[0 1 | 2 3]", SeqKind::Pitch, 1).unwrap();
+        assert_eq!(s.len(), 4);
+    }
+
+    #[test]
+    fn array_duration_slots_are_typed() {
+        let s = parse_slot_seq("[1/8b 1/4b 250ms 1.5s 2]", SeqKind::Duration, 1).unwrap();
+        assert_eq!(s.value_at(0), Some(&SlotValue::Dur(0.125, Unit::Beats)));
+        assert_eq!(s.value_at(1), Some(&SlotValue::Dur(0.25, Unit::Beats)));
+        assert_eq!(
+            s.value_at(2),
+            Some(&SlotValue::Dur(250.0, Unit::Milliseconds))
+        );
+        assert_eq!(s.value_at(3), Some(&SlotValue::Dur(1.5, Unit::Seconds)));
+        assert_eq!(s.value_at(4), Some(&SlotValue::Scalar(2.0)));
+        // `-` carries the previous typed duration.
+        let s = parse_slot_seq("[1/4b -]", SeqKind::Duration, 1).unwrap();
+        assert_eq!(s.value_at(1), Some(&SlotValue::Dur(0.25, Unit::Beats)));
+        assert!(s.is_sustain(1));
+    }
+
+    #[test]
+    fn array_slot_framing_and_errors() {
+        // Every `||` spelling marks the slot non-cycling and holds `1`.
+        for source in ["[0 1 ||]", "[0 1||]", "[0 1]||", "[0 1] ||"] {
+            let s = parse_slot_seq(source, SeqKind::Pitch, 1).unwrap();
+            assert_eq!(s.at(9), Some(1.0), "{source}");
+        }
+        for source in [
+            "[0 1] |",
+            "[0 1]|||",
+            "[0 1 ||]||",
+            "[0 || 1]",
+            "[0 1",
+            "[[0]]",
+            "[0 1] [2 3]",
+            "[0 1] foo",
+            "[]",
+            "[ | ]",
+            "[ || ]",
+        ] {
+            assert!(
+                parse_slot_seq(source, SeqKind::Pitch, 1).is_err(),
+                "{source}"
+            );
+        }
+        // `.` and duration grammar restrictions per kind.
+        assert!(parse_slot_seq("[.]", SeqKind::Duration, 1).is_err());
+        assert!(parse_slot_seq("[.]", SeqKind::Numeric, 1).is_err());
+        assert!(parse_slot_seq("[-0.5]", SeqKind::Amp, 1).is_err());
+        for source in ["[1/2]", "[-1/2b]", "[1/2b+1/4b]", "[1b*1b]"] {
+            assert!(
+                parse_slot_seq(source, SeqKind::Duration, 1).is_err(),
+                "{source}"
+            );
+        }
+        assert!(parse_slot_seq("[C]", SeqKind::Pitch, 1).is_err());
+        assert!(parse_slot_seq("[inf]", SeqKind::Numeric, 1).is_err());
+    }
+
+    #[test]
+    fn array_chord_tokens() {
+        let s = parse_slot_seq("[C3,Eb3,G3 - - -]", SeqKind::Pitch, 1).unwrap();
+        assert_eq!(
+            s.value_at(0),
+            Some(&SlotValue::Chord(vec![48.0, 51.0, 55.0]))
+        );
+        assert!(s.is_sustain(1));
+        assert_eq!(s.value_at(1), s.value_at(0));
+
+        let s = parse_slot_seq("[C3:m9]", SeqKind::Pitch, 1).unwrap();
+        assert_eq!(
+            s.value_at(0),
+            Some(&SlotValue::Chord(vec![48.0, 51.0, 55.0, 58.0, 62.0]))
+        );
+        // A named chord composes with commas, flattening in place.
+        let s = parse_slot_seq("[C2,C3:m9]", SeqKind::Pitch, 1).unwrap();
+        assert_eq!(
+            s.value_at(0),
+            Some(&SlotValue::Chord(vec![36.0, 48.0, 51.0, 55.0, 58.0, 62.0]))
+        );
+
+        let s = parse_slot_seq("[0,2,4,8]", SeqKind::Degree, 1).unwrap();
+        assert_eq!(
+            s.value_at(0),
+            Some(&SlotValue::Chord(vec![0.0, 2.0, 4.0, 8.0]))
+        );
+
+        for source in ["[C3,]", "[,C3]", "[C3,,E3]", "[C3:unknown]", "[C:m9]"] {
+            assert!(
+                parse_slot_seq(source, SeqKind::Pitch, 1).is_err(),
+                "{source}"
+            );
+        }
+        assert!(parse_slot_seq("[C3,E3]", SeqKind::Transpose, 1).is_err());
+    }
+
+    #[test]
+    fn durations_to_seconds_converts_typed_steps() {
+        let s = parse_slot_seq("[1/4b 0.5s 250ms]", SeqKind::Duration, 1).unwrap();
+        let converted = s.durations_to_seconds(120.0);
+        assert_eq!(converted.at(0), Some(0.125));
+        assert_eq!(converted.at(1), Some(0.5));
+        assert_eq!(converted.at(2), Some(0.25));
+    }
+
+    #[test]
+    fn sustain_errors() {
+        let err = parse_slot_seq("-01", SeqKind::Pitch, 5).unwrap_err();
+        assert_eq!(err.line, Some(5));
+        assert!(parse_slot_seq("0.-1", SeqKind::Pitch, 1).is_err());
+        assert!(parse_slot_seq("0.-1", SeqKind::Degree, 1).is_err());
+        assert!(parse_slot_seq(".-", SeqKind::Pitch, 1).is_err());
+        // A sustain after a rest is rejected, including a chain that lands on a rest.
+        assert!(parse_slot_seq(".-", SeqKind::Degree, 1).is_err());
     }
 
     #[test]
@@ -810,7 +1394,7 @@ mod tests {
         let s = parse_slot_seq("a", SeqKind::Duration, 1).unwrap();
         assert_eq!(s.at(0), Some(10.0));
 
-        let s = parse_slot_seq("0z|", SeqKind::Duration, 1).unwrap();
+        let s = parse_slot_seq("0z||", SeqKind::Duration, 1).unwrap();
         assert_eq!(s.at(0), Some(0.0));
         assert_eq!(s.at(1), Some(35.0));
         assert_eq!(s.at(5), Some(35.0)); // holds
@@ -959,7 +1543,7 @@ mod tests {
     fn timed_slots_scale_durations() {
         let expr = parse_timed_expr("1b*&f", 1).unwrap();
         assert_eq!(expr.slots(), vec!["f"]);
-        let value = eval_timed(&expr, 1, 120.0, &|_| Some(2.0)).unwrap();
+        let value = eval_timed(&expr, 1, 120.0, &|_| Some(TimedValue::Num(2.0))).unwrap();
         assert_eq!(value, Some(TimedValue::Dur(1.0)));
     }
 
@@ -1009,23 +1593,12 @@ mod tests {
         assert_eq!(eval("(1+2)/4b", 120.0), TimedValue::Dur(0.375));
         assert_eq!(eval("(1+2)b", 120.0), TimedValue::Dur(1.5));
         assert_eq!(eval("((1+2)/4)b", 120.0), TimedValue::Dur(0.375));
-        let value = eval_timed(
-            &parse_timed_expr("(&a+1)/4b", 1).unwrap(),
-            1,
-            120.0,
-            &|_| Some(2.0),
-        )
-        .unwrap();
+        let two = |_: &str| Some(TimedValue::Num(2.0));
+        let value = eval_timed(&parse_timed_expr("(&a+1)/4b", 1).unwrap(), 1, 120.0, &two).unwrap();
         assert_eq!(value, Some(TimedValue::Dur(0.375)));
-        let value = eval_timed(&parse_timed_expr("(&a+1)b", 1).unwrap(), 1, 120.0, &|_| {
-            Some(2.0)
-        })
-        .unwrap();
+        let value = eval_timed(&parse_timed_expr("(&a+1)b", 1).unwrap(), 1, 120.0, &two).unwrap();
         assert_eq!(value, Some(TimedValue::Dur(1.5)));
-        let value = eval_timed(&parse_timed_expr("&n/4b", 1).unwrap(), 1, 120.0, &|_| {
-            Some(2.0)
-        })
-        .unwrap();
+        let value = eval_timed(&parse_timed_expr("&n/4b", 1).unwrap(), 1, 120.0, &two).unwrap();
         assert_eq!(value, Some(TimedValue::Dur(0.25)));
     }
 

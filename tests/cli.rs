@@ -922,9 +922,51 @@ fn unified_durations_render_across_dsp_sites() {
     let source = write_score(
         dir.path(),
         "unified_sites.ln",
-        "bpm=120 step=1b sr=8000 ch=1\n~l: lfo shape=sine period=1/4b+1/8b sync=free\n~e: env attack=1/16b:exp hold=1/8b decay=3/8b:exp sustain=0.5 release=(1+1)/4b:lin\n\n@verb: tail=(1+1)/2s\ndelay time=50ms feedback=0.4 mix=0.6\n\nblk:\nosc wave=sine pitch=$pitch\ngain level=$amp\nbus tail=1/2b+250ms\nreverb decay=0.4s size=1 mix=1\nsend to=@verb level=0.5\n\n&0: 0123\n: blk pitch=C4+&0+~l dur=1/8b amp=~e\n",
+        "bpm=120 step=1b sr=8000 ch=1\n~l: lfo shape=sine period=1/4b+1/8b sync=free\n~e: env attack=1/16b:exp hold=1/8b decay=3/8b:exp sustain=0.5 release=(1+1)/4b:lin\n\n@verb: tail=(1+1)/2s\ndelay time=50ms feedback=0.4 mix=0.6\n\nblk:\nosc wave=sine pitch=$pitch\ngain level=$amp\nbus tail=1/2b+250ms\nreverb decay=0.4s size=1 mix=1\nsend to=@verb level=0.5\n\n&0: 0123\n: blk pitch=C4+&0+~l dur=1/8b amp=~e*0.25\n",
     );
     let wav = dir.path().join("unified_sites.wav");
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let reader = hound::WavReader::open(&wav).unwrap();
+    assert!(reader.duration() > 0);
+    let samples: Vec<i16> = reader.into_samples::<i16>().map(|s| s.unwrap()).collect();
+    assert!(samples.iter().any(|&s| s != 0));
+}
+
+#[test]
+fn composer_ergonomics_features_render_together() {
+    let dir = tempfile::tempdir().unwrap();
+    // One score exercising barlines/`||`, sustain, array chords, a named mode,
+    // `:in`/`:s` curves, `ramp`, `lfo sync=pattern`, a `%name:` block, and
+    // `repeat`, followed by a Dattorro reverb and `osc freq=`.
+    let source = write_score(
+        dir.path(),
+        "ergonomics.ln",
+        "bpm=120 step=1b sr=8000 ch=2\n\
+scale=dorian\n\
+~rise: ramp dur=1/2b:in from=0 to=1 sync=pattern\n\
+~wob: lfo shape=sine period=1/4b sync=pattern\n\
+&prog: [C3,E3,G3 - - | Bb2,D3,F3 - -]\n\
+&vel: [0.6 0.5 0.7 0.4 ||]\n\
+\n\
+%pad:\n\
+: osc pitch=&prog dur=1/2b amp=&vel*0.12+~rise*0.05+~wob*0.01\n\
+\n\
+%beat:\n\
+: osc wave=noise freq=7000 amp=0.04 dur=1/16b\n\
+\n\
+: %pad\n\
+: %beat\n\
+repeat 2\n\
+\n\
+verb:\n\
+osc wave=saw pitch=$pitch\n\
+reverb type=dattorro decay=1s size=1 mix=0.4 level=0.7\n\
+\n\
+: verb pitch=C4 amp=0.2\n",
+    );
+    let wav = dir.path().join("ergonomics.wav");
     let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
 

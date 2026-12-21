@@ -1,13 +1,14 @@
 # Psychedelic Goa trance: squelchy 303 acid, swirling textures, modern mastering.
 #
-# A 142 BPM E Phrygian Dominant (`scale=harmonic-minor mode=4`) neo-Goa track
-# demonstrating modern psytrance sound design and mastering:
+# A 142 BPM E Phrygian Dominant (`scale=phrygian-dominant`) neo-Goa track
+# demonstrating modern psytrance sound design, pattern-synced `ramp` builds,
+# reusable `%` drum/bass blocks, and mastering:
 #   - `psy_kick`: tuned E1 pitch-swept kick feeding a silent `@kick_sc` bus
 #   - `rolling_bass`: phase-locked 16th-note `k-B-B-B` psytrance bass ducked by
 #     `@kick_sc` on the `@bass:` strip
 #   - `acid_303`: screaming resonant `lp24` TB-303 acid line with modulatable
 #     Phrygian Dominant degree slides (`~slide303<`), asymmetric overdrive,
-#     slow filter macro sweeps, and ping-pong delay
+#     pattern-synced `ramp` filter macro sweeps, and ping-pong delay
 #   - `psy_swirl`: FM + wavefolded + morphing vowel-`formant` + 6-stage
 #     quadrature `phaser` + pitch-warping modulated `delay` stereo texture
 #   - `goa_lead`: hard-sync laser arpeggio sweeping through `@psy_fx:`
@@ -15,9 +16,9 @@
 #     high-passed parallel glue `compress`, `width` with 135 Hz `bass.mono`,
 #     soft `clip` peak shaving, and lookahead brickwall `limit`)
 
-bpm=142 step=1/4b ch=2 scale=harmonic-minor mode=4 root=E2
+bpm=142 step=1/4b ch=2 scale=phrygian-dominant root=E2
 
-# --- Envelopes and LFOs ---
+# --- Envelopes, Ramps, and LFOs ---
 ~k.p1:    env  decay=14ms:exp
 ~k.p2:    env  decay=55ms:exp
 ~k.amp:   env  attack=1ms decay=145ms:exp
@@ -27,20 +28,20 @@ bpm=142 step=1/4b ch=2 scale=harmonic-minor mode=4 root=E2
 ~ac.flt:  env  attack=2ms decay=110ms:exp
 ~gl.amp:  env  attack=2ms decay=120ms:exp
 ~gl.sync: env  attack=4ms decay=130ms:exp
-~sw.amp:  adsr attack=2b:lin decay=0s sustain=1 release=2b:exp
+~sw.amp:  adsr attack=2b:in decay=0s sustain=1 release=2b:exp
 ~ch.amp:  env  attack=1ms decay=28ms:exp
 ~oh.amp:  env  attack=2ms decay=115ms:exp
 ~cp.amp:  env  attack=2ms decay=95ms:exp
 
 ~slide303: slide dur=3/16b:exp
-~ac.sweep: lfo shape=sine        period=16b   sync=free
-~ac.q:     lfo shape=tri         period=8b    sync=free
-~sw.vow:   lfo shape=sine        period=6b    sync=free
-~sw.fold:  lfo shape=tri         period=12b   sync=free
-~sw.del:   lfo shape=sine        rate=0.45hz  sync=free
-~sw.pan:   lfo shape=sine        period=8b    sync=free
-~gl.pan:   lfo shape=tri         period=4b    sync=free
-~gl.flt:   lfo shape=sine        period=16b   sync=free
+~ac.sweep: ramp dur=16b:in from=0 to=1 sync=pattern
+~ac.q:     lfo  shape=tri         period=8b    sync=pattern
+~sw.vow:   lfo  shape=sine        period=6b    sync=free
+~sw.fold:  lfo  shape=tri         period=12b   sync=free
+~sw.del:   lfo  shape=sine        rate=0.45hz  sync=free
+~sw.pan:   lfo  shape=sine        period=8b    sync=free
+~gl.pan:   lfo  shape=tri         period=4b    sync=pattern
+~gl.flt:   ramp dur=16b:s from=0 to=1 sync=pattern
 
 # --- Instruments ---
 
@@ -60,13 +61,13 @@ gain level=$amp*~rb.amp
 # Squelchy TB-303 acid bassline with resonant `lp24`, overdrive, and ping-pong.
 acid_303:
 osc wave=saw pitch=$pitch phase=0
-filter type=lp24 freq=240+(~ac.sweep+1)*750+~ac.flt*2600 q=7.5+~ac.q*2.5 drive=0.45 track=0.35
+filter type=lp24 freq=240+~ac.sweep*1500+~ac.flt*2600 q=7.5+~ac.q*2.5 drive=0.45 track=0.35
 distort type=asym drive=0.42 cutoff=7800 level=0.85
 gain level=$amp*~ac.amp
 bus tail=2b
 eq type=highshelf freq=3600 gain=2.5 q=0.8
 delay type=pingpong time=3/16b feedback=0.45 tone=-0.15 mix=0.38
-send to=@psy_fx level=0.35
+send to=@psy_fx level=0.30
 
 # Swirling psychedelic alien texture: FM + wavefolder + morphing vowel formant
 # + unison + 6-stage quadrature phaser + pitch-warping modulated delay.
@@ -85,7 +86,7 @@ pan pos=~sw.pan*0.85
 # Classic hard-sync Goa trance 16th-note laser lead.
 goa_lead:
 osc wave=saw pitch=$pitch+~gl.sync*16 sync=1 sync.pitch=$pitch phase=free
-filter type=lp24 freq=900+(~gl.flt+1)*1800 q=3.2 drive=0.25 track=0.45
+filter type=lp24 freq=900+~gl.flt*3400 q=3.2 drive=0.25 track=0.45
 gain level=$amp*~gl.amp
 bus unison=2 detune=0.10 spread=0.75 tail=2b
 chorus voices=2 delay=9ms depth=0.4 rate=0.6 feedback=0.25 level=0.30
@@ -113,7 +114,7 @@ filter type=bp12 freq=1900 q=1.2
 gain level=$amp*~cp.amp
 bus tail=1/2b
 diffuse size=0.4 decay=0.45 mix=0.35
-send to=@psy_fx level=0.25
+send to=@psy_fx level=0.22
 
 # --- Score-Level Mix & Mastering Console ---
 
@@ -129,7 +130,7 @@ clip ceiling=-2.0 drive=1.2 knee=0.3
 
 @psy_fx: tail=4s
 @kick_sc >>sc
-reverb decay=2.8s size=1.5 predelay=18ms damp=0.35 mod=0.35 width=1.0 mix=0.40
+reverb type=dattorro decay=2.8s size=1.5 predelay=18ms damp=0.35 mod=0.35 width=1.0 mix=0.38 level=0.85
 compress threshold=-18 ratio=4 attack=2ms release=105ms sidechain=$sc level=1.05
 filter type=hp12 freq=220 q=0.7
 
@@ -145,61 +146,65 @@ clip ceiling=-0.8 drive=2.0 knee=0.25
 limit ceiling=-0.2 gain=1.4 release=35ms lookahead=2ms
 
 # --- Shared Rhythm & Acid Patterns ---
-&k:    0...0...0...0...
-&ch.n: 0000000000000000
-&ch.v: 4c6z4c6z4c6z4c9z
-&oh.n: ..0...0...0...0.
-&cp.n: ....0.......0...
+&k:    0... 0... 0... 0...
+&ch.n: 0000 0000 0000 0000
+&ch.v: 4c6z 4c6z 4c6z 4c9z
+&oh.n: ..0. ..0. ..0. ..0.
+&cp.n: .... 0... .... 0...
 
-&rb1:  .000.000.000.000
-&rb.v: .lpz.lpz.lpz.lpz
-&rb3:  .000.000.000.000.000.000.000.000.000.000.000.000.111.111.111.000
+&rb1:  .000 .000 .000 .000
+&rb.v: .lpz .lpz .lpz .lpz
+&rb3:  .000 .000 .000 .000 | .000 .000 .000 .000 | .000 .000 .000 .000 | .111 .111 .111 .000
 
 # 32-step Phrygian Dominant 303 acid lines
-&a1:   00102010078721000010210007a87210
-&a1.t: 00101010011011000010110001101110
-&a1.v: z8z8zaz8zzazaz88z8zaz888zzazaza8
+&a1:   0010 2010 0787 2100 | 0010 2100 07a8 7210
+&a1.t: 0010 1010 0110 1100 | 0010 1100 0110 1110
+&a1.v: z8z8 zaz8 zzaz az88 | z8za z888 zzaz aza8
 
-&a2:   0787987507a875420787b8757a872100
-&a2.t: 01101100011010100110110001101110
-&a2.v: zzzazzz8zzzazaz8zzzazzzazzzazz88
+&a2:   0787 9875 07a8 7542 | 0787 b875 7a87 2100
+&a2.t: 0110 1100 0110 1010 | 0110 1100 0110 1110
+&a2.v: zzza zzz8 zzza zaz8 | zzza zzza zzza zz88
 
 # 32-step Goa hard-sync Phrygian Dominant arpeggios
-&g2:   0.2.4.7.8.7.4.2.1.2.4.5.7.5.4.2.
-&g3:   7.8.a.8.7.5.4.2.7.8.b.a.8.7.5.4.
+&g2:   0.2. 4.7. 8.7. 4.2. | 1.2. 4.5. 7.5. 4.2.
+&g3:   7.8. a.8. 7.5. 4.2. | 7.8. b.a. 8.7. 5.4.
+
+# Reusable rhythm & percussion pattern blocks
+%base:
+: psy_kick   pitch=&k    dur=1/4b  amp=${k.amp=0.68}  >>@drums >@kick_sc
+: closed_hat pitch=&ch.n dur=1/16b amp=&ch.v*${ch.amp=0.19} >>@drums
+
+%perc:
+: open_hat pitch=&oh.n dur=1/4b amp=${oh.amp=0.22} >>@drums
+: clap     pitch=&cp.n dur=1/4b amp=${cp.amp=0.26} >>@drums
 
 # ============================================================================
 # Pattern 1 (4 bars): Hypnotic Ignition -- psy-kick, rolling bass, squelchy
 # 303 acid slides, and swirling formant/phaser atmosphere.
 # ============================================================================
-: psy_kick     pitch=&k                               dur=1/4b  amp=0.68         >>@drums >@kick_sc
-: rolling_bass root=E1 degree=&rb1                    dur=3/16b amp=&rb.v*0.48   >>@bass
-: acid_303     root=E2 degree=~slide303<&a1 tie=&a1.t dur=1/4b  amp=&a1.v*0.34   >>@master
-: psy_swirl    root=E3 degree=0             step=16b  dur=16b   amp=0.26         >>@psy_fx
-: closed_hat   pitch=&ch.n                            dur=1/16b amp=&ch.v*0.18   >>@drums
+: %base ch.amp=0.18
+: rolling_bass root=E1 degree=&rb1                    dur=3/16b amp=&rb.v*0.48 >>@bass
+: acid_303     root=E2 degree=~slide303<&a1 tie=&a1.t dur=1/4b  amp=&a1.v*0.34 >>@master
+: psy_swirl    root=E3 degree=0             step=16b  dur=16b   amp=0.26       >>@psy_fx
 
 # ============================================================================
 # Pattern 2 (4 bars): Goa Lift-Off -- clap, offbeat open hat, higher acid
 # squelch, and hard-sync Goa arpeggio entering through `@psy_fx`.
 # ============================================================================
-: psy_kick     pitch=&k                               dur=1/4b  amp=0.68         >>@drums >@kick_sc
-: rolling_bass root=E1 degree=&rb1                    dur=3/16b amp=&rb.v*0.50   >>@bass
-: acid_303     root=E2 degree=~slide303<&a2 tie=&a2.t dur=1/4b  amp=&a2.v*0.36   >>@master
-: goa_lead     root=E4 degree=&g2                     dur=3/16b amp=0.26         >>@psy_fx
-: psy_swirl    root=E3 degree=4             step=16b  dur=16b   amp=0.28         >>@psy_fx
-: closed_hat   pitch=&ch.n                            dur=1/16b amp=&ch.v*0.19   >>@drums
-: open_hat     pitch=&oh.n                            dur=1/4b  amp=0.22         >>@drums
-: clap         pitch=&cp.n                            dur=1/4b  amp=0.26         >>@drums
+: %base
+: %perc
+: rolling_bass root=E1 degree=&rb1                    dur=3/16b amp=&rb.v*0.50 >>@bass
+: acid_303     root=E2 degree=~slide303<&a2 tie=&a2.t dur=1/4b  amp=&a2.v*0.36 >>@master
+: goa_lead     root=E4 degree=&g2                     dur=3/16b amp=0.26       >>@psy_fx
+: psy_swirl    root=E3 degree=4             step=16b  dur=16b   amp=0.28       >>@psy_fx
 
 # ============================================================================
 # Pattern 3 (4 bars): Full Psychedelic Climax -- bass Phrygian flat-2nd lift
 # on bar 4, screaming 303 acid, blazing high Goa lead, and swirling tail.
 # ============================================================================
-: psy_kick     pitch=&k                               dur=1/4b  amp=0.70         >>@drums >@kick_sc
-: rolling_bass root=E1 degree=&rb3                    dur=3/16b amp=&rb.v*0.50   >>@bass
-: acid_303     root=E2 degree=~slide303<&a2 tie=&a2.t dur=1/4b  amp=&a2.v*0.38   >>@master
-: goa_lead     root=E4 degree=&g3                     dur=3/16b amp=0.28         >>@psy_fx
-: psy_swirl    root=E3 degree=7             step=16b  dur=16b   amp=0.30         >>@psy_fx
-: closed_hat   pitch=&ch.n                            dur=1/16b amp=&ch.v*0.20   >>@drums
-: open_hat     pitch=&oh.n                            dur=1/4b  amp=0.24         >>@drums
-: clap         pitch=&cp.n                            dur=1/4b  amp=0.28         >>@drums
+: %base k.amp=0.70 ch.amp=0.20
+: %perc oh.amp=0.24 cp.amp=0.28
+: rolling_bass root=E1 degree=&rb3                    dur=3/16b amp=&rb.v*0.50 >>@bass
+: acid_303     root=E2 degree=~slide303<&a2 tie=&a2.t dur=1/4b  amp=&a2.v*0.38 >>@master
+: goa_lead     root=E4 degree=&g3                     dur=3/16b amp=0.28       >>@psy_fx
+: psy_swirl    root=E3 degree=7             step=16b  dur=16b   amp=0.30       >>@psy_fx
