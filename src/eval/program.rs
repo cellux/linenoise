@@ -7,6 +7,7 @@ use crate::dsp::{
 };
 use crate::error::{Error, Result};
 use crate::eval::signal::{ResolvedSignal, SignalTrack, VoiceRefs};
+use crate::params::SeqKind;
 
 /// One compiled stack operation.
 ///
@@ -62,6 +63,9 @@ pub(crate) struct DspNode {
 pub(crate) struct DspTemplate {
     pub nodes: Vec<DspNode>,
     pub mods: Vec<ResolvedSignal>,
+    /// Sequence kind of each registered mod, parallel to `mods`. `SeqKind::Amp`
+    /// entries resolve their `&slot` references as amplitudes.
+    pub mod_kinds: Vec<SeqKind>,
     /// Number of stereo tap slots owned by this section.
     pub tap_count: usize,
     /// `(feedback_slot, source_slot)` pairs copied at the end of each sample.

@@ -100,6 +100,9 @@ pub trait CompileCtx {
     /// Compile a modulatable signal expression and register it, returning its
     /// [`ModId`].
     fn mod_signal(&mut self, value: &str, line: usize, allow_notes: bool) -> Result<ModId>;
+    /// Compile a modulatable amplitude expression (`SeqKind::Amp`) and register
+    /// it, returning its [`ModId`].
+    fn mod_amp(&mut self, value: &str, line: usize) -> Result<ModId>;
     /// Compile a duration-valued modulatable signal expression (`ms`/`s`/`b`
     /// literals and the `N/D<unit>` shorthand) and register it.
     fn mod_duration(&mut self, value: &str, line: usize) -> Result<ModId>;
@@ -190,6 +193,12 @@ pub trait DspSpec: fmt::Debug + Send + Sync {
     /// silence detection).
     fn tail_delay_samples(&self) -> usize {
         0
+    }
+
+    /// Optional modulatable amplitude parameter whose envelopes extend voice
+    /// lifetime (mirrors `gain level=`).
+    fn lifetime_mod(&self) -> Option<ModId> {
+        None
     }
 
     /// Instantiate fresh per-voice or per-bus runtime state.

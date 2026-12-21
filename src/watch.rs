@@ -443,19 +443,19 @@ mod tests {
 
         assert!(watched.relevant(
             &EventKind::Modify(ModifyKind::Data(DataChange::Any)),
-            &[watched_path.clone()]
+            std::slice::from_ref(&watched_path)
         ));
         assert!(watched.relevant(
             &EventKind::Create(CreateKind::File),
-            &[watched_path.clone()]
+            std::slice::from_ref(&watched_path)
         ));
         assert!(watched.relevant(
             &EventKind::Remove(RemoveKind::File),
-            &[watched_path.clone()]
+            std::slice::from_ref(&watched_path)
         ));
         assert!(watched.relevant(
             &EventKind::Modify(ModifyKind::Name(notify::event::RenameMode::Any)),
-            &[watched_path.clone()]
+            std::slice::from_ref(&watched_path)
         ));
 
         // Another file in the same directory is ignored.
@@ -601,7 +601,7 @@ mod tests {
     }
 
     fn valid_score() -> &'static str {
-        "ch=1 sr=8000\n: sine amp=0.5\n"
+        "ch=1 sr=8000\n: osc amp=0.5\n"
     }
 
     fn options(debounce_ms: u64) -> WatchOptions {
@@ -724,7 +724,7 @@ mod tests {
             trigger_change(&sender, &player);
             let first = player.session(0);
 
-            write_score(&path, ": sine pitch=C4+&missing\n");
+            write_score(&path, ": osc pitch=C4+&missing\n");
             sender.send(WatchMessage::Change).unwrap();
             wait_until(|| !reporter.errors().is_empty());
             assert!(first.lock().unwrap().cancelled);

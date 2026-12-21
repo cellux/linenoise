@@ -10,7 +10,7 @@ use crate::eval::signal::{
 };
 use crate::eval::to_sample_index;
 use crate::expr;
-use crate::params::{self, SlotSeq, StepExpr, TimedExpr, TimedValue};
+use crate::params::{self, SeqKind, SlotSeq, StepExpr, TimedExpr, TimedValue};
 use crate::scale::degree_to_midi;
 use crate::util::exact_int;
 
@@ -36,10 +36,12 @@ pub(crate) struct CommandRecipe {
     pub scale_offsets: Vec<u32>,
     pub bpm: f64,
     pub sample_rate: f64,
-    /// The compiled instrument block, when the command invokes one.
-    pub dsp: Option<Arc<BlockTemplate>>,
-    /// Sequence slots referenced by the block's DSP expressions.
+    /// The compiled instrument block, named or inline.
+    pub dsp: Arc<BlockTemplate>,
+    /// Numeric sequence slots referenced by the block's DSP expressions.
     pub dsp_slots: HashMap<String, SlotSeq>,
+    /// Amp sequence slots referenced by `osc amp=` / `gain level=`.
+    pub dsp_amp_slots: HashMap<String, SlotSeq>,
     /// `>>@NAME` exclusive primary destination (defaults to `@master`).
     pub route: Option<String>,
     /// `>@NAME*EXPR` parallel sends with resolved scalar gains.
@@ -75,8 +77,6 @@ pub(crate) struct PreparedCommand {
 /// transpose, amplitude, and gate timing.
 #[derive(Debug)]
 pub(crate) struct Voice {
-    /// The command's source line, used for runtime signal errors.
-    pub line: usize,
     pub start: usize,
     pub end: usize,
     /// The gate time relative to the voice start, in seconds.
@@ -86,8 +86,8 @@ pub(crate) struct Voice {
     pub amp: SignalTrack,
     /// Index into the owning pattern's command metadata.
     pub command: usize,
-    /// The instrument block program, when the command is not `: sine`.
-    pub program: Option<VoiceProgram>,
+    /// The instrument block program.
+    pub program: VoiceProgram,
 }
 
 /// The command-level post-bus section shared by a command's voices.
@@ -95,7 +95,7 @@ pub(crate) struct Voice {
 pub(crate) struct CommandMeta {
     pub line: usize,
     pub bus: bool,
-    pub template: Option<Arc<BlockTemplate>>,
+    pub template: Arc<BlockTemplate>,
     pub post_mods: Vec<SignalTrack>,
     /// `>>@NAME` primary destination (defaults to `@master`).
     pub route: String,
@@ -132,6 +132,7 @@ impl CommandRecipe {
             &self.duration_map,
             &self.tie_map,
             &self.dsp_slots,
+            &self.dsp_amp_slots,
         ] {
             for sequence in map.values() {
                 count = count.max(sequence.len());
@@ -207,6 +208,7 @@ impl CommandRecipe {
     /// Evaluate the recipe for `note_count` notes.
     pub(crate) fn materialize(&self, note_count: usize) -> Result<CommandValues> {
         let line = self.line;
+        let dsp = &self.dsp;
         let mut notes = Vec::with_capacity(note_count);
         let mut onset_seconds = 0.0f64;
         for index in 0..note_count {
@@ -222,10 +224,8 @@ impl CommandRecipe {
             if let SignalParam::Expr(signal) = &self.amp {
                 signal.validate_scalars_at(index, &self.amp_map, line)?;
             }
-            if let Some(dsp) = &self.dsp {
-                for signal in &dsp.pre_bus.mods {
-                    signal.validate_scalars_at(index, &self.dsp_slots, line)?;
-                }
+            for (signal, kind) in dsp.pre_bus.mods.iter().zip(dsp.pre_bus.mod_kinds.iter()) {
+                signal.validate_scalars_at(index, self.dsp_slot_map(*kind), line)?;
             }
             self.degree_at(index)?;
             notes.push(NoteValues {
@@ -236,10 +236,8 @@ impl CommandRecipe {
             });
             onset_seconds += step;
         }
-        if let Some(dsp) = &self.dsp {
-            for signal in &dsp.post_bus.mods {
-                signal.validate_scalars_at(0, &self.dsp_slots, line)?;
-            }
+        for (signal, kind) in dsp.post_bus.mods.iter().zip(dsp.post_bus.mod_kinds.iter()) {
+            signal.validate_scalars_at(0, self.dsp_slot_map(*kind), line)?;
         }
         let logical_end_sample = to_sample_index(onset_seconds * self.sample_rate, line)?;
         Ok(CommandValues {
@@ -308,43 +306,39 @@ impl CommandRecipe {
         let pitch = self.build_pitch_track(group, notes, gate_seconds)?;
         let transpose = self.build_transpose_track(group, notes, gate_seconds)?;
         let amp = self.build_amp_track(group, notes, gate_seconds)?;
-        // For `: sine`, voice lifetime follows `amp`'s longest envelope
-        // duration. For blocks, voice lifetime follows only envelopes
-        // referenced in pre-bus `gain level` expressions (including those
-        // arriving via `$amp`).
-        let env_dur = match &self.dsp {
-            None => self.amp.max_env_duration(gate),
-            Some(dsp) => {
-                let amp_dur = self.amp.max_env_duration(gate);
-                let mut max_dur: Option<f64> = None;
-                for node in &dsp.pre_bus.nodes {
-                    if let DspOp::Gain { level } = node.op {
-                        collect_env_duration_with_taps(
-                            &dsp.pre_bus.mods[level],
-                            gate,
-                            amp_dur,
-                            &dsp.pre_bus.tap_env_sources,
-                            &dsp.pre_bus.mods,
-                            &mut max_dur,
-                        );
-                    }
+        // Voice lifetime follows envelopes referenced by a pre-bus node's
+        // lifetime mod: `gain level=` and any `DspSpec::lifetime_mod` (such as
+        // `osc amp=`), including ones arriving via `$amp` or a signal tap.
+        let env_dur = {
+            let amp_dur = self.amp.max_env_duration(gate);
+            let dsp = &self.dsp;
+            let mut max_dur: Option<f64> = None;
+            for node in &dsp.pre_bus.nodes {
+                let lifetime = match &node.op {
+                    DspOp::Gain { level } => Some(*level),
+                    DspOp::Block(spec) => spec.lifetime_mod(),
+                    _ => None,
+                };
+                if let Some(index) = lifetime {
+                    collect_env_duration_with_taps(
+                        &dsp.pre_bus.mods[index],
+                        gate,
+                        amp_dur,
+                        &dsp.pre_bus.tap_env_sources,
+                        &dsp.pre_bus.mods,
+                        &mut max_dur,
+                    );
                 }
-                max_dur
             }
+            max_dur
         };
         let end_seconds = match env_dur {
             Some(dur) => gate_seconds.max(first.onset_seconds + dur),
             None => gate_seconds,
         };
         let end = to_sample_index(end_seconds * self.sample_rate, self.line)?;
-        let program = match &self.dsp {
-            Some(template) => {
-                Some(self.build_program(template, group, notes, gate_seconds, voice_index)?)
-            }
-            None => None,
-        };
+        let program = self.build_program(&self.dsp, group, notes, gate_seconds, voice_index)?;
         Ok(Voice {
-            line: self.line,
             command,
             program,
             start: first.onset_sample,
@@ -354,6 +348,15 @@ impl CommandRecipe {
             transpose,
             amp,
         })
+    }
+
+    /// The slot map for a DSP mod, selected by its sequence kind.
+    fn dsp_slot_map(&self, kind: SeqKind) -> &HashMap<String, SlotSeq> {
+        if kind == SeqKind::Amp {
+            &self.dsp_amp_slots
+        } else {
+            &self.dsp_slots
+        }
     }
 
     fn build_program(
@@ -366,13 +369,18 @@ impl CommandRecipe {
     ) -> Result<VoiceProgram> {
         let no_rest = |_index: usize| false;
         let mut mods = Vec::with_capacity(template.pre_bus.mods.len());
-        for signal in &template.pre_bus.mods {
+        for (signal, kind) in template
+            .pre_bus
+            .mods
+            .iter()
+            .zip(template.pre_bus.mod_kinds.iter())
+        {
             mods.push(self.build_track(
                 signal,
                 group,
                 notes,
                 gate_seconds,
-                &self.dsp_slots,
+                self.dsp_slot_map(*kind),
                 &no_rest,
             )?);
         }

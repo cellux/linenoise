@@ -32,7 +32,7 @@ fn golden_smoke_test() {
     let source = write_score(
         dir.path(),
         "first.ln",
-        "bpm=120 step=1b\n\n&0: 01234567\n: sine pitch=C4+&0\n",
+        "bpm=120 step=1b\n\n&0: 01234567\n: osc pitch=C4+&0\n",
     );
     let wav = dir.path().join("first.wav");
 
@@ -65,7 +65,7 @@ fn golden_smoke_test() {
 #[test]
 fn output_option_is_accepted_before_or_after_input() {
     let dir = tempfile::tempdir().unwrap();
-    let source = write_score(dir.path(), "song.ln", "ch=1 sr=8000\n: sine amp=0.5\n");
+    let source = write_score(dir.path(), "song.ln", "ch=1 sr=8000\n: osc amp=0.5\n");
 
     let after = dir.path().join("after.wav");
     let output = run(&[source.to_str().unwrap(), "-o", after.to_str().unwrap()]);
@@ -81,7 +81,7 @@ fn output_option_is_accepted_before_or_after_input() {
 #[test]
 fn output_path_is_used_exactly() {
     let dir = tempfile::tempdir().unwrap();
-    let source = write_score(dir.path(), "song.ln", "ch=1 sr=8000\n: sine amp=0.5\n");
+    let source = write_score(dir.path(), "song.ln", "ch=1 sr=8000\n: osc amp=0.5\n");
     // No extension is derived or appended.
     let destination = dir.path().join("mix");
 
@@ -104,7 +104,7 @@ fn extensionless_input_falls_back_to_ln() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("track.ln"),
-        "bpm=120 step=1b\n: sine amp=0.5\n",
+        "bpm=120 step=1b\n: osc amp=0.5\n",
     )
     .unwrap();
 
@@ -137,7 +137,7 @@ fn watch_requires_the_input_to_exist_before_starting() {
 #[test]
 fn watch_and_output_are_rejected_before_touching_the_destination() {
     let dir = tempfile::tempdir().unwrap();
-    let source = write_score(dir.path(), "song.ln", "ch=1 sr=8000\n: sine amp=0.5\n");
+    let source = write_score(dir.path(), "song.ln", "ch=1 sr=8000\n: osc amp=0.5\n");
     let destination = dir.path().join("out.wav");
 
     let output = run(&[
@@ -192,7 +192,7 @@ fn default_invocation_never_derives_a_wav() {
     let dir = tempfile::tempdir().unwrap();
     // Keep this playback-path smoke test silent when a real audio device is
     // available.
-    let source = write_score(dir.path(), "song.ln", "ch=1 sr=8000\n: sine amp=0\n");
+    let source = write_score(dir.path(), "song.ln", "ch=1 sr=8000\n: osc amp=0\n");
 
     // No audio device is required: playback may fail, but the input-derived
     // `song.wav` must never appear.
@@ -203,7 +203,7 @@ fn default_invocation_never_derives_a_wav() {
 #[test]
 fn invalid_source_leaves_no_output() {
     let dir = tempfile::tempdir().unwrap();
-    let source = write_score(dir.path(), "bad.ln", ": sine pitch=C4+&missing\n");
+    let source = write_score(dir.path(), "bad.ln", ": osc pitch=C4+&missing\n");
     let destination = dir.path().join("bad.wav");
 
     let output = run(&[
@@ -219,7 +219,7 @@ fn invalid_source_leaves_no_output() {
 #[test]
 fn failure_does_not_replace_an_existing_output() {
     let dir = tempfile::tempdir().unwrap();
-    let source = write_score(dir.path(), "song.ln", "bpm=120 step=1b\n: sine amp=2\n");
+    let source = write_score(dir.path(), "song.ln", "bpm=120 step=1b\n: osc amp=2\n");
     let destination = dir.path().join("song.wav");
     std::fs::write(&destination, b"original").unwrap();
 
@@ -239,7 +239,7 @@ fn success_replaces_an_existing_output() {
     let source = write_score(
         dir.path(),
         "song.ln",
-        "bpm=120 step=1b sr=8000\n: sine amp=0.5\n",
+        "bpm=120 step=1b sr=8000\n: osc amp=0.5\n",
     );
     let destination = dir.path().join("song.wav");
     std::fs::write(&destination, b"original").unwrap();
@@ -262,7 +262,7 @@ fn scale_degree_syntax_renders_to_wav() {
     let source = write_score(
         dir.path(),
         "scales.ln",
-        "bpm=120 step=1b sr=8000\nscale=minor root=D4 mode=1\n&0: 0123456\n: sine degree=&0 amp=0.2\n",
+        "bpm=120 step=1b sr=8000\nscale=minor root=D4 mode=1\n&0: 0123456\n: osc degree=&0 amp=0.2\n",
     );
     let destination = dir.path().join("scales.wav");
 
@@ -286,7 +286,7 @@ fn sequential_patterns_concatenate_in_wav_output() {
     let source = write_score(
         dir.path(),
         "patterns.ln",
-        "bpm=120 step=1b sr=8000\n: sine pitch=C4 amp=0.4\n\n: sine pitch=G4 amp=0.4\n",
+        "bpm=120 step=1b sr=8000\n: osc pitch=C4 amp=0.4\n\n: osc pitch=G4 amp=0.4\n",
     );
     let destination = dir.path().join("patterns.wav");
 
@@ -309,7 +309,7 @@ fn shorter_concurrent_command_cycles_to_fill_the_pattern() {
     let source = write_score(
         dir.path(),
         "loop.ln",
-        "bpm=120 step=0.5b sr=8000\n&0: 450.452.451.450.\n&1: 02\n: sine pitch=C4+&0 dur=0.25s amp=0.1\n: sine pitch=C3+&1 amp=0.4\n",
+        "bpm=120 step=0.5b sr=8000\n&0: 450.452.451.450.\n&1: 02\n: osc pitch=C4+&0 dur=0.25s amp=0.1\n: osc pitch=C3+&1 amp=0.4\n",
     );
     let wav = dir.path().join("loop.wav");
 
@@ -333,7 +333,7 @@ fn shorter_concurrent_command_cycles_to_fill_the_pattern() {
 #[test]
 fn mono_output_is_written() {
     let dir = tempfile::tempdir().unwrap();
-    let source = write_score(dir.path(), "mono.ln", "ch=1 sr=8000\n: sine amp=0.5\n");
+    let source = write_score(dir.path(), "mono.ln", "ch=1 sr=8000\n: osc amp=0.5\n");
     let destination = dir.path().join("mono.wav");
 
     let output = run(&[
@@ -356,7 +356,7 @@ fn selection_markers_limit_wav_output() {
     let source = write_score(
         dir.path(),
         "selection.ln",
-        "bpm=120 step=1b sr=8000\n: sine pitch=C4 amp=0.4\n\n: sine pitch=D4 amp=0.4\n/\n: sine pitch=G4 amp=0.4\n",
+        "bpm=120 step=1b sr=8000\n: osc pitch=C4 amp=0.4\n\n: osc pitch=D4 amp=0.4\n/\n: osc pitch=G4 amp=0.4\n",
     );
     let destination = dir.path().join("selection.wav");
     let output = run(&[
@@ -371,7 +371,7 @@ fn selection_markers_limit_wav_output() {
     let plain_source = write_score(
         dir.path(),
         "plain.ln",
-        "bpm=120 step=1b sr=8000\n: sine pitch=G4 amp=0.4\n",
+        "bpm=120 step=1b sr=8000\n: osc pitch=G4 amp=0.4\n",
     );
     let plain = dir.path().join("plain.wav");
     let output = run(&[
@@ -398,7 +398,7 @@ fn end_marker_selects_the_prefix_and_stops_parsing() {
     let source = write_score(
         dir.path(),
         "prefix.ln",
-        "bpm=120 step=1b sr=8000\n: sine pitch=C4 amp=0.4\n.\n: sine pitch=G4 amp=0.4\n",
+        "bpm=120 step=1b sr=8000\n: osc pitch=C4 amp=0.4\n.\n: osc pitch=G4 amp=0.4\n",
     );
     let destination = dir.path().join("prefix.wav");
     let output = run(&[
@@ -419,7 +419,7 @@ fn failed_selection_leaves_existing_output_untouched() {
     let source = write_score(
         dir.path(),
         "bad.ln",
-        "bpm=120 step=1b sr=8000\n: sine amp=0.4\n/\n: sine pitch=C4+&z\n",
+        "bpm=120 step=1b sr=8000\n: osc amp=0.4\n/\n: osc pitch=C4+&z\n",
     );
     let destination = dir.path().join("out.wav");
     std::fs::write(&destination, b"original").unwrap();
@@ -442,7 +442,7 @@ fn absolute_durations_render_to_wav() {
     let source = write_score(
         dir.path(),
         "durations.ln",
-        "bpm=120 step=1b sr=8000\n&0: 0470\n&1: 1234\n: sine pitch=C4+&0 dur=0.25b*&1 amp=0.2\n",
+        "bpm=120 step=1b sr=8000\n&0: 0470\n&1: 1234\n: osc pitch=C4+&0 dur=0.25b*&1 amp=0.2\n",
     );
     let destination = dir.path().join("durations.wav");
     let output = run(&[
@@ -463,12 +463,12 @@ fn dur_one_matches_default_in_wav_output() {
     let plain = write_score(
         dir.path(),
         "plain.ln",
-        "bpm=120 step=1b sr=8000\n&0: 0470\n: sine pitch=C4+&0 amp=0.3\n",
+        "bpm=120 step=1b sr=8000\n&0: 0470\n: osc pitch=C4+&0 amp=0.3\n",
     );
     let explicit = write_score(
         dir.path(),
         "explicit.ln",
-        "bpm=120 step=1b sr=8000\n&0: 0470\n: sine pitch=C4+&0 dur=$step amp=0.3\n",
+        "bpm=120 step=1b sr=8000\n&0: 0470\n: osc pitch=C4+&0 dur=$step amp=0.3\n",
     );
     let plain_wav = dir.path().join("plain.wav");
     let explicit_wav = dir.path().join("explicit.wav");
@@ -491,7 +491,7 @@ fn dur_one_matches_default_in_wav_output() {
 #[test]
 fn invalid_duration_leaves_existing_output_untouched() {
     let dir = tempfile::tempdir().unwrap();
-    let source = write_score(dir.path(), "bad.ln", "bpm=120 step=1b\n: sine dur=0s\n");
+    let source = write_score(dir.path(), "bad.ln", "bpm=120 step=1b\n: osc dur=0s\n");
     let destination = dir.path().join("out.wav");
     std::fs::write(&destination, b"original").unwrap();
 
@@ -513,7 +513,7 @@ fn output_path_keeps_directory() {
     let source = write_score(
         &nested,
         "song.ln",
-        "bpm=120 step=1b sr=8000\n: sine amp=0.5\n",
+        "bpm=120 step=1b sr=8000\n: osc amp=0.5\n",
     );
     let destination = nested.join("out.wav");
 
@@ -532,7 +532,7 @@ fn multiline_continuation_renders_to_wav() {
     let source = write_score(
         dir.path(),
         "multiline.ln",
-        "bpm=120 step=1b sr=8000\n&melody: 0246\n: sine pitch=C4+&melody \\\n       amp=0.25 \\\n       dur=0.5b\n",
+        "bpm=120 step=1b sr=8000\n&melody: 0246\n: osc pitch=C4+&melody \\\n       amp=0.25 \\\n       dur=0.5b\n",
     );
     let wav = dir.path().join("multiline.wav");
     let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
@@ -596,7 +596,7 @@ fn envelope_release_tails_extend_the_wav() {
     let source = write_score(
         dir.path(),
         "env.ln",
-        "bpm=120 step=1b sr=8000\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.5s:lin\n: sine pitch=C4 dur=0.5s amp=~env\n",
+        "bpm=120 step=1b sr=8000\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.5s:lin\n: osc pitch=C4 dur=0.5s amp=~env\n",
     );
     let wav = dir.path().join("env.wav");
     let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
@@ -615,7 +615,7 @@ fn env_shapes_render_to_wav() {
     let source = write_score(
         dir.path(),
         "env_shapes.ln",
-        "bpm=120 step=0.25s sr=8000\n~pluck: env attack=0.1s hold=0.1s decay=0.4s\n: sine pitch=C4 dur=0.25s amp=~pluck*0.4\n\n~pad: env attack=0.1s hold=0.05s decay=0.1s sustain=0.5 release=0.5s\n: sine pitch=E4 dur=0.25s amp=~pad*0.4\n",
+        "bpm=120 step=0.25s sr=8000\n~pluck: env attack=0.1s hold=0.1s decay=0.4s\n: osc pitch=C4 dur=0.25s amp=~pluck*0.4\n\n~pad: env attack=0.1s hold=0.05s decay=0.1s sustain=0.5 release=0.5s\n: osc pitch=E4 dur=0.25s amp=~pad*0.4\n",
     );
     let wav = dir.path().join("env_shapes.wav");
     let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
@@ -634,7 +634,7 @@ fn tied_voices_render_to_wav() {
     let source = write_score(
         dir.path(),
         "ties.ln",
-        "bpm=120 step=1b sr=8000\n&0: 012\n&t: 011\n: sine pitch=C4+&0 tie=&t amp=0.4\n",
+        "bpm=120 step=1b sr=8000\n&0: 012\n&t: 011\n: osc pitch=C4+&0 tie=&t amp=0.4\n",
     );
     let wav = dir.path().join("ties.wav");
     let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
@@ -653,7 +653,7 @@ fn variables_and_command_local_overrides_render_to_wav() {
     let source = write_score(
         dir.path(),
         "vars.ln",
-        "bpm=120 step=1b sr=8000\ntempo=60\n&0: 01\n: sine pitch=C4+&0 bpm=$tempo amp=0.4\n\n: sine pitch=C4 amp=0.4\n",
+        "bpm=120 step=1b sr=8000\ntempo=60\n&0: 01\n: osc pitch=C4+&0 bpm=$tempo amp=0.4\n\n: osc pitch=C4 amp=0.4\n",
     );
     let wav = dir.path().join("vars.wav");
     let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
@@ -672,7 +672,7 @@ fn bare_colon_definitions_are_rejected_with_a_line() {
     let source = write_score(
         dir.path(),
         "bare.ln",
-        "bpm=120 step=1b sr=8000\n0: 0123\n: sine pitch=C4+&0 amp=0.4\n",
+        "bpm=120 step=1b sr=8000\n0: 0123\n: osc pitch=C4+&0 amp=0.4\n",
     );
     let output = run(&[source.to_str().unwrap()]);
     assert!(!output.status.success());
@@ -692,7 +692,7 @@ fn general_signal_expressions_render_to_wav() {
     let source = write_score(
         dir.path(),
         "signal.ln",
-        "bpm=120 step=1b sr=8000\n&notes: 0479\n&ties: 0111\n&shift: 0002\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.5s:lin\n~glide: slide dur=0.25s:lin\n: sine pitch=~glide<(C4+&notes) transpose=~glide<&shift tie=&ties amp=~env*0.4\n",
+        "bpm=120 step=1b sr=8000\n&notes: 0479\n&ties: 0111\n&shift: 0002\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.5s:lin\n~glide: slide dur=0.25s:lin\n: osc pitch=~glide<(C4+&notes) transpose=~glide<&shift tie=&ties amp=~env*0.4\n",
     );
     let wav = dir.path().join("signal.wav");
     let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
@@ -741,7 +741,7 @@ fn bus_routing_and_master_render_to_wav() {
     let source = write_score(
         dir.path(),
         "buses.ln",
-        "bpm=120 step=1b sr=8000\n@drums: >>@sub\ndelay time=1/8b feedback=0.2 mix=0.4\n\n@sub:\ngain level=0.8\n\n: sine pitch=C4 amp=0.3 >>@drums >@sub*0.2\n\n@master:\ngain level=0.9\n",
+        "bpm=120 step=1b sr=8000\n@drums: >>@sub\ndelay time=1/8b feedback=0.2 mix=0.4\n\n@sub:\ngain level=0.8\n\n: osc pitch=C4 amp=0.3 >>@drums >@sub*0.2\n\n@master:\ngain level=0.9\n",
     );
     let wav = dir.path().join("buses.wav");
     let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
@@ -755,7 +755,7 @@ fn sidechain_routing_renders_to_wav() {
     let source = write_score(
         dir.path(),
         "sidechain.ln",
-        "bpm=120 step=1b sr=8000\n@bass:\n@kick >>s\ncompress threshold=-20 ratio=6 attack=1ms release=50ms sidechain=$s\ngain level=0.5\n\n: sine pitch=C2 amp=0.5 >>@kick\n: sine pitch=C3 amp=0.4 >>@bass\n",
+        "bpm=120 step=1b sr=8000\n@bass:\n@kick >>s\ncompress threshold=-20 ratio=6 attack=1ms release=50ms sidechain=$s\ngain level=0.5\n\n: osc pitch=C2 amp=0.5 >>@kick\n: osc pitch=C3 amp=0.4 >>@bass\n",
     );
     let wav = dir.path().join("sidechain.wav");
     let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
@@ -769,7 +769,7 @@ fn undefined_bus_is_reported_with_a_line() {
     let source = write_score(
         dir.path(),
         "typo.ln",
-        "bpm=120 step=1b sr=8000\n: sine pitch=C4 amp=0.3 >>@drusm\n",
+        "bpm=120 step=1b sr=8000\n: osc pitch=C4 amp=0.3 >>@drusm\n",
     );
     let output = run(&[source.to_str().unwrap()]);
     assert!(!output.status.success());
@@ -840,6 +840,33 @@ fn stereo_split_and_merge_render_to_wav() {
     let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     assert!(hound::WavReader::open(&wav).unwrap().duration() > 0);
+}
+
+#[test]
+fn inline_commands_and_piped_blocks_render_to_wav() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_score(
+        dir.path(),
+        "inline.ln",
+        "bpm=120 step=1b sr=8000 ch=2\n\
+         &v: 4z\n\n\
+         lead:\n\
+         osc wave=saw pitch=$pitch | filter freq=900 | gain\n\n\
+         @verb: tail=0.2s\n\
+         reverb decay=0.3s mix=0.3 | gain level=0.6\n\n\
+         : osc degree=0 root=D4 amp=&v | filter freq=1200 | gain >>@verb\n\n\
+         : cutoff=700 amp=0.3 | osc pitch=C4 | filter freq=$cutoff | gain\n\n\
+         : lead degree=0 root=D3 amp=0.2 | chorus level=0.2 | gain level=0.8\n",
+    );
+    let wav = dir.path().join("inline.wav");
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let reader = hound::WavReader::open(&wav).unwrap();
+    assert_eq!(reader.spec().channels, 2);
+    assert_eq!(reader.spec().sample_rate, 8000);
+    assert!(reader.duration() > 0);
+    let samples: Vec<i16> = reader.into_samples::<i16>().map(|s| s.unwrap()).collect();
+    assert!(samples.iter().any(|&s| s != 0));
 }
 
 #[test]

@@ -23,15 +23,15 @@ root=F4
 &bassline: 0...0...3...3...4...4...0...0...
 &vel:      z8c8z8c8a8c8z888
 
-: sine degree=&melody \
+: osc degree=&melody \
        root=F4 \
        dur=0.45b \
        amp=~keys*&vel*0.26
-: sine degree=&harmony \
+: osc degree=&harmony \
        root=F3 \
        dur=0.6b \
        amp=~keys*0.16
-: sine degree=&bassline \
+: osc degree=&bassline \
        root=F2 \
        dur=0.9b \
        amp=~bass*0.28

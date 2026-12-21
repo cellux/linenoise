@@ -131,14 +131,14 @@ compress threshold=-6 ratio=2.2 attack=8ms release=140ms level=0.95
 # Section 1: Intro (0-4 s) -- kick, hats, ghost-pumped pad, and S&H pluck.
 : kick  pitch=&k.four amp=0.45 >>@drums
 : hat   pitch=&h.hit  amp=&h.vel*0.16 >>@drums
-: sine  pitch=C1 amp=&g.trig dur=0.08s >>@ghost
+: osc  pitch=C1 amp=&g.trig dur=0.08s >>@ghost
 : pad   degree=&pad.lo root=D3 step=2b dur=1.9b amp=0.14 >>@pad >@dub*0.2
 : pluck degree=&arp root=D4 dur=0.32b amp=0.18
 
 # Section 2: Groove (4-8 s) -- add sidechain-ducked `mod_bass` and `lead`.
 : kick     pitch=&k.four amp=0.48 >>@drums
 : hat      pitch=&h.hit  amp=&h.vel*0.18 >>@drums
-: sine     pitch=C1 amp=&g.trig dur=0.08s >>@ghost
+: osc     pitch=C1 amp=&g.trig dur=0.08s >>@ghost
 : mod_bass degree=&bass   root=D2 dur=0.22b amp=0.24 >>@bass
 : pad      degree=&pad.lo root=D3 step=2b dur=1.9b amp=0.13 >>@pad >@dub*0.2
 : pluck    degree=&arp    root=D4 dur=0.28b amp=0.14
@@ -147,7 +147,7 @@ compress threshold=-6 ratio=2.2 attack=8ms release=140ms level=0.95
 # Section 3: Finale (8-12 s) -- syncopated drums + soaring lead into dub tail.
 : kick     pitch=&k.sync amp=0.48 >>@drums
 : hat      pitch=&h.hit  amp=&h.vel*0.18 >>@drums
-: sine     pitch=C1 amp=&g.trig dur=0.08s >>@ghost
+: osc     pitch=C1 amp=&g.trig dur=0.08s >>@ghost
 : mod_bass degree=&bass   root=D2 dur=0.22b amp=0.24 >>@bass
 : pad      degree=&pad.lo root=D3 step=2b dur=1.9b amp=0.13 >>@pad >@dub*0.25
 : pluck    degree=&arp    root=D4 dur=0.28b amp=0.13

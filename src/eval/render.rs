@@ -6,14 +6,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::dsp::{balance, Frame, InstanceCtx};
 use crate::error::{Error, Result};
-use crate::eval::command::{Pattern, Voice};
+use crate::eval::command::Pattern;
 use crate::eval::program::{
     execute_post_bus, execute_program, make_processors, quiet_window_samples, BlockTemplate,
     DspTemplate,
 };
 use crate::eval::signal::{build_post_bus_tracks, SignalTrack, VoiceRefs};
 use crate::eval::Render;
-use crate::params;
 use crate::score::BusBlock;
 
 /// Pattern- or score-relative `send` buffers, keyed by target bus name.
@@ -37,13 +36,12 @@ pub(crate) fn uses_score_buses(patterns: &[Pattern], buses: &[BusBlock]) -> bool
             if meta.route != "master" || !meta.sends.is_empty() {
                 return true;
             }
-            if let Some(template) = &meta.template {
-                if !template.post_bus.send_targets.is_empty()
-                    || !template.pre_bus.bus_reads.is_empty()
-                    || !template.post_bus.bus_reads.is_empty()
-                {
-                    return true;
-                }
+            let template = &meta.template;
+            if !template.post_bus.send_targets.is_empty()
+                || !template.pre_bus.bus_reads.is_empty()
+                || !template.post_bus.bus_reads.is_empty()
+            {
+                return true;
             }
         }
     }
@@ -127,9 +125,7 @@ fn synthesize_pattern(
             )?;
             continue;
         }
-        let Some(template) = &meta.template else {
-            continue;
-        };
+        let template = &meta.template;
         let mut bus = vec![[0.0f64; 2]; meta.active_end];
         render_command_voices(
             pattern,
@@ -170,16 +166,14 @@ fn render_command_voices(
     bus_reads: &[&[Frame]],
 ) -> Result<()> {
     let meta = &pattern.commands[index];
-    let unison = meta.template.as_ref().map(|t| t.unison).unwrap_or_default();
+    let unison = meta.template.unison;
     for voice in pattern.voices.iter().filter(|v| v.command == index) {
         let end = voice.end.min(out.len());
         if end <= voice.start {
             continue;
         }
         if meta.bus {
-            let Some(program) = &voice.program else {
-                continue;
-            };
+            let program = &voice.program;
             let pre = &program.template.pre_bus;
             let count = unison.count.max(1);
             for sub in 0..count {
@@ -234,81 +228,32 @@ fn render_command_voices(
                 gate: voice.gate,
                 pitch_offset: 0.0,
             };
-            match &voice.program {
-                None => {
-                    synthesize_sine_voice(voice, &refs, out, sample_rate, score_start_sample, end)?
-                }
-                Some(program) => {
-                    let pre = &program.template.pre_bus;
-                    let instance = InstanceCtx {
-                        sr: sample_rate,
-                        voice_index: program.voice_index,
-                        unison_index: 0,
-                        phase_offset: 0.0,
-                    };
-                    let mut processors = make_processors(&pre.nodes, &instance);
-                    let mut taps = vec![[0.0f64; 2]; pre.tap_count];
-                    execute_program(
-                        &pre.nodes,
-                        &mut processors,
-                        &program.mods,
-                        &refs,
-                        out,
-                        voice.start,
-                        end,
-                        score_start_sample,
-                        sample_rate,
-                        [1.0, 1.0],
-                        &mut taps,
-                        &pre.feedback_latches,
-                        bus_reads,
-                    )?;
-                }
-            }
+            let program = &voice.program;
+            let pre = &program.template.pre_bus;
+            let instance = InstanceCtx {
+                sr: sample_rate,
+                voice_index: program.voice_index,
+                unison_index: 0,
+                phase_offset: 0.0,
+            };
+            let mut processors = make_processors(&pre.nodes, &instance);
+            let mut taps = vec![[0.0f64; 2]; pre.tap_count];
+            execute_program(
+                &pre.nodes,
+                &mut processors,
+                &program.mods,
+                &refs,
+                out,
+                voice.start,
+                end,
+                score_start_sample,
+                sample_rate,
+                [1.0, 1.0],
+                &mut taps,
+                &pre.feedback_latches,
+                bus_reads,
+            )?;
         }
-    }
-    Ok(())
-}
-
-/// Render a `: sine` voice into `buffer`.
-#[allow(clippy::needless_range_loop)]
-fn synthesize_sine_voice(
-    voice: &Voice,
-    refs: &VoiceRefs,
-    buffer: &mut [Frame],
-    sample_rate: f64,
-    score_start_sample: usize,
-    end: usize,
-) -> Result<()> {
-    let mut phase = 0.0f64;
-    for sample in voice.start..end {
-        let elapsed = (sample - voice.start) as f64 / sample_rate;
-        let score_seconds = (score_start_sample + sample) as f64 / sample_rate;
-        let pitch = voice
-            .pitch
-            .eval(sample, elapsed, score_seconds, refs, voice.line, &[])?;
-        let transpose =
-            voice
-                .transpose
-                .eval(sample, elapsed, score_seconds, refs, voice.line, &[])?;
-        let amp = voice
-            .amp
-            .eval(sample, elapsed, score_seconds, refs, voice.line, &[])?;
-        let midi = pitch + transpose;
-        if !midi.is_finite() {
-            return Err(Error::at(
-                voice.line,
-                "pitch produced an invalid MIDI value",
-            ));
-        }
-        if !amp.is_finite() {
-            return Err(Error::at(voice.line, "amp produced a non-finite value"));
-        }
-        let freq = params::midi_to_freq(midi.clamp(0.0, 127.0));
-        let value = (std::f64::consts::TAU * phase).sin() * amp;
-        buffer[sample][0] += value;
-        buffer[sample][1] += value;
-        phase += freq / sample_rate;
     }
     Ok(())
 }
@@ -384,59 +329,54 @@ fn render_command(
     bus_index: &HashMap<String, usize>,
 ) -> Result<CommandOutput> {
     let meta = &pattern.commands[index];
+    let template = &meta.template;
     let mut buffer = vec![[0.0f64; 2]; meta.max_end];
-    match &meta.template {
-        Some(t) if t.has_bus => {
-            let pre_reads = resolve_bus_reads(&t.pre_bus.bus_reads, bus_buffers, bus_index);
-            let post_reads = resolve_bus_reads(&t.post_bus.bus_reads, bus_buffers, bus_index);
-            let mut command_bus = vec![[0.0f64; 2]; meta.active_end];
-            render_command_voices(
-                pattern,
-                index,
-                sample_rate,
-                score_start_sample,
-                &mut command_bus,
-                &pre_reads,
-            )?;
-            let (reached, sends) = run_post_bus(
-                &t.post_bus,
-                &meta.post_mods,
-                &command_bus,
-                &mut buffer,
-                meta.active_end,
-                meta.max_end,
-                meta.quiet_samples,
-                score_start_sample,
-                sample_rate,
-                &post_reads,
-                true,
-            )?;
-            buffer.truncate(reached);
-            Ok(CommandOutput { buffer, sends })
-        }
-        template => {
-            let reads = template
-                .as_ref()
-                .map(|t| resolve_bus_reads(&t.pre_bus.bus_reads, bus_buffers, bus_index))
-                .unwrap_or_default();
-            render_command_voices(
-                pattern,
-                index,
-                sample_rate,
-                score_start_sample,
-                &mut buffer,
-                &reads,
-            )?;
-            let final_len = meta
-                .active_end
-                .max(last_audible_sample(&buffer))
-                .min(buffer.len());
-            buffer.truncate(final_len);
-            Ok(CommandOutput {
-                buffer,
-                sends: Vec::new(),
-            })
-        }
+    if template.has_bus {
+        let pre_reads = resolve_bus_reads(&template.pre_bus.bus_reads, bus_buffers, bus_index);
+        let post_reads = resolve_bus_reads(&template.post_bus.bus_reads, bus_buffers, bus_index);
+        let mut command_bus = vec![[0.0f64; 2]; meta.active_end];
+        render_command_voices(
+            pattern,
+            index,
+            sample_rate,
+            score_start_sample,
+            &mut command_bus,
+            &pre_reads,
+        )?;
+        let (reached, sends) = run_post_bus(
+            &template.post_bus,
+            &meta.post_mods,
+            &command_bus,
+            &mut buffer,
+            meta.active_end,
+            meta.max_end,
+            meta.quiet_samples,
+            score_start_sample,
+            sample_rate,
+            &post_reads,
+            true,
+        )?;
+        buffer.truncate(reached);
+        Ok(CommandOutput { buffer, sends })
+    } else {
+        let reads = resolve_bus_reads(&template.pre_bus.bus_reads, bus_buffers, bus_index);
+        render_command_voices(
+            pattern,
+            index,
+            sample_rate,
+            score_start_sample,
+            &mut buffer,
+            &reads,
+        )?;
+        let final_len = meta
+            .active_end
+            .max(last_audible_sample(&buffer))
+            .min(buffer.len());
+        buffer.truncate(final_len);
+        Ok(CommandOutput {
+            buffer,
+            sends: Vec::new(),
+        })
     }
 }
 
@@ -524,18 +464,17 @@ pub(crate) fn render_with_buses(
             for (target, _) in &meta.sends {
                 note(target, &mut referenced);
             }
-            if let Some(t) = &meta.template {
-                for target in &t.post_bus.send_targets {
-                    note(target, &mut referenced);
-                }
-                for name in t
-                    .pre_bus
-                    .bus_reads
-                    .iter()
-                    .chain(t.post_bus.bus_reads.iter())
-                {
-                    note(name, &mut referenced);
-                }
+            let t = &meta.template;
+            for target in &t.post_bus.send_targets {
+                note(target, &mut referenced);
+            }
+            for name in t
+                .pre_bus
+                .bus_reads
+                .iter()
+                .chain(t.post_bus.bus_reads.iter())
+            {
+                note(name, &mut referenced);
             }
         }
     }
@@ -591,21 +530,20 @@ pub(crate) fn render_with_buses(
                     add_edge(node, command_count + dest, &mut adjacency, &mut indegree);
                 }
             }
-            if let Some(t) = &meta.template {
-                for target in &t.post_bus.send_targets {
-                    if let Some(&dest) = bus_index.get(target) {
-                        add_edge(node, command_count + dest, &mut adjacency, &mut indegree);
-                    }
+            let t = &meta.template;
+            for target in &t.post_bus.send_targets {
+                if let Some(&dest) = bus_index.get(target) {
+                    add_edge(node, command_count + dest, &mut adjacency, &mut indegree);
                 }
-                for name in t
-                    .pre_bus
-                    .bus_reads
-                    .iter()
-                    .chain(t.post_bus.bus_reads.iter())
-                {
-                    if let Some(&src) = bus_index.get(name) {
-                        add_edge(command_count + src, node, &mut adjacency, &mut indegree);
-                    }
+            }
+            for name in t
+                .pre_bus
+                .bus_reads
+                .iter()
+                .chain(t.post_bus.bus_reads.iter())
+            {
+                if let Some(&src) = bus_index.get(name) {
+                    add_edge(command_count + src, node, &mut adjacency, &mut indegree);
                 }
             }
         }

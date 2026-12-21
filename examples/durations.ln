@@ -18,8 +18,8 @@ bpm=116 step=0.5b
 &arp:   047be740259ce952
 &len:   12464212
 &pedal: 0...7...2...7...
-: sine pitch=C4+&arp   dur=0.25b*&len amp=~harp*0.26
-: sine pitch=C3+&pedal dur=2b         amp=~pad*0.22
+: osc pitch=C4+&arp   dur=0.25b*&len amp=~harp*0.26
+: osc pitch=C3+&pedal dur=2b         amp=~pad*0.22
 
 # Pattern 2: polyrhythmic dance -- slot-backed `step` gives the upper melody a
 # syncopated 3+3+2 / 2+2+4 clave rhythm while `dur=120ms` creates crisp
@@ -27,6 +27,6 @@ bpm=116 step=0.5b
 &clave:  047c9742059ce974
 &rhythm: 33222411
 &bass:   0...5...7...0...
-: sine pitch=C5+&clave step=0.25b*&rhythm dur=120ms amp=~bell*0.26
-: sine pitch=C4+&arp   step=0.5b          dur=0.8b  amp=~harp*0.16
-: sine pitch=C3+&bass  step=0.5b          dur=1.8b  amp=~pad*0.22
+: osc pitch=C5+&clave step=0.25b*&rhythm dur=120ms amp=~bell*0.26
+: osc pitch=C4+&arp   step=0.5b          dur=0.8b  amp=~harp*0.16
+: osc pitch=C3+&bass  step=0.5b          dur=1.8b  amp=~pad*0.22

@@ -25,35 +25,35 @@ fn assert_selection(source: &str, expected: &str) {
 
 #[test]
 fn example_renders_four_seconds_of_stereo() {
-    let render = render("bpm=120 step=1b\n\n&0: 01234567\n: sine pitch=C4+&0\n").unwrap();
+    let render = render("bpm=120 step=1b\n\n&0: 01234567\n: osc pitch=C4+&0\n").unwrap();
     assert_eq!(render.sample_rate, 48000);
     assert_eq!(render.channels, 2);
     // Interleaved `[L, R]` samples: 4 seconds of 48 kHz stereo.
     assert_eq!(render.samples.len(), 384_000);
     assert_eq!(render.samples[0], 0.0);
-    // `: sine` writes the same value to both channels.
+    // `: osc` writes the same value to both channels.
     assert_eq!(render.samples[0], render.samples[1]);
 }
 
 #[test]
 fn slot_free_command_is_one_step() {
-    let render = render_ok("bpm=120 step=1b\n: sine\n");
+    let render = render_ok("bpm=120 step=1b\n: osc\n");
     assert_eq!(render.samples.len(), 24_000);
 }
 
 #[test]
 fn step_is_absolute_and_sequence_backed() {
     // Two notes, steps 1 and 2 beats at 120 bpm = 0.5 s and 1 s.
-    let render = render_ok("bpm=120 sr=8\n&s: 12\n: sine step=&s*1b amp=0.5\n");
+    let render = render_ok("bpm=120 sr=8\n&s: 12\n: osc step=&s*1b amp=0.5\n");
     // 1.5 s of logical time = 12 samples at 8 Hz.
     assert_eq!(render.samples.len(), 12);
 }
 
 #[test]
 fn dur_defaults_dynamically_to_step() {
-    let plain = render_ok("bpm=120 step=1b sr=8\n&0: 0123\n: sine pitch=C4+&0 amp=0.5\n");
+    let plain = render_ok("bpm=120 step=1b sr=8\n&0: 0123\n: osc pitch=C4+&0 amp=0.5\n");
     let explicit =
-        render_ok("bpm=120 step=1b sr=8\n&0: 0123\n: sine pitch=C4+&0 dur=$step amp=0.5\n");
+        render_ok("bpm=120 step=1b sr=8\n&0: 0123\n: osc pitch=C4+&0 dur=$step amp=0.5\n");
     assert_eq!(plain.samples, explicit.samples);
     assert_eq!(plain.samples.len(), 16);
 }
@@ -62,39 +62,39 @@ fn dur_defaults_dynamically_to_step() {
 fn dur_is_absolute_not_onset_spacing() {
     // Two notes at 0.5 s steps, each released after 0.25 s. The pattern is
     // still 1 s of logical time (8 samples at 8 Hz).
-    let render = render_ok("bpm=120 step=1b sr=8\n&0: 01\n: sine pitch=C4+&0 dur=0.25s amp=0.5\n");
+    let render = render_ok("bpm=120 step=1b sr=8\n&0: 01\n: osc pitch=C4+&0 dur=0.25s amp=0.5\n");
     assert_eq!(render.samples.len(), 8);
 }
 
 #[test]
 fn dur_must_carry_a_unit() {
-    assert!(render("bpm=120 step=1b sr=8\n: sine dur=2 amp=0.5\n").is_err());
-    assert!(render("bpm=120 step=1b sr=8\n: sine dur=0s amp=0.5\n").is_err());
-    assert!(render("bpm=120 step=1b sr=8\n: sine dur=-1s amp=0.5\n").is_err());
+    assert!(render("bpm=120 step=1b sr=8\n: osc dur=2 amp=0.5\n").is_err());
+    assert!(render("bpm=120 step=1b sr=8\n: osc dur=0s amp=0.5\n").is_err());
+    assert!(render("bpm=120 step=1b sr=8\n: osc dur=-1s amp=0.5\n").is_err());
 }
 
 #[test]
 fn logical_duration_is_the_sum_of_steps() {
     // Steps 1,2,3 beats at 120 bpm = 0.5, 1, 1.5 s: 3 s at 8 Hz = 24.
-    let render = render_ok("bpm=120 sr=8\n&s: 123\n: sine step=&s*1b amp=0.5\n");
+    let render = render_ok("bpm=120 sr=8\n&s: 123\n: osc step=&s*1b amp=0.5\n");
     assert_eq!(render.samples.len(), 24);
 }
 
 #[test]
 fn duration_expressions_are_typed() {
-    assert!(render("bpm=120 sr=8\n: sine step=1b*1b amp=0.5\n").is_err());
-    assert!(render("bpm=120 sr=8\n: sine step=1 amp=0.5\n").is_err());
-    assert!(render("bpm=120 sr=8\n: sine step=1b+1b amp=0.5\n").is_ok());
-    assert!(render("bpm=120 sr=8\n: sine step=$step/2 amp=0.5\n").is_ok());
+    assert!(render("bpm=120 sr=8\n: osc step=1b*1b amp=0.5\n").is_err());
+    assert!(render("bpm=120 sr=8\n: osc step=1 amp=0.5\n").is_err());
+    assert!(render("bpm=120 sr=8\n: osc step=1b+1b amp=0.5\n").is_ok());
+    assert!(render("bpm=120 sr=8\n: osc step=$step/2 amp=0.5\n").is_ok());
 }
 
 // --- Voices and ties ---
 
 #[test]
 fn untied_notes_restart_phase() {
-    let untied = render_ok("bpm=120 step=1b sr=8\n&0: 012\n: sine pitch=C4+&0 amp=0.5\n");
+    let untied = render_ok("bpm=120 step=1b sr=8\n&0: 012\n: osc pitch=C4+&0 amp=0.5\n");
     let tied =
-        render_ok("bpm=120 step=1b sr=8\n&0: 012\n&t: 011\n: sine pitch=C4+&0 tie=&t amp=0.5\n");
+        render_ok("bpm=120 step=1b sr=8\n&0: 012\n&t: 011\n: osc pitch=C4+&0 tie=&t amp=0.5\n");
     // Same pitches and length, but the tied voice keeps one phase.
     assert_eq!(untied.samples.len(), tied.samples.len());
     assert_ne!(untied.samples[4..8], tied.samples[4..8]);
@@ -102,7 +102,7 @@ fn untied_notes_restart_phase() {
 
 #[test]
 fn tied_first_note_is_an_error() {
-    let err = render("bpm=120 step=1b sr=8\n: sine tie=1\n").unwrap_err();
+    let err = render("bpm=120 step=1b sr=8\n: osc tie=1\n").unwrap_err();
     assert_eq!(err.line, Some(2));
     assert!(err.message.contains("tied"));
 }
@@ -110,23 +110,23 @@ fn tied_first_note_is_an_error() {
 #[test]
 fn tie_after_an_untied_rest_is_an_error() {
     let err =
-        render("bpm=120 step=1b sr=8\n&0: .1\n&t: 11\n: sine pitch=C4+&0 tie=&t\n").unwrap_err();
+        render("bpm=120 step=1b sr=8\n&0: .1\n&t: 11\n: osc pitch=C4+&0 tie=&t\n").unwrap_err();
     assert!(err.message.contains("tied"), "{}", err.message);
 }
 
 #[test]
 fn tie_uses_base36_truthiness_and_rejects_dot() {
     // Only `0` is false; `a` and `1` are true.
-    assert!(render("bpm=120 step=1b sr=8\n&0: 01\n&t: 0a\n: sine pitch=C4+&0 tie=&t\n").is_ok());
-    assert!(render("bpm=120 step=1b sr=8\n: sine tie=.\n").is_err());
+    assert!(render("bpm=120 step=1b sr=8\n&0: 01\n&t: 0a\n: osc pitch=C4+&0 tie=&t\n").is_ok());
+    assert!(render("bpm=120 step=1b sr=8\n: osc tie=.\n").is_err());
 }
 
 #[test]
 fn tied_rest_holds_the_preceding_pitch() {
     let held =
-        render_ok("bpm=120 step=1b sr=8\n&0: 0.2\n&t: 011\n: sine pitch=C4+&0 tie=&t amp=0.5\n");
+        render_ok("bpm=120 step=1b sr=8\n&0: 0.2\n&t: 011\n: osc pitch=C4+&0 tie=&t amp=0.5\n");
     let explicit =
-        render_ok("bpm=120 step=1b sr=8\n&0: 002\n&t: 011\n: sine pitch=C4+&0 tie=&t amp=0.5\n");
+        render_ok("bpm=120 step=1b sr=8\n&0: 002\n&t: 011\n: osc pitch=C4+&0 tie=&t amp=0.5\n");
     assert_eq!(held.samples, explicit.samples);
 }
 
@@ -136,7 +136,7 @@ fn tie_group_releases_at_the_final_note() {
     // lengthen the voice, which releases 1 beat after the final onset
     // (1.5 s at 8 Hz = 12 samples).
     let render = render_ok(
-        "bpm=120 step=1b sr=8\n&0: 012\n&t: 011\n&d: z11\n: sine pitch=C4+&0 tie=&t dur=1b*&d amp=0.5\n",
+        "bpm=120 step=1b sr=8\n&0: 012\n&t: 011\n&d: z11\n: osc pitch=C4+&0 tie=&t dur=1b*&d amp=0.5\n",
     );
     assert_eq!(render.samples.len(), 12);
 }
@@ -146,7 +146,7 @@ fn untied_rest_leaves_older_voices_untouched() {
     // Voice one releases at 1 s; the rest at 0.5 s must not stop it, and the
     // following untied note starts its own voice.
     let render = render_ok(
-        "bpm=120 step=1b sr=8\n&0: 0.1\n&t: 00\n: sine pitch=C4+&0 tie=&t dur=1s amp=0.5\n",
+        "bpm=120 step=1b sr=8\n&0: 0.1\n&t: 00\n: osc pitch=C4+&0 tie=&t dur=1s amp=0.5\n",
     );
     assert_eq!(render.samples.len(), 16);
     assert!(render.samples[4..8].iter().any(|&s| s != 0.0));
@@ -156,7 +156,7 @@ fn untied_rest_leaves_older_voices_untouched() {
 fn overlapping_voices_extend_the_buffer() {
     // Two untied notes, each with a 1 s duration, 0.5 s apart: the second
     // voice releases at 1.5 s (12 samples at 8 Hz).
-    let render = render_ok("bpm=120 step=1b sr=8\n&0: 01\n: sine pitch=C4+&0 dur=1s amp=0.5\n");
+    let render = render_ok("bpm=120 step=1b sr=8\n&0: 01\n: osc pitch=C4+&0 dur=1s amp=0.5\n");
     assert_eq!(render.samples.len(), 12);
 }
 
@@ -165,7 +165,7 @@ fn overlapping_voices_extend_the_buffer() {
 #[test]
 fn envelope_release_extends_the_pattern_buffer() {
     let render = render_ok(
-        "bpm=120 step=1b sr=8\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.5s:lin\n: sine pitch=C4 dur=0.25s amp=~env\n",
+        "bpm=120 step=1b sr=8\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.5s:lin\n: osc pitch=C4 dur=0.25s amp=~env\n",
     );
     // Logical end 0.5 s (4 samples); release tail to 0.75 s (6 samples).
     assert_eq!(render.samples.len(), 6);
@@ -173,7 +173,7 @@ fn envelope_release_extends_the_pattern_buffer() {
 
 /// A one-command score whose `env` declaration uses `params`.
 fn env_score(constructor: &str, params: &str) -> String {
-    format!("bpm=120 step=1b sr=8\n~env: {constructor} {params}\n: sine pitch=C4 amp=~env\n")
+    format!("bpm=120 step=1b sr=8\n~env: {constructor} {params}\n: osc pitch=C4 amp=~env\n")
 }
 
 #[test]
@@ -341,13 +341,13 @@ fn env_durations_and_sustain_are_checked() {
 #[test]
 fn env_declarations_expand_variables() {
     let per_param = render_ok(
-        "bpm=120 step=1b sr=8\n~env: env decay=$d sustain=$s release=$r\n: sine pitch=C4 d=0.1s s=0.5 r=0.2s amp=~env\n",
+        "bpm=120 step=1b sr=8\n~env: env decay=$d sustain=$s release=$r\n: d=0.1s s=0.5 r=0.2s | osc pitch=C4 amp=~env\n",
     );
     let whole = render_ok(
-        "bpm=120 step=1b sr=8\n~env: env $d sustain=0.5 release=0.2s\n: sine pitch=C4 d=decay=0.1s amp=~env\n",
+        "bpm=120 step=1b sr=8\n~env: env $d sustain=0.5 release=0.2s\n: d=decay=0.1s | osc pitch=C4 amp=~env\n",
     );
     let literal = render_ok(
-        "bpm=120 step=1b sr=8\n~env: env decay=0.1s sustain=0.5 release=0.2s\n: sine pitch=C4 amp=~env\n",
+        "bpm=120 step=1b sr=8\n~env: env decay=0.1s sustain=0.5 release=0.2s\n: osc pitch=C4 amp=~env\n",
     );
     assert_eq!(per_param.samples, literal.samples);
     assert_eq!(whole.samples, literal.samples);
@@ -358,7 +358,7 @@ fn env_signal_misuse_is_reported() {
     // Slide syntax on an env is an envelope/slide mix-up.
     for target in ["~e<C4", "~e>C4"] {
         let err = render(&format!(
-            "bpm=120 step=1b sr=8\n~e: env decay=0.1s\n: sine pitch={target} amp=0.5\n"
+            "bpm=120 step=1b sr=8\n~e: env decay=0.1s\n: osc pitch={target} amp=0.5\n"
         ))
         .unwrap_err();
         assert!(
@@ -377,7 +377,7 @@ fn env_signal_misuse_is_reported() {
 #[test]
 fn envelope_curves_and_scaling() {
     let render = render_ok(
-        "bpm=120 step=1b sr=8\n~env: adsr attack=0.5s:exp decay=0s:lin sustain=1 release=0.5s:exp\n: sine pitch=C4 amp=~env*0.5\n",
+        "bpm=120 step=1b sr=8\n~env: adsr attack=0.5s:exp decay=0s:lin sustain=1 release=0.5s:exp\n: osc pitch=C4 amp=~env*0.5\n",
     );
     assert_eq!(render.samples.len(), 8);
 }
@@ -385,10 +385,10 @@ fn envelope_curves_and_scaling() {
 #[test]
 fn envelope_scalar_amplitude_is_multiplicative() {
     let full = render_ok(
-        "bpm=120 step=1b sr=8\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\n: sine pitch=C4 amp=~env\n",
+        "bpm=120 step=1b sr=8\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\n: osc pitch=C4 amp=~env\n",
     );
     let scaled = render_ok(
-        "bpm=120 step=1b sr=8\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\n: sine pitch=C4 amp=~env*0.5\n",
+        "bpm=120 step=1b sr=8\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\n: osc pitch=C4 amp=~env*0.5\n",
     );
     for (a, b) in full.samples.iter().zip(scaled.samples.iter()) {
         assert!((a * 0.5 - b).abs() < 1e-9);
@@ -400,7 +400,7 @@ fn independent_voices_do_not_share_envelope_state() {
     // The second voice starts its own attack; it is not continuing the
     // first voice's envelope.
     let render = render_ok(
-        "bpm=120 step=1b sr=8\n~env: adsr attack=0.5s:lin decay=0s:lin sustain=1 release=0s:lin\n&0: 01\n: sine pitch=C4+&0 amp=~env\n",
+        "bpm=120 step=1b sr=8\n~env: adsr attack=0.5s:lin decay=0s:lin sustain=1 release=0s:lin\n&0: 01\n: osc pitch=C4+&0 amp=~env\n",
     );
     assert_eq!(render.samples.len(), 8);
 }
@@ -410,15 +410,15 @@ fn independent_voices_do_not_share_envelope_state() {
 #[test]
 fn first_note_resolves_a_slide_target_directly() {
     let render =
-        render_ok("bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n: sine pitch=~s<C4 amp=0.5\n");
-    let plain = render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n");
+        render_ok("bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n: osc pitch=~s<C4 amp=0.5\n");
+    let plain = render_ok("bpm=120 step=1b sr=8\n: osc pitch=C4 amp=0.5\n");
     assert_eq!(render.samples, plain.samples);
 }
 
 #[test]
 fn arriving_slide_reaches_the_target_at_its_onset() {
     let slid = render_ok(
-        "bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n&0: 05\n&t: 01\n: sine pitch=~s<C4+&0 tie=&t amp=0.5\n",
+        "bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n&0: 05\n&t: 01\n: osc pitch=~s<C4+&0 tie=&t amp=0.5\n",
     );
     assert_eq!(slid.samples.len(), 8);
 }
@@ -427,7 +427,7 @@ fn arriving_slide_reaches_the_target_at_its_onset() {
 fn arriving_slide_must_fit_before_its_onset() {
     // A 1 s slide cannot fit in a 0.5 s step.
     let err = render(
-        "bpm=120 step=1b sr=8\n~s: slide dur=1s:lin\n&0: 05\n&t: 01\n: sine pitch=~s<C4+&0 tie=&t amp=0.5\n",
+        "bpm=120 step=1b sr=8\n~s: slide dur=1s:lin\n&0: 05\n&t: 01\n: osc pitch=~s<C4+&0 tie=&t amp=0.5\n",
     )
     .unwrap_err();
     assert!(err.message.contains("arriving"), "{}", err.message);
@@ -436,7 +436,7 @@ fn arriving_slide_must_fit_before_its_onset() {
 #[test]
 fn departing_slide_starts_at_its_onset() {
     let slid = render_ok(
-        "bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n&0: 05\n&t: 01\n: sine pitch=~s>C4+&0 tie=&t amp=0.5\n",
+        "bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n&0: 05\n&t: 01\n: osc pitch=~s>C4+&0 tie=&t amp=0.5\n",
     );
     assert_eq!(slid.samples.len(), 8);
 }
@@ -444,7 +444,7 @@ fn departing_slide_starts_at_its_onset() {
 #[test]
 fn departing_slide_cannot_cross_the_next_onset() {
     let err = render(
-        "bpm=120 step=1b sr=8\n~s: slide dur=1s:lin\n&0: 050\n&t: 011\n: sine pitch=~s>C4+&0 tie=&t amp=0.5\n",
+        "bpm=120 step=1b sr=8\n~s: slide dur=1s:lin\n&0: 050\n&t: 011\n: osc pitch=~s>C4+&0 tie=&t amp=0.5\n",
     )
     .unwrap_err();
     assert!(err.message.contains("departing"), "{}", err.message);
@@ -453,7 +453,7 @@ fn departing_slide_cannot_cross_the_next_onset() {
 #[test]
 fn compound_slide_targets_are_accepted() {
     assert!(render(
-        "bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n&0: 05\n&t: 01\n&g: 11\n: sine pitch=~s<(&g+&0) tie=&t amp=0.5\n"
+        "bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n&0: 05\n&t: 01\n&g: 11\n: osc pitch=~s<(&g+&0) tie=&t amp=0.5\n"
     )
     .is_ok());
 }
@@ -461,7 +461,7 @@ fn compound_slide_targets_are_accepted() {
 #[test]
 fn slide_signals_work_for_amp() {
     assert!(render(
-        "bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n&0: z0\n&t: 01\n: sine amp=~s>0.5 tie=&t\n"
+        "bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n&0: z0\n&t: 01\n: osc amp=~s>0.5 tie=&t\n"
     )
     .is_ok());
 }
@@ -471,31 +471,31 @@ fn slide_signals_work_for_amp() {
 #[test]
 fn signals_slots_and_variables_share_spellings() {
     let render = render_ok(
-        "bpm=120 step=1b sr=8\n&env: 0123\n~env2: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\nx=2\n: sine pitch=C4+&env transpose=$x amp=~env2\n",
+        "bpm=120 step=1b sr=8\n&env: 0123\n~env2: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\nx=2\n: osc pitch=C4+&env transpose=$x amp=~env2\n",
     );
     assert_eq!(render.samples.len(), 16);
 }
 
 #[test]
 fn undefined_signals_are_reported() {
-    let err = render("bpm=120 step=1b sr=8\n: sine amp=~missing\n").unwrap_err();
+    let err = render("bpm=120 step=1b sr=8\n: osc amp=~missing\n").unwrap_err();
     assert!(err.message.contains("undefined signal"), "{}", err.message);
 }
 
 #[test]
 fn envelope_and_slide_constructors_are_not_interchangeable() {
     assert!(render(
-        "bpm=120 step=1b sr=8\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\n: sine pitch=~env<C4 amp=0.5\n"
+        "bpm=120 step=1b sr=8\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\n: osc pitch=~env<C4 amp=0.5\n"
     )
     .is_err());
-    assert!(render("bpm=120 step=1b sr=8\n~s: slide dur=0.1s:lin\n: sine amp=~s\n").is_err());
+    assert!(render("bpm=120 step=1b sr=8\n~s: slide dur=0.1s:lin\n: osc amp=~s\n").is_err());
 }
 
 #[test]
 fn signal_declarations_are_dynamically_scoped() {
     // The envelope attack references a command-local variable.
     let render = render_ok(
-        "bpm=120 step=1b sr=8\n~env: adsr attack=$a decay=0s:lin sustain=1 release=0s:lin\n: sine pitch=C4 a=0.25s amp=~env\n",
+        "bpm=120 step=1b sr=8\n~env: adsr attack=$a decay=0s:lin sustain=1 release=0s:lin\n: a=0.25s | osc pitch=C4 amp=~env\n",
     );
     assert_eq!(render.samples.len(), 4);
 }
@@ -505,7 +505,7 @@ fn signal_declarations_are_dynamically_scoped() {
 #[test]
 fn pattern_duration_is_the_maximum_command_duration() {
     let render = render_ok(
-        "bpm=120 step=1b sr=8\n&0: 0123\n&1: 01\n: sine pitch=C4+&0 amp=0.2\n: sine pitch=C4+&1 amp=0.2\n\n: sine pitch=C4 amp=0.1\n",
+        "bpm=120 step=1b sr=8\n&0: 0123\n&1: 01\n: osc pitch=C4+&0 amp=0.2\n: osc pitch=C4+&1 amp=0.2\n\n: osc pitch=C4 amp=0.1\n",
     );
     assert_eq!(render.samples.len(), 20);
 }
@@ -515,7 +515,7 @@ fn fill_stops_at_the_logical_end_not_the_tail() {
     // A one-step line fills to the four-step pattern end; its envelope tail
     // must not cause extra fill notes.
     let render = render_ok(
-        "bpm=120 step=1b sr=8\n~env: adsr attack=0s:lin decay=0s:lin sustain=0.5 release=0.25s:lin\n&0: 0123\n: sine pitch=C4+&0 amp=0.1\n: sine pitch=C3 amp=~env\n",
+        "bpm=120 step=1b sr=8\n~env: adsr attack=0s:lin decay=0s:lin sustain=0.5 release=0.25s:lin\n&0: 0123\n: osc pitch=C4+&0 amp=0.1\n: osc pitch=C3 amp=~env\n",
     );
     // Logical end 2 s (16 samples); tail to 2.25 s (18 samples).
     assert_eq!(render.samples.len(), 18);
@@ -524,7 +524,7 @@ fn fill_stops_at_the_logical_end_not_the_tail() {
 #[test]
 fn pattern_tails_overlap_the_next_pattern_without_moving_it() {
     let render = render_ok(
-        "bpm=120 step=1b sr=8\n: sine pitch=C4 dur=1.5s amp=0.25\n\n: sine pitch=C4 amp=0.25\n",
+        "bpm=120 step=1b sr=8\n: osc pitch=C4 dur=1.5s amp=0.25\n\n: osc pitch=C4 amp=0.25\n",
     );
     // First pattern logical end 0.5 s, tail to 1.5 s; second starts at 0.5 s.
     assert_eq!(render.samples.len(), 12);
@@ -534,10 +534,10 @@ fn pattern_tails_overlap_the_next_pattern_without_moving_it() {
 #[test]
 fn shorter_command_cycles_to_fill_the_pattern() {
     let cycled = render_ok(
-        "bpm=120 step=1b sr=8\n&0: 0123\n: sine pitch=C4+&0 amp=0.25\n: sine pitch=G3 amp=0.25\n",
+        "bpm=120 step=1b sr=8\n&0: 0123\n: osc pitch=C4+&0 amp=0.25\n: osc pitch=G3 amp=0.25\n",
     );
     let explicit = render_ok(
-        "bpm=120 step=1b sr=8\n&0: 0123\n&1: 0000\n: sine pitch=C4+&0 amp=0.25\n: sine pitch=G3+&1 amp=0.25\n",
+        "bpm=120 step=1b sr=8\n&0: 0123\n&1: 0000\n: osc pitch=C4+&0 amp=0.25\n: osc pitch=G3+&1 amp=0.25\n",
     );
     assert_eq!(cycled.samples.len(), 16);
     // The cycled line repeats its one note; the phase resets each note, so
@@ -550,41 +550,43 @@ fn shorter_command_cycles_to_fill_the_pattern() {
 
 #[test]
 fn global_variables_are_dynamically_evaluated_at_use() {
-    let dynamic = render_ok("x=1 y=$x x=2\n: sine pitch=C4 transpose=$y amp=0.5\n");
-    let expected = render_ok(": sine pitch=C4 transpose=2 amp=0.5\n");
+    let dynamic = render_ok("x=1 y=$x x=2\n: osc pitch=C4 transpose=$y amp=0.5\n");
+    let expected = render_ok(": osc pitch=C4 transpose=2 amp=0.5\n");
     assert_eq!(dynamic.samples, expected.samples);
 }
 
 #[test]
 fn variables_and_slots_share_spellings_but_not_namespaces() {
     let render =
-        render_ok("bpm=120 step=1b sr=8\nx=7\n&x: 0123\n: sine pitch=C4+&x transpose=$x amp=0.5\n");
+        render_ok("bpm=120 step=1b sr=8\nx=7\n&x: 0123\n: osc pitch=C4+&x transpose=$x amp=0.5\n");
     assert_eq!(render.samples.len(), 16);
 }
 
 #[test]
 fn command_local_overrides_shadow_globals() {
-    let overridden = render_ok("amp=0.8\n: sine pitch=C4 amp=$amp/2\n");
-    let expected = render_ok(": sine pitch=C4 amp=0.4\n");
-    assert_eq!(overridden.samples, expected.samples);
+    let shadowed = render_ok("amp=0.8\n: amp=$amp/2 | osc pitch=C4 | gain\n");
+    let osc_read = render_ok("amp=0.8\n: osc pitch=C4 amp=$amp/2\n");
+    let expected = render_ok(": osc pitch=C4 amp=0.4\n");
+    assert_eq!(shadowed.samples, expected.samples);
+    assert_eq!(osc_read.samples, expected.samples);
 }
 
 #[test]
 fn undefined_and_circular_variables_are_reported_with_a_backtrace() {
-    let err = render("a=$b\nb=$c\n: sine transpose=$a\n").unwrap_err();
+    let err = render("a=$b\nb=$c\n: osc transpose=$a\n").unwrap_err();
     assert!(err.message.contains("undefined variable '$c'"));
     assert!(err.message.contains("$a"));
-    let err = render("a=$b\nb=$a\n: sine transpose=$a\n").unwrap_err();
+    let err = render("a=$b\nb=$a\n: osc transpose=$a\n").unwrap_err();
     assert!(err.message.contains("circular"));
 }
 
 #[test]
 fn dotted_variable_and_slot_names_work() {
     let dotted = render_ok(
-        "bpm=120 step=1b sr=8\no2.wave=3\n&mel.ody: 0123\n: sine pitch=C4+&mel.ody transpose=$o2.wave amp=0.5\n",
+        "bpm=120 step=1b sr=8\no2.wave=3\n&mel.ody: 0123\n: osc pitch=C4+&mel.ody transpose=$o2.wave amp=0.5\n",
     );
     let flat = render_ok(
-        "bpm=120 step=1b sr=8\no2wave=3\n&melody: 0123\n: sine pitch=C4+&melody transpose=$o2wave amp=0.5\n",
+        "bpm=120 step=1b sr=8\no2wave=3\n&melody: 0123\n: osc pitch=C4+&melody transpose=$o2wave amp=0.5\n",
     );
     assert_eq!(dotted.samples, flat.samples);
 }
@@ -592,45 +594,45 @@ fn dotted_variable_and_slot_names_work() {
 #[test]
 fn subtraction_does_not_swallow_a_preceding_identifier() {
     // `$x-12` is `($x) - 12`, not an undefined dotted name `x-12`.
-    let subtract = render_ok("x=60\n: sine pitch=C4 transpose=$x-12 amp=0.5\n");
-    let literal = render_ok(": sine pitch=C4 transpose=48 amp=0.5\n");
+    let subtract = render_ok("x=60\n: osc pitch=C4 transpose=$x-12 amp=0.5\n");
+    let literal = render_ok(": osc pitch=C4 transpose=48 amp=0.5\n");
     assert_eq!(subtract.samples, literal.samples);
 }
 
 #[test]
 fn braced_expansion_matches_plain_expansion() {
-    let braced = render_ok("x=5\n: sine pitch=C4 transpose=${x} amp=0.5\n");
-    let plain = render_ok("x=5\n: sine pitch=C4 transpose=$x amp=0.5\n");
+    let braced = render_ok("x=5\n: osc pitch=C4 transpose=${x} amp=0.5\n");
+    let plain = render_ok("x=5\n: osc pitch=C4 transpose=$x amp=0.5\n");
     assert_eq!(braced.samples, plain.samples);
 }
 
 #[test]
 fn braced_defaults_apply_only_when_unbound_and_stay_lazy() {
     // Unbound: the default is used.
-    let defaulted = render_ok(": sine pitch=C4 transpose=${missing=3} amp=0.5\n");
-    let literal = render_ok(": sine pitch=C4 transpose=3 amp=0.5\n");
+    let defaulted = render_ok(": osc pitch=C4 transpose=${missing=3} amp=0.5\n");
+    let literal = render_ok(": osc pitch=C4 transpose=3 amp=0.5\n");
     assert_eq!(defaulted.samples, literal.samples);
     // Bound: the default is not evaluated, so an undefined reference in it
     // is harmless.
-    let bound = render_ok("x=5\n: sine pitch=C4 transpose=${x=$undefined} amp=0.5\n");
-    let literal5 = render_ok(": sine pitch=C4 transpose=5 amp=0.5\n");
+    let bound = render_ok("x=5\n: osc pitch=C4 transpose=${x=$undefined} amp=0.5\n");
+    let literal5 = render_ok(": osc pitch=C4 transpose=5 amp=0.5\n");
     assert_eq!(bound.samples, literal5.samples);
 }
 
 #[test]
 fn braced_defaults_nest() {
-    let nested = render_ok(": sine pitch=C4 transpose=${a=${b=7}} amp=0.5\n");
-    let literal = render_ok(": sine pitch=C4 transpose=7 amp=0.5\n");
+    let nested = render_ok(": osc pitch=C4 transpose=${a=${b=7}} amp=0.5\n");
+    let literal = render_ok(": osc pitch=C4 transpose=7 amp=0.5\n");
     assert_eq!(nested.samples, literal.samples);
 }
 
 #[test]
 fn malformed_braced_expansions_are_reported() {
     for source in [
-        ": sine pitch=C4 transpose=${} amp=0.5\n",
-        ": sine pitch=C4 transpose=${=1} amp=0.5\n",
-        ": sine pitch=C4 transpose=${a=} amp=0.5\n",
-        ": sine pitch=C4 transpose=${a amp=0.5\n",
+        ": osc pitch=C4 transpose=${} amp=0.5\n",
+        ": osc pitch=C4 transpose=${=1} amp=0.5\n",
+        ": osc pitch=C4 transpose=${a=} amp=0.5\n",
+        ": osc pitch=C4 transpose=${a amp=0.5\n",
     ] {
         assert!(render(source).is_err(), "source {source:?}");
     }
@@ -639,25 +641,25 @@ fn malformed_braced_expansions_are_reported() {
 #[test]
 fn lfo_signals_render_and_validate_arguments() {
     let sine = render_ok(
-        "bpm=120 sr=8000\n~lfo1: lfo shape=sine rate=2hz\n: sine pitch=C4 amp=0.5 transpose=~lfo1\n",
+        "bpm=120 sr=8000\n~lfo1: lfo shape=sine rate=2hz\n: osc pitch=C4 amp=0.5 transpose=~lfo1\n",
     );
     assert!(sine.samples.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
     // `period` in beats and milliseconds both work.
-    assert!(render("~l: lfo shape=tri period=1/2b\n: sine amp=0.5 transpose=~l\n").is_ok());
-    assert!(render("~l: lfo shape=saw period=10ms\n: sine amp=0.5 transpose=~l\n").is_ok());
+    assert!(render("~l: lfo shape=tri period=1/2b\n: osc amp=0.5 transpose=~l\n").is_ok());
+    assert!(render("~l: lfo shape=saw period=10ms\n: osc amp=0.5 transpose=~l\n").is_ok());
     // Exactly one of rate/period.
-    assert!(render("~l: lfo shape=sine rate=2 period=1b\n: sine transpose=~l\n").is_err());
-    assert!(render("~l: lfo shape=sine\n: sine transpose=~l\n").is_err());
+    assert!(render("~l: lfo shape=sine rate=2 period=1b\n: osc transpose=~l\n").is_err());
+    assert!(render("~l: lfo shape=sine\n: osc transpose=~l\n").is_err());
     // Unknown/duplicate parameters, unknown shape, non-positive rate.
-    assert!(render("~l: lfo shape=wibble rate=1\n: sine transpose=~l\n").is_err());
-    assert!(render("~l: lfo shape=sine rate=1 nope=2\n: sine transpose=~l\n").is_err());
-    assert!(render("~l: lfo shape=sine rate=1 rate=2\n: sine transpose=~l\n").is_err());
-    assert!(render("~l: lfo shape=sine rate=0\n: sine transpose=~l\n").is_err());
+    assert!(render("~l: lfo shape=wibble rate=1\n: osc transpose=~l\n").is_err());
+    assert!(render("~l: lfo shape=sine rate=1 nope=2\n: osc transpose=~l\n").is_err());
+    assert!(render("~l: lfo shape=sine rate=1 rate=2\n: osc transpose=~l\n").is_err());
+    assert!(render("~l: lfo shape=sine rate=0\n: osc transpose=~l\n").is_err());
     // Slots and signals are rejected inside lfo arguments.
-    assert!(render("&r: 1\n~l: lfo shape=sine rate=&r\n: sine transpose=~l\n").is_err());
-    assert!(render("~l: lfo shape=sine rate=~other\n: sine transpose=~l\n").is_err());
+    assert!(render("&r: 1\n~l: lfo shape=sine rate=&r\n: osc transpose=~l\n").is_err());
+    assert!(render("~l: lfo shape=sine rate=~other\n: osc transpose=~l\n").is_err());
     // Slide syntax on an lfo is a compile error.
-    assert!(render("~l: lfo shape=sine rate=1\n: sine transpose=~l<C4\n").is_err());
+    assert!(render("~l: lfo shape=sine rate=1\n: osc transpose=~l<C4\n").is_err());
 }
 
 #[test]
@@ -665,7 +667,7 @@ fn an_lfo_in_amp_does_not_extend_voice_lifetime() {
     // The command duration is a single step, so the rendered buffer is
     // exactly one step long even though the amp is an infinite LFO.
     let render =
-        render_ok("bpm=120 step=1b sr=8000\n~l: lfo shape=sine rate=1\n: sine pitch=C4 amp=~l\n");
+        render_ok("bpm=120 step=1b sr=8000\n~l: lfo shape=sine rate=1\n: osc pitch=C4 amp=~l\n");
     assert_eq!(render.samples.len(), 4000);
 }
 
@@ -674,28 +676,24 @@ fn free_lfo_is_continuous_across_patterns_and_resets_at_selection() {
     // Two sequential selected patterns with a free LFO: the second pattern's
     // first sample continues the LFO phase from the first pattern's length.
     let continuous = render_ok(
-        "bpm=120 step=1b sr=8\n~l: lfo shape=saw rate=1 sync=free\n: sine pitch=C4 amp=0.5 transpose=~l\n\n: sine pitch=C4 amp=0.5 transpose=~l\n",
+        "bpm=120 step=1b sr=8\n~l: lfo shape=saw rate=1 sync=free\n: osc pitch=C4 amp=0.5 transpose=~l\n\n: osc pitch=C4 amp=0.5 transpose=~l\n",
     );
     // A key-synced LFO restarts in the second pattern, so the two differ.
     let keyed = render_ok(
-        "bpm=120 step=1b sr=8\n~l: lfo shape=saw rate=1 sync=key\n: sine pitch=C4 amp=0.5 transpose=~l\n\n: sine pitch=C4 amp=0.5 transpose=~l\n",
+        "bpm=120 step=1b sr=8\n~l: lfo shape=saw rate=1 sync=key\n: osc pitch=C4 amp=0.5 transpose=~l\n\n: osc pitch=C4 amp=0.5 transpose=~l\n",
     );
     assert_ne!(continuous.samples, keyed.samples);
 }
 
 #[test]
-fn voice_blocks_match_the_builtin_sine() {
+fn voice_blocks_match_inline_osc() {
     // A one-oscillator block that applies `$amp` is sample-identical to
-    // `: sine`.
+    // `: osc`.
     let block = render_ok(
         "bpm=120 step=1b sr=8000\nblk:\nosc wave=sine pitch=$pitch\ngain level=$amp\n\n: blk pitch=C4 amp=0.5\n",
     );
-    let sine = render_ok("bpm=120 step=1b sr=8000\n: sine pitch=C4 amp=0.5\n");
-    assert_eq!(block.samples.len(), sine.samples.len());
-    // Numerically equal up to phase-wrapping round-off.
-    for (a, b) in block.samples.iter().zip(sine.samples.iter()) {
-        assert!((a - b).abs() < 1e-9, "{a} vs {b}");
-    }
+    let inline = render_ok("bpm=120 step=1b sr=8000\n: osc pitch=C4 amp=0.5\n");
+    assert_eq!(block.samples, inline.samples);
 }
 
 #[test]
@@ -793,7 +791,7 @@ fn short_plucks_into_long_delays_ring_out_and_terminate() {
 #[test]
 fn a_bus_tail_rings_into_a_following_pattern() {
     let render = render(
-        "bpm=120 step=1b sr=8000 ch=1\nblk:\nosc wave=sine pitch=$pitch\ngain level=$amp\nbus tail=1s\ndelay type=stereo time=250ms feedback=0.6 mix=1.0\n\n: blk pitch=C4 dur=50ms amp=0.5\n\n: sine pitch=G4 amp=0.5\n",
+        "bpm=120 step=1b sr=8000 ch=1\nblk:\nosc wave=sine pitch=$pitch\ngain level=$amp\nbus tail=1s\ndelay type=stereo time=250ms feedback=0.6 mix=1.0\n\n: blk pitch=C4 dur=50ms amp=0.5\n\n: osc pitch=G4 amp=0.5\n",
     )
     .unwrap();
     // The second 0.5 s pattern starts at sample 4000; the first pattern's
@@ -805,14 +803,31 @@ fn a_bus_tail_rings_into_a_following_pattern() {
 fn unknown_command_names_are_reported_at_the_command() {
     // The parser accepts any identifier; the evaluator reports an unknown
     // one. A block defined inside an open pattern is also rejected.
-    let err = render(": sinex\n").unwrap_err();
+    let err = render(": oscx\n").unwrap_err();
     assert!(
-        err.message.contains("unknown command 'sinex'"),
+        err.message.contains("unknown command 'oscx'"),
         "{}",
         err.message
     );
-    let err = render(": sine\nfoo:\nosc\n").unwrap_err();
+    let err = render(": osc\nfoo:\nosc\n").unwrap_err();
     assert!(err.message.contains("before a pattern"), "{}", err.message);
+}
+
+#[test]
+fn sine_is_no_longer_a_builtin_command() {
+    // `sine` is an ordinary identifier now: `: sine` is an unknown command
+    // unless the user defines a `sine:` block.
+    let err = render("bpm=120 step=1b sr=8\n: sine pitch=C4\n").unwrap_err();
+    assert!(
+        err.message.contains("unknown command 'sine'"),
+        "{}",
+        err.message
+    );
+    let block = render_ok(
+        "bpm=120 step=1b sr=8\nsine:\nosc pitch=$pitch amp=$amp\n\n: sine pitch=C4 amp=0.5\n",
+    );
+    let osc = render_ok("bpm=120 step=1b sr=8\n: osc pitch=C4 amp=0.5\n");
+    assert_eq!(block.samples, osc.samples);
 }
 
 #[test]
@@ -960,15 +975,15 @@ chorus voices=2 delay=10ms depth=0.25 rate=0.4 feedback=0.1 level=0.25
 
 #[test]
 fn local_only_and_global_only_policies_are_enforced() {
-    assert!(render("pitch=C4\n: sine\n").is_err());
-    assert!(render(": sine sr=8000\n").is_err());
-    assert!(render("tie=1\n: sine\n").is_err());
-    assert!(render("amp=0.5\n: sine amp=$amp\n").is_ok());
+    assert!(render("pitch=C4\n: osc\n").is_err());
+    assert!(render(": osc sr=8000\n").is_err());
+    assert!(render("tie=1\n: osc\n").is_err());
+    assert!(render("amp=0.5\n: osc amp=$amp\n").is_ok());
 }
 
 #[test]
 fn sequence_arithmetic_is_element_wise_and_broadcast() {
-    let render = render_ok("bpm=120 step=1b sr=8\n&levels: z0\n: sine pitch=C4 amp=&levels/2\n");
+    let render = render_ok("bpm=120 step=1b sr=8\n&levels: z0\n: osc pitch=C4 amp=&levels/2\n");
     assert_eq!(render.samples.len(), 8);
     assert!(render.samples[..4].iter().any(|&s| s != 0.0));
     assert!(render.samples[4..].iter().all(|&s| s == 0.0));
@@ -977,42 +992,42 @@ fn sequence_arithmetic_is_element_wise_and_broadcast() {
 #[test]
 fn pre_selection_audio_is_discarded() {
     assert_selection(
-        "bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n\n: sine pitch=D4 amp=0.5\n/\n: sine pitch=E4 amp=0.5\n",
-        "bpm=120 step=1b sr=8\n: sine pitch=E4 amp=0.5\n",
+        "bpm=120 step=1b sr=8\n: osc pitch=C4 amp=0.5\n\n: osc pitch=D4 amp=0.5\n/\n: osc pitch=E4 amp=0.5\n",
+        "bpm=120 step=1b sr=8\n: osc pitch=E4 amp=0.5\n",
     );
 }
 
 #[test]
 fn selected_patterns_keep_sequential_placement() {
     assert_selection(
-        "bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n/\n: sine pitch=C4 amp=0.5\n\n: sine pitch=G4 amp=0.5\n",
-        "bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n\n: sine pitch=G4 amp=0.5\n",
+        "bpm=120 step=1b sr=8\n: osc pitch=C4 amp=0.5\n/\n: osc pitch=C4 amp=0.5\n\n: osc pitch=G4 amp=0.5\n",
+        "bpm=120 step=1b sr=8\n: osc pitch=C4 amp=0.5\n\n: osc pitch=G4 amp=0.5\n",
     );
 }
 
 #[test]
 fn errors_inside_the_selection_still_fail() {
-    let err = render("bpm=120 step=1b sr=8\n/\n: sine pitch=C4+&missing\n").unwrap_err();
+    let err = render("bpm=120 step=1b sr=8\n/\n: osc pitch=C4+&missing\n").unwrap_err();
     assert_eq!(err.line, Some(3));
 }
 
 #[test]
 fn out_of_range_mix_is_rejected() {
-    let err = render("bpm=120 step=1b\n: sine amp=2\n").unwrap_err();
+    let err = render("bpm=120 step=1b\n: osc amp=2\n").unwrap_err();
     assert!(err.message.contains("out of range"));
 }
 
 #[test]
 fn line_continuation_works_end_to_end() {
     let continued =
-        render_ok("bpm=120 step=1b sr=8\n&0: 0123\n: sine pitch=C4+&0 \\\n       amp=0.25\n");
-    let plain = render_ok("bpm=120 step=1b sr=8\n&0: 0123\n: sine pitch=C4+&0 amp=0.25\n");
+        render_ok("bpm=120 step=1b sr=8\n&0: 0123\n: osc pitch=C4+&0 \\\n       amp=0.25\n");
+    let plain = render_ok("bpm=120 step=1b sr=8\n&0: 0123\n: osc pitch=C4+&0 amp=0.25\n");
     assert_eq!(continued.samples, plain.samples);
 }
 
 #[test]
 fn dangling_continuation_fails_with_a_line() {
-    let err = render("bpm=120 step=1b sr=8\n: sine amp=0.5 \\\n").unwrap_err();
+    let err = render("bpm=120 step=1b sr=8\n: osc amp=0.5 \\\n").unwrap_err();
     assert_eq!(err.line, Some(2));
 }
 
@@ -1032,18 +1047,18 @@ fn non_modulatable_builtins_reject_signals() {
     // A signal reference is only meaningful for pitch, transpose, and amp;
     // using one on an unsupported parameter is a parse error.
     assert!(render(
-        "bpm=120 step=1b sr=8\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\n: sine step=~env\n"
+        "bpm=120 step=1b sr=8\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\n: osc step=~env\n"
     )
     .is_err());
     assert!(render(
-        "bpm=120 step=1b sr=8\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\n: sine dur=~env\n"
+        "bpm=120 step=1b sr=8\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\n: osc dur=~env\n"
     )
     .is_err());
 }
 #[test]
 fn plan_example_groups_five_onsets_into_two_voices() {
     let render = render_ok(
-        "bpm=120\nstep=0.25s\nsr=48000\nch=2\n\n&melody: 02468\n&stepsizes: 11111\n&ties: 01101\n\n: sine pitch=C4+&melody \\\n       step=$step*&stepsizes \\\n       dur=0.3s \\\n       tie=&ties \\\n       amp=0.4\n",
+        "bpm=120\nstep=0.25s\nsr=48000\nch=2\n\n&melody: 02468\n&stepsizes: 11111\n&ties: 01101\n\n: osc pitch=C4+&melody \\\n       step=$step*&stepsizes \\\n       dur=0.3s \\\n       tie=&ties \\\n       amp=0.4\n",
     );
     assert_eq!(render.sample_rate, 48000);
     assert_eq!(render.channels, 2);
@@ -1055,34 +1070,34 @@ fn plan_example_groups_five_onsets_into_two_voices() {
 
 #[test]
 fn scalar_amp_without_an_envelope_stops_abruptly() {
-    let render = render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 dur=0.25s amp=0.5\n");
+    let render = render_ok("bpm=120 step=1b sr=8\n: osc pitch=C4 dur=0.25s amp=0.5\n");
     assert_eq!(render.samples.len(), 4);
     assert!(render.samples[2..].iter().all(|&s| s == 0.0));
 }
 
 #[test]
 fn step_dur_and_tie_sequences_set_the_note_count() {
-    let by_step = render_ok("bpm=120 sr=8\n&s: 1111\n: sine step=&s*1b amp=0.5\n");
+    let by_step = render_ok("bpm=120 sr=8\n&s: 1111\n: osc step=&s*1b amp=0.5\n");
     assert_eq!(by_step.samples.len(), 16);
-    let by_tie = render_ok("bpm=120 sr=8\n&t: 0000\n: sine step=1b tie=&t amp=0.5\n");
+    let by_tie = render_ok("bpm=120 sr=8\n&t: 0000\n: osc step=1b tie=&t amp=0.5\n");
     assert_eq!(by_tie.samples.len(), 16);
-    let by_dur = render_ok("bpm=120 sr=8\n&d: 1111\n: sine step=1b dur=1b*&d amp=0.5\n");
+    let by_dur = render_ok("bpm=120 sr=8\n&d: 1111\n: osc step=1b dur=1b*&d amp=0.5\n");
     assert_eq!(by_dur.samples.len(), 16);
 }
 
 #[test]
 fn later_untied_notes_resolve_slide_targets_directly() {
     let slid = render_ok(
-        "bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n&0: 05\n: sine pitch=~s<C4+&0 amp=0.5\n",
+        "bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n&0: 05\n: osc pitch=~s<C4+&0 amp=0.5\n",
     );
-    let plain = render_ok("bpm=120 step=1b sr=8\n&0: 05\n: sine pitch=C4+&0 amp=0.5\n");
+    let plain = render_ok("bpm=120 step=1b sr=8\n&0: 05\n: osc pitch=C4+&0 amp=0.5\n");
     assert_eq!(slid.samples, plain.samples);
 }
 
 #[test]
 fn tied_slide_targets_update_the_established_signal() {
     let render = render_ok(
-        "bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n&t0: 0\n&t: 01\n: sine pitch=~s<C4+&t0 tie=&t amp=0.5\n",
+        "bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n&t0: 0\n&t: 01\n: osc pitch=~s<C4+&t0 tie=&t amp=0.5\n",
     );
     assert_eq!(render.samples.len(), 8);
 }
@@ -1090,7 +1105,7 @@ fn tied_slide_targets_update_the_established_signal() {
 #[test]
 fn tied_scalar_controls_keep_phase_and_change_at_onsets() {
     let render =
-        render_ok("bpm=120 step=1b sr=8\n&0: 012\n&t: 011\n: sine pitch=C4+&0 tie=&t amp=0.5\n");
+        render_ok("bpm=120 step=1b sr=8\n&0: 012\n&t: 011\n: osc pitch=C4+&0 tie=&t amp=0.5\n");
     assert_eq!(render.samples.len(), 12);
     assert!(render.samples.iter().any(|&s| s != 0.0));
 }
@@ -1099,7 +1114,7 @@ fn tied_scalar_controls_keep_phase_and_change_at_onsets() {
 fn multiple_envelopes_are_supported_in_amp() {
     // Two envelopes can be combined; the voice lives to the longest release.
     let render = render_ok(
-        "bpm=120 step=1b sr=8\n~e1: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.2s:lin\n~e2: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.5s:lin\n: sine pitch=C4 dur=0.25s amp=~e1*~e2\n",
+        "bpm=120 step=1b sr=8\n~e1: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.2s:lin\n~e2: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.5s:lin\n: osc pitch=C4 dur=0.25s amp=~e1*~e2\n",
     );
     // gate 0.25 s + max release 0.5 s = 0.75 s at 8 Hz = 6 samples.
     assert_eq!(render.samples.len(), 6);
@@ -1109,11 +1124,11 @@ fn multiple_envelopes_are_supported_in_amp() {
 fn slides_coerce_for_both_modulatable_parameters() {
     // Pitch and amp both accept a slide signal with type coercion.
     assert!(render(
-        "bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n&0: 05\n&t: 01\n: sine pitch=~s<C4+&0 tie=&t amp=0.5\n"
+        "bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n&0: 05\n&t: 01\n: osc pitch=~s<C4+&0 tie=&t amp=0.5\n"
     )
     .is_ok());
     assert!(render(
-        "bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n&0: z0\n&t: 01\n: sine amp=~s>0.5 tie=&t\n"
+        "bpm=120 step=1b sr=8\n~s: slide dur=0.25s:lin\n&0: z0\n&t: 01\n: osc amp=~s>0.5 tie=&t\n"
     )
     .is_ok());
 }
@@ -1122,19 +1137,19 @@ fn slides_coerce_for_both_modulatable_parameters() {
 
 #[test]
 fn explicit_pitch_is_direct_midi() {
-    let named = render_ok("bpm=120 step=1b sr=8\n: sine pitch=C4 amp=0.5\n");
-    let numeric = render_ok("bpm=120 step=1b sr=8\n: sine pitch=60 amp=0.5\n");
+    let named = render_ok("bpm=120 step=1b sr=8\n: osc pitch=C4 amp=0.5\n");
+    let numeric = render_ok("bpm=120 step=1b sr=8\n: osc pitch=60 amp=0.5\n");
     assert_eq!(named.samples, numeric.samples);
     // `&0` is a base-36 MIDI value with no implicit A4 offset.
-    let slot = render_ok("bpm=120 step=1b sr=8\n&0: 0\n: sine pitch=&0 amp=0.5\n");
-    let zero = render_ok("bpm=120 step=1b sr=8\n: sine pitch=0 amp=0.5\n");
+    let slot = render_ok("bpm=120 step=1b sr=8\n&0: 0\n: osc pitch=&0 amp=0.5\n");
+    let zero = render_ok("bpm=120 step=1b sr=8\n: osc pitch=0 amp=0.5\n");
     assert_eq!(slot.samples, zero.samples);
 }
 
 #[test]
 fn omitted_pitch_defaults_to_a4() {
-    let omitted = render_ok("bpm=120 step=1b sr=8\n: sine amp=0.5\n");
-    let explicit = render_ok("bpm=120 step=1b sr=8\n: sine pitch=A4 amp=0.5\n");
+    let omitted = render_ok("bpm=120 step=1b sr=8\n: osc amp=0.5\n");
+    let explicit = render_ok("bpm=120 step=1b sr=8\n: osc pitch=A4 amp=0.5\n");
     assert_eq!(omitted.samples, explicit.samples);
 }
 
@@ -1143,12 +1158,12 @@ fn transpose_applies_to_degree_and_is_modulatable() {
     // Transposing a degree by 12 semitones equals raising the degree by one
     // octave (seven scale degrees in a major scale).
     let transposed =
-        render_ok("bpm=120 step=1b sr=8\n&0: 0\n: sine degree=&0 transpose=12 amp=0.4\n");
-    let raised = render_ok("bpm=120 step=1b sr=8\n&0: 0\n: sine degree=&0+7 amp=0.4\n");
+        render_ok("bpm=120 step=1b sr=8\n&0: 0\n: osc degree=&0 transpose=12 amp=0.4\n");
+    let raised = render_ok("bpm=120 step=1b sr=8\n&0: 0\n: osc degree=&0+7 amp=0.4\n");
     assert_eq!(transposed.samples, raised.samples);
     // An envelope may now drive transpose.
     assert!(render(
-        "bpm=120 step=1b sr=8\n~env: adsr attack=0.1s:lin decay=0s:lin sustain=1 release=0.1s:lin\n&0: 0123\n: sine degree=&0 transpose=~env*12 amp=0.4\n"
+        "bpm=120 step=1b sr=8\n~env: adsr attack=0.1s:lin decay=0s:lin sustain=1 release=0.1s:lin\n&0: 0123\n: osc degree=&0 transpose=~env*12 amp=0.4\n"
     )
     .is_ok());
 }
@@ -1158,12 +1173,12 @@ fn transpose_applies_to_degree_and_is_modulatable() {
 #[test]
 fn voice_lifetime_is_gate_plus_max_release() {
     let sum = render_ok(
-        "bpm=120 step=1b sr=8\n~e1: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.2s:lin\n~e2: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.5s:lin\n: sine pitch=C4 dur=0.25s amp=(~e1+~e2)*0.4\n",
+        "bpm=120 step=1b sr=8\n~e1: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.2s:lin\n~e2: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.5s:lin\n: osc pitch=C4 dur=0.25s amp=(~e1+~e2)*0.4\n",
     );
     assert_eq!(sum.samples.len(), 6);
     // gate 0.25 s + release 0.4 s = 0.65 s, which rounds to 5 samples.
     let scaled = render_ok(
-        "bpm=120 step=1b sr=8\n~e1: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.4s:lin\n: sine pitch=C4 dur=0.25s amp=0.1+~e1*0.4\n",
+        "bpm=120 step=1b sr=8\n~e1: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.4s:lin\n: osc pitch=C4 dur=0.25s amp=0.1+~e1*0.4\n",
     );
     assert_eq!(scaled.samples.len(), 5);
 }
@@ -1171,14 +1186,14 @@ fn voice_lifetime_is_gate_plus_max_release() {
 #[test]
 fn pitch_envelopes_do_not_extend_the_voice_by_themselves() {
     let plain = render_ok(
-        "bpm=120 step=1b sr=8\n~env: adsr attack=0.1s:lin decay=0s:lin sustain=1 release=0.5s:lin\n: sine pitch=C4+~env*12 amp=0.5\n",
+        "bpm=120 step=1b sr=8\n~env: adsr attack=0.1s:lin decay=0s:lin sustain=1 release=0.5s:lin\n: osc pitch=C4+~env*12 amp=0.5\n",
     );
     // Logical end 0.5 s (4 samples); the pitch envelope must not extend it.
     assert_eq!(plain.samples.len(), 4);
     // With an amp envelope, the pitch envelope keeps evaluating through the
     // release tail.
     let extended = render_ok(
-        "bpm=120 step=1b sr=8\n~env: adsr attack=0.1s:lin decay=0s:lin sustain=1 release=0.5s:lin\n~amp: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.5s:lin\n: sine pitch=C4+~env*12 amp=~amp\n",
+        "bpm=120 step=1b sr=8\n~env: adsr attack=0.1s:lin decay=0s:lin sustain=1 release=0.5s:lin\n~amp: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.5s:lin\n: osc pitch=C4+~env*12 amp=~amp\n",
     );
     assert_eq!(extended.samples.len(), 8);
 }
@@ -1188,14 +1203,14 @@ fn one_shot_envelope_longer_than_gate_extends_the_buffer() {
     // Logical step 0.1 s; a one-shot decay of 0.5 s rings the voice out to
     // 0.5 s (4 samples), past the logical end.
     let render =
-        render_ok("bpm=120 step=0.1s sr=8\n~pluck: env decay=0.5s\n: sine pitch=C4 amp=~pluck\n");
+        render_ok("bpm=120 step=0.1s sr=8\n~pluck: env decay=0.5s\n: osc pitch=C4 amp=~pluck\n");
     assert_eq!(render.samples.len(), 4);
     assert!(render.samples.iter().any(|&s| s != 0.0));
 
     // A tiny positive `dur` rounds the gate to zero samples but still rings
     // out to the one-shot duration.
     let tiny = render_ok(
-        "bpm=120 step=0.1s sr=8\n~pluck: env decay=0.5s\n: sine pitch=C4 dur=0.01s amp=~pluck\n",
+        "bpm=120 step=0.1s sr=8\n~pluck: env decay=0.5s\n: osc pitch=C4 dur=0.01s amp=~pluck\n",
     );
     assert_eq!(tiny.samples.len(), 4);
 }
@@ -1205,7 +1220,7 @@ fn one_shot_envelope_shorter_than_gate_keeps_the_voice_alive() {
     // A 0.2 s one-shot inside a 1 s gate stays until the gate, silent
     // after the one-shot finishes.
     let render = render_ok(
-        "bpm=120 step=0.1s sr=8\n~pluck: env decay=0.2s\n: sine pitch=C4 dur=1s amp=~pluck\n",
+        "bpm=120 step=0.1s sr=8\n~pluck: env decay=0.2s\n: osc pitch=C4 dur=1s amp=~pluck\n",
     );
     assert_eq!(render.samples.len(), 8);
     assert!(
@@ -1220,7 +1235,7 @@ fn mixed_one_shot_and_gated_envelopes_extend_to_the_maximum() {
     // Gate 0.1 s; one-shot 0.5 s; gated 0.1 + 0.25 s. The voice lives until
     // the maximum, 0.5 s (4 samples).
     let render = render_ok(
-        "bpm=120 step=0.1s sr=8\n~pluck: env decay=0.5s\n~pad: env decay=0.1s sustain=0.5 release=0.25s\n: sine pitch=C4 amp=(~pluck+~pad)*0.4\n",
+        "bpm=120 step=0.1s sr=8\n~pluck: env decay=0.5s\n~pad: env decay=0.1s sustain=0.5 release=0.25s\n: osc pitch=C4 amp=(~pluck+~pad)*0.4\n",
     );
     assert_eq!(render.samples.len(), 4);
 }
@@ -1253,7 +1268,7 @@ fn one_shot_amp_in_a_block_gain_extends_the_voice() {
 fn one_shot_envelope_outside_amp_does_not_extend_the_voice() {
     for param in ["pitch=C4+~pluck*12", "transpose=~pluck*12"] {
         let render = render_ok(&format!(
-            "bpm=120 step=0.1s sr=8\n~pluck: env decay=0.5s\n: sine {param} amp=0.5\n"
+            "bpm=120 step=0.1s sr=8\n~pluck: env decay=0.5s\n: osc {param} amp=0.5\n"
         ));
         assert_eq!(render.samples.len(), 1, "{param}");
     }
@@ -1264,10 +1279,10 @@ fn tied_notes_do_not_retrigger_a_one_shot_envelope() {
     // Two tied notes over 1 s; the one-shot triggers once at the first
     // onset and matches a single 1 s note sample-for-sample.
     let tied = render_ok(
-        "bpm=120 step=0.5s sr=8\n~pluck: env decay=1s\n&t: 01\n: sine pitch=C4 tie=&t amp=~pluck\n",
+        "bpm=120 step=0.5s sr=8\n~pluck: env decay=1s\n&t: 01\n: osc pitch=C4 tie=&t amp=~pluck\n",
     );
     let single = render_ok(
-        "bpm=120 step=0.5s sr=8\n~pluck: env decay=1s\n: sine pitch=C4 dur=1s amp=~pluck\n",
+        "bpm=120 step=0.5s sr=8\n~pluck: env decay=1s\n: osc pitch=C4 dur=1s amp=~pluck\n",
     );
     assert_eq!(tied.samples.len(), 8);
     assert_eq!(tied.samples, single.samples);
@@ -1275,7 +1290,7 @@ fn tied_notes_do_not_retrigger_a_one_shot_envelope() {
     // A shorter 0.5 s one-shot finishes before the tied onset and stays
     // silent across the second note rather than retriggering.
     let short = render_ok(
-        "bpm=120 step=0.5s sr=8\n~pluck: env decay=0.5s\n&t: 01\n: sine pitch=C4 tie=&t amp=~pluck\n",
+        "bpm=120 step=0.5s sr=8\n~pluck: env decay=0.5s\n&t: 01\n: osc pitch=C4 tie=&t amp=~pluck\n",
     );
     assert_eq!(short.samples.len(), 8);
     assert!(short.samples[..4].iter().any(|&s| s != 0.0));
@@ -1286,20 +1301,20 @@ fn tied_notes_do_not_retrigger_a_one_shot_envelope() {
 
 #[test]
 fn pure_scalar_division_by_zero_fails_eagerly() {
-    assert!(render("bpm=120 step=1b sr=8\n: sine pitch=. amp=1/0\n").is_err());
-    assert!(render("bpm=120 step=1b sr=8\n&rest: .\n: sine pitch=&rest+1/0 amp=0.5\n").is_err());
-    assert!(render("bpm=120 step=1b sr=8\n&zero: 0\n: sine pitch=. amp=&zero/&zero\n").is_err());
+    assert!(render("bpm=120 step=1b sr=8\n: osc pitch=. amp=1/0\n").is_err());
+    assert!(render("bpm=120 step=1b sr=8\n&rest: .\n: osc pitch=&rest+1/0 amp=0.5\n").is_err());
+    assert!(render("bpm=120 step=1b sr=8\n&zero: 0\n: osc pitch=. amp=&zero/&zero\n").is_err());
 }
 
 #[test]
 fn mixed_division_by_a_pure_zero_fails_eagerly() {
     let env = "~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin";
     assert!(render(&format!(
-        "bpm=120 step=1b sr=8\n{env}\n: sine pitch=C4 amp=~env/0\n"
+        "bpm=120 step=1b sr=8\n{env}\n: osc pitch=C4 amp=~env/0\n"
     ))
     .is_err());
     assert!(render(&format!(
-        "bpm=120 step=1b sr=8\n{env}\n&zero: 0\n: sine pitch=C4 amp=~env/&zero\n"
+        "bpm=120 step=1b sr=8\n{env}\n&zero: 0\n: osc pitch=C4 amp=~env/&zero\n"
     ))
     .is_err());
 }
@@ -1308,13 +1323,13 @@ fn mixed_division_by_a_pure_zero_fails_eagerly() {
 fn per_sample_division_by_zero_is_reported() {
     // The envelope starts at 0, so the division fails at sample 0.
     let err = render(
-        "bpm=120 step=1b sr=8\n~env: adsr attack=1s:lin decay=0s:lin sustain=1 release=0s:lin\n: sine pitch=C4 amp=0.5/~env\n",
+        "bpm=120 step=1b sr=8\n~env: adsr attack=1s:lin decay=0s:lin sustain=1 release=0s:lin\n: osc pitch=C4 amp=0.5/~env\n",
     )
     .unwrap_err();
     assert!(err.message.contains("division by zero"), "{}", err.message);
     // Keeping the denominator positive succeeds.
     assert!(render(
-        "bpm=120 step=1b sr=8\n~env: adsr attack=1s:lin decay=0s:lin sustain=1 release=0s:lin\n: sine pitch=C4 amp=0.5/(1+~env)\n"
+        "bpm=120 step=1b sr=8\n~env: adsr attack=1s:lin decay=0s:lin sustain=1 release=0s:lin\n: osc pitch=C4 amp=0.5/(1+~env)\n"
     )
     .is_ok());
 }
@@ -1325,12 +1340,12 @@ fn per_sample_division_by_zero_is_reported() {
 fn tied_rests_hold_each_parameter_independently() {
     // `&t` is a rest on the tied step, so transpose holds while pitch moves.
     assert!(render(
-        "bpm=120 step=1b sr=8\n&p: 05\n&t: 5.\n&ties: 01\n: sine pitch=C4+&p transpose=&t tie=&ties amp=0.4\n"
+        "bpm=120 step=1b sr=8\n&p: 05\n&t: 5.\n&ties: 01\n: osc pitch=C4+&p transpose=&t tie=&ties amp=0.4\n"
     )
     .is_ok());
     // `&p` is a rest on the tied step, so pitch holds while transpose moves.
     assert!(render(
-        "bpm=120 step=1b sr=8\n&p: 0.\n&t: 05\n&ties: 01\n: sine pitch=C4+&p transpose=&t tie=&ties amp=0.4\n"
+        "bpm=120 step=1b sr=8\n&p: 0.\n&t: 05\n&ties: 01\n: osc pitch=C4+&p transpose=&t tie=&ties amp=0.4\n"
     )
     .is_ok());
 }
@@ -1338,16 +1353,15 @@ fn tied_rests_hold_each_parameter_independently() {
 #[test]
 fn untied_transpose_or_pitch_rest_starts_no_voice() {
     // Both untied steps are rests, so the whole command is silent.
-    let render = render_ok(
-        "bpm=120 step=1b sr=8\n&p: 7.\n&t: .5\n: sine pitch=C4+&p transpose=&t amp=0.4\n",
-    );
+    let render =
+        render_ok("bpm=120 step=1b sr=8\n&p: 7.\n&t: .5\n: osc pitch=C4+&p transpose=&t amp=0.4\n");
     assert!(render.samples.iter().all(|&sample| sample == 0.0));
 }
 
 #[test]
 fn tied_rest_holds_slot_while_envelope_advances() {
     assert!(render(
-        "bpm=120 step=1b sr=8\n~env: adsr attack=0.1s:lin decay=0s:lin sustain=1 release=0.1s:lin\n&p: 0.\n&ties: 01\n: sine pitch=C4+&p+~env*12 tie=&ties dur=0.5s amp=0.4\n"
+        "bpm=120 step=1b sr=8\n~env: adsr attack=0.1s:lin decay=0s:lin sustain=1 release=0.1s:lin\n&p: 0.\n&ties: 01\n: osc pitch=C4+&p+~env*12 tie=&ties dur=0.5s amp=0.4\n"
     )
     .is_ok());
 }
@@ -1357,7 +1371,7 @@ fn tied_rest_holds_slot_while_envelope_advances() {
 #[test]
 fn multiple_slides_in_one_expression_are_independent() {
     assert!(render(
-        "bpm=120 step=1b sr=8\n~s1: slide dur=0.25s:lin\n~s2: slide dur=0.25s:lin\n&a: 05\n&b: 70\n&t: 01\n: sine pitch=~s1<&a+~s2<&b tie=&t amp=0.4\n"
+        "bpm=120 step=1b sr=8\n~s1: slide dur=0.25s:lin\n~s2: slide dur=0.25s:lin\n&a: 05\n&b: 70\n&t: 01\n: osc pitch=~s1<&a+~s2<&b tie=&t amp=0.4\n"
     )
     .is_ok());
 }
@@ -1365,8 +1379,8 @@ fn multiple_slides_in_one_expression_are_independent() {
 #[test]
 fn zero_gate_slide_holds_its_target_through_the_release_tail() {
     let prefix = "bpm=120 sr=8\n~amp: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.5s:lin\n~s: slide dur=0.1s:lin\n";
-    let slid = render_ok(&format!("{prefix}: sine step=0.01s pitch=~s<C4 amp=~amp\n"));
-    let scalar = render_ok(&format!("{prefix}: sine step=0.01s pitch=C4 amp=~amp\n"));
+    let slid = render_ok(&format!("{prefix}: osc step=0.01s pitch=~s<C4 amp=~amp\n"));
+    let scalar = render_ok(&format!("{prefix}: osc step=0.01s pitch=C4 amp=~amp\n"));
     assert_eq!(slid.samples, scalar.samples);
     assert!(slid.samples.iter().any(|&sample| sample != 0.0));
 }
@@ -1375,13 +1389,13 @@ fn zero_gate_slide_holds_its_target_through_the_release_tail() {
 
 #[test]
 fn note_literals_are_only_allowed_in_pitch() {
-    assert!(render("bpm=120 step=1b sr=8\n: sine amp=C4\n").is_err());
-    assert!(render("bpm=120 step=1b sr=8\n: sine transpose=C4\n").is_err());
+    assert!(render("bpm=120 step=1b sr=8\n: osc amp=C4\n").is_err());
+    assert!(render("bpm=120 step=1b sr=8\n: osc transpose=C4\n").is_err());
     let env = "~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin";
     for pitch in ["C4", "~env*12+C4", "C4-1", "C-4", "db3+~env*2"] {
         assert!(
             render(&format!(
-                "bpm=120 step=1b sr=8\n{env}\n: sine pitch={pitch} amp=0.2\n"
+                "bpm=120 step=1b sr=8\n{env}\n: osc pitch={pitch} amp=0.2\n"
             ))
             .is_ok(),
             "pitch={pitch}"
@@ -1393,18 +1407,18 @@ fn note_literals_are_only_allowed_in_pitch() {
 fn signal_kinds_are_validated() {
     // An envelope cannot take a slide operator, and a slide needs one.
     assert!(render(
-        "bpm=120 step=1b sr=8\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\n: sine pitch=~env<C4 amp=0.5\n"
+        "bpm=120 step=1b sr=8\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\n: osc pitch=~env<C4 amp=0.5\n"
     )
     .is_err());
     assert!(
-        render("bpm=120 step=1b sr=8\n~s: slide dur=0.1s:lin\n: sine pitch=~s amp=0.5\n").is_err()
+        render("bpm=120 step=1b sr=8\n~s: slide dur=0.1s:lin\n: osc pitch=~s amp=0.5\n").is_err()
     );
 }
 
 #[test]
 fn variables_expand_into_signal_expressions() {
     assert!(render(
-        "bpm=120 step=1b sr=8\n~env: adsr attack=0.1s:lin decay=0s:lin sustain=1 release=0.1s:lin\nmod=~env*12\n: sine pitch=C4+$mod amp=~env\n"
+        "bpm=120 step=1b sr=8\n~env: adsr attack=0.1s:lin decay=0s:lin sustain=1 release=0.1s:lin\nmod=~env*12\n: osc pitch=C4+$mod amp=~env\n"
     )
     .is_ok());
 }
@@ -1413,7 +1427,7 @@ fn variables_expand_into_signal_expressions() {
 fn signal_slots_participate_in_pattern_fill() {
     // `&vel` appears only inside `~env*&vel`, but still sets the note count.
     let render = render_ok(
-        "bpm=120 sr=8\n&vel: 0z\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\n: sine pitch=C4 amp=~env*&vel\n",
+        "bpm=120 sr=8\n&vel: 0z\n~env: adsr attack=0s:lin decay=0s:lin sustain=1 release=0s:lin\n: osc pitch=C4 amp=~env*&vel\n",
     );
     assert_eq!(render.samples.len(), 8);
 }
@@ -1639,9 +1653,9 @@ fn tap_suffix_parse_and_compile_errors() {
 
 #[test]
 fn routing_parse_and_compile_errors() {
-    assert!(render("sr=8000 ch=2\n: sine >>@a >>@b\n").is_err());
-    assert!(render("sr=8000 ch=2\n: sine >>@a*0.5\n").is_err());
-    let err = render("sr=8000 ch=2\n: sine >@a >@a\n").unwrap_err();
+    assert!(render("sr=8000 ch=2\n: osc >>@a >>@b\n").is_err());
+    assert!(render("sr=8000 ch=2\n: osc >>@a*0.5\n").is_err());
+    let err = render("sr=8000 ch=2\n: osc >@a >@a\n").unwrap_err();
     assert!(err.message.contains("duplicate send"), "{}", err.message);
     let err = render("blk:\n@master\ngain level=1\n\n: blk\n").unwrap_err();
     assert!(err.message.contains("@master"), "{}", err.message);
@@ -1650,7 +1664,7 @@ fn routing_parse_and_compile_errors() {
 #[test]
 fn buses_can_be_read_in_a_post_bus_section() {
     let out = render(
-        "sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C2 amp=0.5 >>@kick\n\nblk:\nosc pitch=$pitch\nbus\n@kick >>k\ngain level=0.2\n\n: blk pitch=C4 amp=1\n",
+        "sr=8000 ch=2 bpm=120 step=1b\n: osc pitch=C2 amp=0.5 >>@kick\n\nblk:\nosc pitch=$pitch\nbus\n@kick >>k\ngain level=0.2\n\n: blk pitch=C4 amp=1\n",
     );
     assert!(out.is_ok(), "{:?}", out.err());
 }
@@ -1774,30 +1788,30 @@ fn sh_latches_a_sampled_value() {
 #[test]
 fn exclusive_route_replaces_master() {
     let routed = render(
-        "sr=8000 ch=2 bpm=120 step=1b\n@drums:\ngain level=0.5\n\n: sine pitch=C4 amp=0.4 >>@drums\n",
+        "sr=8000 ch=2 bpm=120 step=1b\n@drums:\ngain level=0.5\n\n: osc pitch=C4 amp=0.4 >>@drums\n",
     )
     .unwrap();
-    let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C4 amp=0.2\n").unwrap();
+    let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: osc pitch=C4 amp=0.2\n").unwrap();
     assert_prefix_eq(&routed, &reference, 1e-9);
 }
 
 #[test]
 fn parallel_send_scales_a_copy() {
     let sent = render(
-        "sr=8000 ch=2 bpm=120 step=1b\n@dub:\ngain level=1\n\n: sine pitch=C4 amp=0.2 >@dub*0.5\n",
+        "sr=8000 ch=2 bpm=120 step=1b\n@dub:\ngain level=1\n\n: osc pitch=C4 amp=0.2 >@dub*0.5\n",
     )
     .unwrap();
-    let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C4 amp=0.3\n").unwrap();
+    let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: osc pitch=C4 amp=0.3\n").unwrap();
     assert_prefix_eq(&sent, &reference, 1e-9);
 }
 
 #[test]
 fn master_processing_attenuates_the_mix() {
     let processed = render(
-        "sr=8000 ch=2 bpm=120 step=1b\n@master:\ngain level=0.5\n\n: sine pitch=C4 amp=0.8\n",
+        "sr=8000 ch=2 bpm=120 step=1b\n@master:\ngain level=0.5\n\n: osc pitch=C4 amp=0.8\n",
     )
     .unwrap();
-    let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C4 amp=0.4\n").unwrap();
+    let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: osc pitch=C4 amp=0.4\n").unwrap();
     assert_prefix_eq(&processed, &reference, 1e-9);
 }
 
@@ -1807,24 +1821,24 @@ fn send_word_sends_a_modulated_copy() {
         "sr=8000 ch=2 bpm=120 step=1b\n@dub:\ngain level=1\n\nblk:\nosc pitch=$pitch\ngain level=$amp\nbus\nsend to=@dub level=0.5\ngain level=1\n\n: blk pitch=C4 amp=0.2\n",
     )
     .unwrap();
-    let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C4 amp=0.3\n").unwrap();
+    let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: osc pitch=C4 amp=0.3\n").unwrap();
     assert_prefix_eq(&sent, &reference, 1e-9);
 }
 
 #[test]
 fn bus_blocks_chain() {
     let chained = render(
-        "sr=8000 ch=2 bpm=120 step=1b\n@drums: >>@sub\ngain level=0.5\n\n@sub:\ngain level=0.5\n\n: sine pitch=C4 amp=0.8 >>@drums\n",
+        "sr=8000 ch=2 bpm=120 step=1b\n@drums: >>@sub\ngain level=0.5\n\n@sub:\ngain level=0.5\n\n: osc pitch=C4 amp=0.8 >>@drums\n",
     )
     .unwrap();
-    let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C4 amp=0.2\n").unwrap();
+    let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: osc pitch=C4 amp=0.2\n").unwrap();
     assert_prefix_eq(&chained, &reference, 1e-9);
 }
 
 #[test]
 fn bus_tail_persists_across_patterns() {
     let out = render(
-        "sr=8000 ch=2 bpm=240 step=0.125s\n@echo: tail=1s\ndelay time=0.125s feedback=0.4 mix=0.5\n\n: sine pitch=C4 amp=0.2 dur=0.02s >>@echo\n\n: sine pitch=C4 amp=0.2 dur=0.02s\n",
+        "sr=8000 ch=2 bpm=240 step=0.125s\n@echo: tail=1s\ndelay time=0.125s feedback=0.4 mix=0.5\n\n: osc pitch=C4 amp=0.2 dur=0.02s >>@echo\n\n: osc pitch=C4 amp=0.2 dur=0.02s\n",
     )
     .unwrap();
     // The delayed echo keeps ringing after the second pattern ends.
@@ -1833,11 +1847,11 @@ fn bus_tail_persists_across_patterns() {
 
 #[test]
 fn undefined_and_cyclic_buses_are_rejected() {
-    let err = render("sr=8000 ch=2\n: sine >>@typo\n").unwrap_err();
+    let err = render("sr=8000 ch=2\n: osc >>@typo\n").unwrap_err();
     assert!(err.message.contains("undefined bus"), "{}", err.message);
 
     let err =
-        render("sr=8000 ch=2\n@a: >>@b\ngain level=1\n\n@b: >>@a\ngain level=1\n\n: sine >>@a\n")
+        render("sr=8000 ch=2\n@a: >>@b\ngain level=1\n\n@b: >>@a\ngain level=1\n\n: osc >>@a\n")
             .unwrap_err();
     assert!(err.message.contains("cyclic"), "{}", err.message);
 }
@@ -1845,11 +1859,11 @@ fn undefined_and_cyclic_buses_are_rejected() {
 #[test]
 fn sidechain_compression_ducks_the_bass() {
     let plain = render(
-        "sr=8000 ch=2 bpm=120 step=1b\n@bass:\ngain level=0.5\n\n: sine pitch=C3 amp=0.4 >>@bass\n",
+        "sr=8000 ch=2 bpm=120 step=1b\n@bass:\ngain level=0.5\n\n: osc pitch=C3 amp=0.4 >>@bass\n",
     )
     .unwrap();
     let ducked = render(
-        "sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C2 amp=0.5 >>@kick\n\n@bass:\n@kick >>sc\ncompress threshold=-30 ratio=8 attack=1ms release=50ms sidechain=$sc\ngain level=0.5\n\n: sine pitch=C3 amp=0.4 >>@bass\n",
+        "sr=8000 ch=2 bpm=120 step=1b\n: osc pitch=C2 amp=0.5 >>@kick\n\n@bass:\n@kick >>sc\ncompress threshold=-30 ratio=8 attack=1ms release=50ms sidechain=$sc\ngain level=0.5\n\n: osc pitch=C3 amp=0.4 >>@bass\n",
     )
     .unwrap();
     let rms = |samples: &[f64]| {
@@ -1862,11 +1876,11 @@ fn sidechain_compression_ducks_the_bass() {
 #[test]
 fn follow_and_gain_duck_the_bass() {
     let plain = render(
-        "sr=8000 ch=2 bpm=120 step=1b\n@bass:\ngain level=0.5\n\n: sine pitch=C3 amp=0.4 >>@bass\n",
+        "sr=8000 ch=2 bpm=120 step=1b\n@bass:\ngain level=0.5\n\n: osc pitch=C3 amp=0.4 >>@bass\n",
     )
     .unwrap();
     let ducked = render(
-        "sr=8000 ch=2 bpm=120 step=1b\n@bass:\n@kick\nfollow attack=1ms release=80ms >>e\ngain level=0.5-$e*0.4\n\n: sine pitch=C2 amp=0.5 >>@kick\n: sine pitch=C3 amp=0.4 >>@bass\n",
+        "sr=8000 ch=2 bpm=120 step=1b\n@bass:\n@kick\nfollow attack=1ms release=80ms >>e\ngain level=0.5-$e*0.4\n\n: osc pitch=C2 amp=0.5 >>@kick\n: osc pitch=C3 amp=0.4 >>@bass\n",
     )
     .unwrap();
     let rms = |samples: &[f64]| {
@@ -1881,12 +1895,12 @@ fn selection_keeps_deselected_feeders_for_validation() {
     // The feeder before `/` is deselected, but `@sc` is still considered
     // sent to, so the selected reader compiles.
     let out = render(
-        "sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C2 amp=0.5 >>@sc\n\n/\n\n@bass:\n@sc >>s\ncompress threshold=-20 ratio=6 attack=1ms release=50ms sidechain=$s\ngain level=0.5\n\n: sine pitch=C3 amp=0.4 >>@bass\n",
+        "sr=8000 ch=2 bpm=120 step=1b\n: osc pitch=C2 amp=0.5 >>@sc\n\n/\n\n@bass:\n@sc >>s\ncompress threshold=-20 ratio=6 attack=1ms release=50ms sidechain=$s\ngain level=0.5\n\n: osc pitch=C3 amp=0.4 >>@bass\n",
     );
     assert!(out.is_ok(), "{:?}", out.err());
     // Without any feeder the read is an undefined bus.
     let err = render(
-        "sr=8000 ch=2 bpm=120 step=1b\n@bass:\n@sc >>s\ncompress threshold=-20 ratio=6 attack=1ms release=50ms sidechain=$s\ngain level=0.5\n\n: sine pitch=C3 amp=0.4 >>@bass\n",
+        "sr=8000 ch=2 bpm=120 step=1b\n@bass:\n@sc >>s\ncompress threshold=-20 ratio=6 attack=1ms release=50ms sidechain=$s\ngain level=0.5\n\n: osc pitch=C3 amp=0.4 >>@bass\n",
     )
     .unwrap_err();
     assert!(err.message.contains("undefined bus"), "{}", err.message);
@@ -1897,10 +1911,10 @@ fn defined_bus_readers_see_post_processed_output() {
     // `@b` has no direct feeder and reads `@a`'s processed output; both
     // buses route to master, so the mix is 0.5*sine + 0.5*sine.
     let out = render(
-        "sr=8000 ch=2 bpm=120 step=1b\n@a:\ngain level=0.5\n\n: sine pitch=C4 amp=0.4 >>@a\n\n@b:\ndrop\n@a\ngain level=1\n\n@master:\ngain level=1\n",
+        "sr=8000 ch=2 bpm=120 step=1b\n@a:\ngain level=0.5\n\n: osc pitch=C4 amp=0.4 >>@a\n\n@b:\ndrop\n@a\ngain level=1\n\n@master:\ngain level=1\n",
     )
     .unwrap();
-    let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C4 amp=0.4\n").unwrap();
+    let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: osc pitch=C4 amp=0.4\n").unwrap();
     assert_prefix_eq(&out, &reference, 1e-9);
 }
 
@@ -1909,17 +1923,17 @@ fn silent_buses_are_not_mixed_into_master() {
     // `@sc` is never defined, so it is a sidechain-only bus; its signal
     // must not reach master.
     let out = render(
-        "sr=8000 ch=2 bpm=120 step=1b\n@bass:\n@sc >>s\ngain level=0.5\n\n: sine pitch=C2 amp=0.5 >>@sc\n: sine pitch=C3 amp=0.4 >>@bass\n",
+        "sr=8000 ch=2 bpm=120 step=1b\n@bass:\n@sc >>s\ngain level=0.5\n\n: osc pitch=C2 amp=0.5 >>@sc\n: osc pitch=C3 amp=0.4 >>@bass\n",
     )
     .unwrap();
-    let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C3 amp=0.2\n").unwrap();
+    let reference = render("sr=8000 ch=2 bpm=120 step=1b\n: osc pitch=C3 amp=0.2\n").unwrap();
     assert_prefix_eq(&out, &reference, 1e-9);
 }
 
 #[test]
 fn buses_can_be_read_in_a_pre_bus_section() {
     let out = render(
-        "sr=8000 ch=2 bpm=120 step=1b\n: sine pitch=C2 amp=0.5 >>@kick\n\nblk:\n@kick >>k\nosc pitch=$pitch\ngain level=$amp\n\n: blk pitch=C4 amp=0.2\n",
+        "sr=8000 ch=2 bpm=120 step=1b\n: osc pitch=C2 amp=0.5 >>@kick\n\nblk:\n@kick >>k\nosc pitch=$pitch\ngain level=$amp\n\n: blk pitch=C4 amp=0.2\n",
     );
     assert!(out.is_ok(), "{:?}", out.err());
 }
@@ -1927,7 +1941,7 @@ fn buses_can_be_read_in_a_pre_bus_section() {
 #[test]
 fn bus_block_rejects_voice_only_syntax() {
     for body in ["bus", "&x", "~e: adsr attack=0s:lin"] {
-        let source = format!("sr=8000 ch=2\n@b:\n{body}\ngain level=1\n\n: sine >>@b\n");
+        let source = format!("sr=8000 ch=2\n@b:\n{body}\ngain level=1\n\n: osc >>@b\n");
         assert!(render(&source).is_err(), "body {body}");
     }
 }
@@ -1940,7 +1954,7 @@ fn send_is_rejected_before_bus() {
 
 #[test]
 fn bus_route_cannot_target_master() {
-    let err = render("sr=8000 ch=2\n@master: >>@other\ngain level=1\n\n: sine\n").unwrap_err();
+    let err = render("sr=8000 ch=2\n@master: >>@other\ngain level=1\n\n: osc\n").unwrap_err();
     assert!(err.message.contains("@master"), "{}", err.message);
 }
 
@@ -1978,10 +1992,10 @@ fn bus_path_preserves_logical_duration_of_short_notes() {
     // 0.5 s step with 0.1 s note through `@master:` must preserve the full
     // 0.5 s logical duration (4000 samples at 8 kHz), matching the bus-free path.
     let bus_out = render(
-        "sr=8000 ch=1 bpm=120 step=1b\n@master:\ngain level=1\n\n: sine pitch=C4 dur=0.1s amp=0.4\n",
+        "sr=8000 ch=1 bpm=120 step=1b\n@master:\ngain level=1\n\n: osc pitch=C4 dur=0.1s amp=0.4\n",
     )
     .unwrap();
-    let plain = render("sr=8000 ch=1 bpm=120 step=1b\n: sine pitch=C4 dur=0.1s amp=0.4\n").unwrap();
+    let plain = render("sr=8000 ch=1 bpm=120 step=1b\n: osc pitch=C4 dur=0.1s amp=0.4\n").unwrap();
     assert_eq!(bus_out.samples.len(), 4000);
     assert_eq!(bus_out.samples, plain.samples);
 }
@@ -1989,7 +2003,7 @@ fn bus_path_preserves_logical_duration_of_short_notes() {
 #[test]
 fn bus_block_scalar_errors_are_eager_even_when_unused() {
     let err = render(
-        "sr=8000 ch=1 bpm=120 step=0.1s\n@unused:\ngain level=1/0\n\n: sine pitch=A4 amp=0.2\n",
+        "sr=8000 ch=1 bpm=120 step=0.1s\n@unused:\ngain level=1/0\n\n: osc pitch=A4 amp=0.2\n",
     )
     .unwrap_err();
     assert!(err.message.contains("division by zero"), "{}", err.message);
@@ -1999,7 +2013,7 @@ fn bus_block_scalar_errors_are_eager_even_when_unused() {
 #[test]
 fn empty_bus_before_another_bus_reports_empty_bus_definition() {
     let err =
-        render("sr=8000 ch=1\n@empty:\n\n@next:\ngain level=1\n\n: sine >>@next\n").unwrap_err();
+        render("sr=8000 ch=1\n@empty:\n\n@next:\ngain level=1\n\n: osc >>@next\n").unwrap_err();
     assert_eq!(err.line, Some(2));
     assert!(
         err.message.contains("empty bus definition"),
@@ -2011,7 +2025,7 @@ fn empty_bus_before_another_bus_reports_empty_bus_definition() {
 #[test]
 fn cyclic_bus_routing_reports_a_line_number() {
     let err =
-        render("sr=8000 ch=1\n@a: >>@b\ngain level=1\n\n@b: >>@a\ngain level=1\n\n: sine >>@a\n")
+        render("sr=8000 ch=1\n@a: >>@b\ngain level=1\n\n@b: >>@a\ngain level=1\n\n: osc >>@a\n")
             .unwrap_err();
     assert!(
         err.message.contains("cyclic bus routing"),
@@ -2094,8 +2108,8 @@ fn sidechain_gate_is_rhythmically_keyed() {
          @gated:\n\
          @key >>sc\n\
          gate threshold=-20 range=-60 ratio=10 attack=1ms hold=1ms release=15ms sidechain=$sc\n\n\
-         : sine pitch=&key dur=0.5s amp=0.8 >>@key\n\
-         : sine pitch=C4 dur=2s amp=0.5 >>@gated\n",
+         : osc pitch=&key dur=0.5s amp=0.8 >>@key\n\
+         : osc pitch=C4 dur=2s amp=0.5 >>@gated\n",
     )
     .unwrap();
     let rms =
@@ -2351,4 +2365,347 @@ fn modulated_allpass_reverb_and_delay_with_spread_clamp_cleanly() {
     )
     .unwrap();
     assert_finite_nonzero(&out);
+}
+
+// --- Inline commands, pipes, `osc amp=`, and bare `gain` -------------------
+
+#[test]
+fn inline_single_stage_and_piped_commands_render() {
+    let single = render_ok("bpm=120 step=1b sr=8000\n: osc pitch=C4 amp=0.3\n");
+    let piped =
+        render_ok("bpm=120 step=1b sr=8000\n: osc pitch=C4 amp=0.3 | filter freq=1200 | gain\n");
+    assert!(single.samples.iter().any(|s| *s != 0.0));
+    assert!(piped.samples.iter().any(|s| *s != 0.0));
+    assert_eq!(single.samples.len(), piped.samples.len());
+    // A single-stage `lfo` command feeds an inline effect.
+    let lfo = render_ok("bpm=120 step=1b sr=8000\n: lfo shape=sine rate=2 | gain level=0.2\n");
+    assert!(lfo.samples.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+}
+
+#[test]
+fn piped_blocks_match_their_multiline_forms() {
+    let piped = render_ok(
+        "bpm=120 step=1b sr=8000\nblk:\nosc wave=saw pitch=$pitch | filter freq=800 q=1.2 | gain\n\n: blk pitch=C4 amp=0.4\n",
+    );
+    let multiline = render_ok(
+        "bpm=120 step=1b sr=8000\nblk:\nosc wave=saw pitch=$pitch\nfilter freq=800 q=1.2\ngain\n\n: blk pitch=C4 amp=0.4\n",
+    );
+    assert_eq!(piped.samples, multiline.samples);
+
+    let bus_piped = render_ok(
+        "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc wave=saw pitch=$pitch | gain | bus tail=0.2s | pan pos=0.2 | gain level=0.6\n\n: blk pitch=C4 amp=0.3\n",
+    );
+    let bus_multiline = render_ok(
+        "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc wave=saw pitch=$pitch\ngain\nbus tail=0.2s\npan pos=0.2\ngain level=0.6\n\n: blk pitch=C4 amp=0.3\n",
+    );
+    assert_eq!(bus_piped.samples, bus_multiline.samples);
+
+    let verb_piped = render_ok(
+        "bpm=120 step=1b sr=8000 ch=2\n@verb:\nreverb decay=1s mix=0.4 | gain level=0.6\n\n: osc pitch=C4 amp=0.3 >>@verb\n",
+    );
+    let verb_multiline = render_ok(
+        "bpm=120 step=1b sr=8000 ch=2\n@verb:\nreverb decay=1s mix=0.4\ngain level=0.6\n\n: osc pitch=C4 amp=0.3 >>@verb\n",
+    );
+    assert_eq!(verb_piped.samples, verb_multiline.samples);
+
+    // Feedback and bus reads work across pipes, matching the multi-line form.
+    let fb_piped = render_ok(
+        "bpm=120 step=1b sr=8000\nblk:\nosc wave=saw pitch=$pitch >x | <x | sub | gain\n\n: blk pitch=C4 amp=0.4\n",
+    );
+    let fb_multiline = render_ok(
+        "bpm=120 step=1b sr=8000\nblk:\nosc wave=saw pitch=$pitch >x\n<x\nsub\ngain\n\n: blk pitch=C4 amp=0.4\n",
+    );
+    assert_eq!(fb_piped.samples, fb_multiline.samples);
+
+    let read_piped = render_ok(
+        "bpm=120 step=1b sr=8000\n@verb:\ngain level=0.4\n\nblk:\n@verb | osc pitch=$pitch fm=0.2 | gain\n\n: blk pitch=C4 amp=0.3\n",
+    );
+    let read_multiline = render_ok(
+        "bpm=120 step=1b sr=8000\n@verb:\ngain level=0.4\n\nblk:\n@verb\nosc pitch=$pitch fm=0.2\ngain\n\n: blk pitch=C4 amp=0.3\n",
+    );
+    assert_eq!(read_piped.samples, read_multiline.samples);
+}
+
+#[test]
+fn osc_amp_scales_output_and_defaults_to_unity() {
+    let unity = render_ok("bpm=120 step=1b sr=8000\n: osc pitch=C4\n");
+    let explicit = render_ok("bpm=120 step=1b sr=8000\n: osc pitch=C4 amp=1\n");
+    let scaled = render_ok("bpm=120 step=1b sr=8000\n: osc pitch=C4 amp=0.25\n");
+    assert_eq!(unity.samples, explicit.samples);
+    for (s, u) in scaled.samples.iter().zip(unity.samples.iter()) {
+        assert!((s * 4.0 - u).abs() < 1e-12, "{s} vs {u}");
+    }
+}
+
+#[test]
+fn osc_amp_envelope_extends_voice_lifetime() {
+    let gated = render_ok(
+        "bpm=120 step=1b sr=8000\n~e: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.5s:lin\n: osc pitch=C4 amp=~e\n",
+    );
+    assert_eq!(gated.samples.len(), 8000);
+    // A one-shot tail outlives the 0.5 s gate.
+    let one_shot = render_ok("bpm=120 step=1b sr=8000\n~e: env decay=1s\n: osc pitch=C4 amp=~e\n");
+    assert_eq!(one_shot.samples.len(), 8000);
+}
+
+#[test]
+fn osc_amp_and_gain_level_share_one_amp_slot_interpretation() {
+    let osc_amp = render_ok("bpm=120 step=1b sr=8\n&v: 4z.0\n: osc pitch=C4 amp=&v\n");
+    let explicit_gain =
+        render_ok("bpm=120 step=1b sr=8\n&v: 4z.0\n: osc pitch=C4 | gain level=&v\n");
+    let bare_gain = render_ok("bpm=120 step=1b sr=8\n&v: 4z.0\n: amp=&v | osc pitch=C4 | gain\n");
+    assert_eq!(osc_amp.samples, explicit_gain.samples);
+    assert_eq!(osc_amp.samples, bare_gain.samples);
+
+    // The same slot resolves as `SeqKind::Amp` (`z` -> 1.0) in `osc amp=` and
+    // `SeqKind::Numeric` (`z` -> 35.0) in `filter freq=`.
+    let mixed = render_ok(
+        "bpm=120 step=1b sr=8000\n&v: z\n: osc wave=saw pitch=C4 amp=&v*0.5 | filter freq=200+&v*40\n",
+    );
+    let expected =
+        render_ok("bpm=120 step=1b sr=8000\n: osc wave=saw pitch=C4 amp=0.5 | filter freq=1600\n");
+    assert_eq!(mixed.samples, expected.samples);
+
+    // Amp slots also resolve inside slide targets.
+    let slid = render_ok(
+        "bpm=120 step=1b sr=8000\n~dep: slide dur=0.1s:lin\n&v: 4z\n: osc pitch=C4 amp=~dep>(&v*0.32)\n",
+    );
+    assert!(slid.samples.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+}
+
+#[test]
+fn osc_pitch_and_amp_work_after_bus() {
+    // `osc pitch=C4` needs no `sync.pitch` when `sync` is omitted.
+    let ok = render(
+        "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc\ngain\nbus\nosc pitch=C4 amp=0.3\nadd\n\n: blk amp=0.5\n",
+    );
+    assert!(ok.is_ok(), "{:?}", ok.err());
+    let inline = render(
+        "bpm=120 step=1b sr=8000 ch=2\n: osc pitch=C4 | bus | osc pitch=C4 amp=0.3 | add | gain level=0.5\n",
+    );
+    assert!(inline.is_ok(), "{:?}", inline.err());
+    // The same holds inside a `@NAME:` bus body after its depth-1 input.
+    let bus_block = render(
+        "bpm=120 step=1b sr=8000 ch=2\n@verb:\nosc pitch=C4 amp=0.3\ndrop\n\n: osc pitch=C4 amp=0.4 >>@verb\n",
+    );
+    assert!(bus_block.is_ok(), "{:?}", bus_block.err());
+
+    let err =
+        render("bpm=120 step=1b sr=8000 ch=2\nblk:\nosc\nbus\nosc pitch=C4 sync=1\nadd\n\n: blk\n")
+            .unwrap_err();
+    assert!(
+        err.message.contains("sync.pitch is required after bus"),
+        "{}",
+        err.message
+    );
+    for amp in ["~env", "$amp"] {
+        let err = render(&format!(
+            "bpm=120 step=1b sr=8000 ch=2\n~env: env decay=0.1s\nblk:\nosc\nbus\nosc pitch=C4 amp={amp}\nadd\n\n: blk\n"
+        ))
+        .unwrap_err();
+        assert!(
+            err.message.contains("not allowed after bus"),
+            "{amp}: {}",
+            err.message
+        );
+    }
+}
+
+#[test]
+fn bare_gain_defaults_to_the_voice_amp_track() {
+    let piped = render_ok("bpm=120 step=1b sr=8000\n: amp=0.4 | osc pitch=C4 | gain\n");
+    let explicit = render_ok("bpm=120 step=1b sr=8000\n: osc pitch=C4 amp=0.4\n");
+    assert_eq!(piped.samples, explicit.samples);
+
+    // A block-local `amp=` assignment does not override bare `gain`.
+    let block = render_ok(
+        "bpm=120 step=1b sr=8000\nblk:\namp=0.2\nosc pitch=$pitch\ngain\n\n: blk pitch=C4 amp=0.4\n",
+    );
+    assert_eq!(block.samples, explicit.samples);
+    // Explicit `gain level=$amp` does observe the block-local binding.
+    let local = render_ok(
+        "bpm=120 step=1b sr=8000\nblk:\namp=0.2\nosc pitch=$pitch\ngain level=$amp\n\n: blk pitch=C4 amp=0.4\n",
+    );
+    let local_expected = render_ok("bpm=120 step=1b sr=8000\n: osc pitch=C4 amp=0.2\n");
+    assert_eq!(local.samples, local_expected.samples);
+}
+
+#[test]
+fn a_bare_gain_envelope_extends_the_voice_and_is_unity_after_bus() {
+    let enveloped = render_ok(
+        "bpm=120 step=1b sr=8000\n~e: adsr attack=0s:lin decay=0s:lin sustain=1 release=0.5s:lin\n: amp=~e | osc pitch=C4 | gain\n",
+    );
+    assert_eq!(enveloped.samples.len(), 8000);
+
+    let with = render(
+        "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc wave=saw pitch=$pitch\ngain\nbus\ngain\n\n: blk pitch=C4 amp=0.3\n",
+    )
+    .unwrap();
+    let without = render(
+        "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc wave=saw pitch=$pitch\ngain\nbus\n\n: blk pitch=C4 amp=0.3\n",
+    )
+    .unwrap();
+    assert_eq!(with.samples, without.samples);
+}
+
+#[test]
+fn osc_amp_and_bare_gain_compose_explicitly() {
+    let both =
+        render_ok("bpm=120 step=1b sr=8000\namp=0.5\n: osc wave=saw pitch=C4 amp=0.3 | gain\n");
+    let expected = render_ok("bpm=120 step=1b sr=8000\n: osc wave=saw pitch=C4 amp=0.15\n");
+    assert_eq!(both.samples, expected.samples);
+}
+
+#[test]
+fn inline_pipes_support_assignments_taps_feedback_and_bus_reads() {
+    let score = render(
+        "bpm=120 step=1b sr=8000 ch=2\n\
+         ~pluck: env decay=0.2s\n\
+         @verb:\n\
+         gain level=0.5\n\n\
+         : base=D4 offset=7 pitch=$base+$offset amp=~pluck*0.3 | osc | gain\n\n\
+         : cutoff=700 bright=1400 amp=~pluck*0.2 degree=1 | osc wave=saw | filter freq=$cutoff+~pluck*$bright | gain\n\n\
+         : pitch=C4 | osc wave=saw pitch=$pitch+12 | gain\n\n\
+         : osc pitch=C4 >x | $x | add | gain level=0.2\n\n\
+         : <fb | osc pitch=E4 fm=0.1 >fb | gain level=0.2\n\n\
+         : @verb | osc pitch=G4 fm=0.3 | gain level=0.2\n\n\
+         : osc pitch=C4 | gain >x >>@verb\n",
+    );
+    assert!(score.is_ok(), "{:?}", score.err());
+    let score = score.unwrap();
+    assert!(score
+        .samples
+        .iter()
+        .all(|s| s.is_finite() && s.abs() <= 1.0));
+    assert!(score.samples.iter().any(|s| *s != 0.0));
+}
+
+#[test]
+fn inline_bus_chains_support_unison_send_effects_and_tails() {
+    let render = render(
+        "bpm=120 step=1b sr=8000 ch=2\n\
+         @dub: tail=0.5s\n\
+         delay time=50ms feedback=0.4 mix=0.5\n\
+         gain level=0.5\n\n\
+         : osc pitch=C4 amp=0.3 | bus unison=2 detune=0.1 spread=0.6 tail=0.5s | filter freq=1200 | send to=@dub level=0.2 | gain level=0.8\n",
+    );
+    assert!(render.is_ok(), "{:?}", render.err());
+    let render = render.unwrap();
+    assert!(render
+        .samples
+        .iter()
+        .all(|s| s.is_finite() && s.abs() <= 1.0));
+    // The 0.5 s step (4000 samples) rings out through the delay tail.
+    assert!(render.samples.len() > 4500, "len {}", render.samples.len());
+}
+
+#[test]
+fn named_blocks_can_be_piped_into_inline_effects() {
+    let piped = render_ok(
+        "bpm=120 step=1b sr=8000\nlead:\nosc wave=saw pitch=$pitch | filter freq=900 | gain\n\n: lead degree=1 amp=0.3 | reverb mix=0.4\n",
+    );
+    let inline = render_ok(
+        "bpm=120 step=1b sr=8000\n: osc wave=saw degree=1 amp=0.3 | filter freq=900 | gain | reverb mix=0.4\n",
+    );
+    assert_eq!(piped.samples.len(), inline.samples.len());
+    for (a, b) in piped.samples.iter().zip(inline.samples.iter()) {
+        assert!((a - b).abs() < 1e-12, "{a} vs {b}");
+    }
+}
+
+#[test]
+fn inline_commands_honor_slot_prefixes() {
+    let prefixed = render_ok(
+        "bpm=120 step=1b sr=8000\n&A_0: 04\n&A_vel: 4z\n:A_ osc wave=saw pitch=C4+&0 amp=&vel | filter freq=800\n",
+    );
+    let plain = render_ok(
+        "bpm=120 step=1b sr=8000\n&0: 04\n&vel: 4z\n: osc wave=saw pitch=C4+&0 amp=&vel | filter freq=800\n",
+    );
+    assert_eq!(prefixed.samples, plain.samples);
+}
+
+#[test]
+fn inline_command_errors_are_reported_with_lines() {
+    let cases = [
+        (
+            "bpm=120\n: filter freq=800\n",
+            "stack underflow in 'filter'",
+            2,
+        ),
+        ("bpm=120\n: osc | add\n", "stack underflow in 'add'", 2),
+        (
+            "bpm=120\n: osc | osc\n",
+            "a voice block must leave exactly one signal on the stack",
+            2,
+        ),
+        (
+            "bpm=120\n: osc >>x\n",
+            "a voice block must leave exactly one signal on the stack",
+            2,
+        ),
+        (
+            "bpm=120\nbs:\nosc\nbus\ngain\n\n: bs | reverb\n",
+            "block 'bs' contains 'bus' and cannot be called from a block",
+            7,
+        ),
+        (
+            "bpm=120\n: osc | bus | bus\n",
+            "a block may contain only one 'bus'",
+            2,
+        ),
+        (
+            "bpm=120\n: osc | bus | filter track=1\n",
+            "filter track is not allowed after bus",
+            2,
+        ),
+        (
+            "bpm=120\n: osc | bus | gain level=$amp\n",
+            "not allowed after bus",
+            2,
+        ),
+        (
+            "bpm=120\n@v:\ngain\n\n: osc | send to=@v\n",
+            "'send' is only allowed after bus",
+            5,
+        ),
+        (
+            "bpm=120\n: sr=44100 | osc\n",
+            "'sr' can only be bound globally",
+            2,
+        ),
+        (
+            "bpm=120\n: osc sr=44100\n",
+            "'sr' can only be bound globally",
+            2,
+        ),
+        (
+            "bpm=120\n: amp=0.2 amp=0.3 | osc | gain\n",
+            "duplicate parameter 'amp'",
+            2,
+        ),
+        (
+            "bpm=120\n: osc wave=saw wave=tri\n",
+            "duplicate parameter 'wave'",
+            2,
+        ),
+        ("bpm=120\n: osc bogus=1\n", "unknown parameter 'bogus'", 2),
+        ("bpm=120\n: osc | >>@verb\n", "empty pipe segment", 2),
+        (
+            "bpm=120\n: osc >>@verb | filter\n",
+            "bus routing must appear at the end of an inline command",
+            2,
+        ),
+        ("bpm=120\n: osc |\n", "empty pipe segment", 2),
+        ("bpm=120\n: | osc\n", "empty pipe segment", 2),
+        ("bpm=120\n: osc | | filter\n", "empty pipe segment", 2),
+    ];
+    for (source, message, expected_line) in cases {
+        let err = render(source).unwrap_err();
+        assert!(
+            err.message.contains(message),
+            "source {source:?}: {}",
+            err.message
+        );
+        assert_eq!(err.line, Some(expected_line), "source {source:?}");
+    }
 }

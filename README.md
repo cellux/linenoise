@@ -98,17 +98,17 @@ bpm=120 step=1b
 
 # Discarded lead-in.
 &0: 0123
-: sine degree=&0 amp=0.2
+: osc degree=&0 amp=0.2
 
 /
 # Selected: auditioned from a fresh timeline.
 &1: 4567
-: sine degree=&1 amp=0.2
+: osc degree=&1 amp=0.2
 
 # Everything after this point is ignored.
 .
 &2: 7654
-: sine degree=&2 amp=0.2
+: osc degree=&2 amp=0.2
 ```
 
 ### Global settings and variables
@@ -241,23 +241,26 @@ colon:
 &melody: 0123|
 ```
 
-A `~` sigil introduces a [time-varying signal](#time-varying-signals) instead.
-A bare `NAME:` definition is reserved for future instrument/effect blocks and
-is a syntax error; write `&NAME:` for a slot or `~NAME:` for a signal. Slot
+A `~` sigil introduces a [time-varying signal](#time-varying-signals) instead,
+and a bare `NAME:` line with an empty remainder introduces an
+[instrument block](#instrument-blocks); a bare `NAME: VALUE` definition is a
+syntax error. Write `&NAME:` for a slot or `~NAME:` for a signal. Slot
 definitions are global only. A definition may be
 redefined between patterns and later definitions affect only later patterns.
 Slot values remain sequences of lowercase base-36 characters (`0-9`, `a-z`)
 plus `.` and a trailing `|`, exactly as before: a value is consumed one
 character per step, it cycles by default, and a trailing `|` means "stop here",
-after which the final value is held. The `|` marker is not itself a value. A `.`
+after which the final value is held. The `|` marker is not itself a value; on a
+block or command line `|` separates pipe stages instead (see
+[Inline commands and pipes](#inline-commands-and-pipes)). A `.`
 is a rest for `pitch`, `degree`, and `transpose`, a zero amplitude for `amp`,
 and an error for `dur`, `step`, and `tie`.
 
 A slot is recalled with `&NAME`:
 
 ```text
-: sine pitch=C4+&0
-:123 sine pitch=C4+&c
+: osc pitch=C4+&0
+:123 osc pitch=C4+&c
 ```
 
 A settings line whose *value* contains a colon, such as `seg=0.1s:lin`, still
@@ -292,7 +295,7 @@ shadows rather than itself, while later bindings can refer to earlier helpers:
 
 ```text
 amp=0.8
-: sine amp=$amp/2 base=C4 offset=7 pitch=$base+$offset
+: base=C4 offset=7 pitch=$base+$offset amp=$amp/2 | osc | gain
 ```
 
 Duplicate names in one command, unresolved references, and circular references
@@ -318,30 +321,84 @@ string-valued until consumed.
 
 ### Commands
 
-Commands have the form `:[PREFIX] COMMAND [NAME=VALUE ...]`. A command without a
-prefix is written with whitespace immediately after the colon; a prefix is
-adjacent to the colon and separated from the command name by whitespace:
+Commands have the form `:[PREFIX] COMMAND [NAME=VALUE ...]`, optionally joined
+with `|` pipe separators. A command without a prefix is written with whitespace
+immediately after the colon; a prefix is adjacent to the colon and separated
+from the command name by whitespace:
 
 ```text
-: sine pitch=C4+&0
-:123 sine pitch=C4+&c
-:A_ sine pitch=&melody
+: osc pitch=C4+&0
+:123 osc pitch=C4+&c
+:A_ osc pitch=&melody
+: lead degree=&0 amp=0.2
 ```
 
 The prefix is an arbitrary identifier over `[A-Za-z0-9_]+`. It may not be glued
-to the command name, so `:A_ sine` is valid but `:A_sine` is not, and `:sine`
-is no longer an unprefixed command (write `: sine`). The prefix affects slot
-lookup only; `$NAME` variables are never prefixed. The initial version provides
-one command:
+to the command name, so `:A_ osc` is valid but `:A_osc` is not, and `:osc` is
+not an unprefixed command (write `: osc`). The prefix affects slot lookup only;
+`$NAME` variables are never prefixed.
+
+A command line invokes one of three things:
+
+- a **named block** (`: lead ...`), resolved to the current `lead:` definition
+  (see [Invoking a block](#invoking-a-block)). `sine` is not a built-in
+  command: `: sine` reports `unknown command 'sine'` unless a user-defined
+  `sine:` block exists;
+- a **single-stage inline stack block** whose first word is a reserved DSP/stack
+  word or starts with `$`, `~`, `<`, or `@`;
+- an **inline `|`-piped chain** that mixes the above.
+
+Every `NAME=VALUE` token on a named command is a local binding. The builtin
+parameters it supports are read from that scope and any other names remain
+available as helpers through the command scope, so `bogus=1` is accepted as an
+unused helper while a duplicate name is an error.
+
+#### Inline commands and pipes
+
+An inline command compiles to an anonymous stack block and renders through the
+same instrument pipeline as a named block. The simplest form is a single stage
+such as `: osc pitch=C4 amp=0.3` or `: osc wave=saw amp=&vel >>@synth`. Adding
+`|` joins stages, and any stage may be a DSP word, a signal push (`$...`,
+`~...`), a feedback push (`<name`), or a bus read (`@name`):
 
 ```text
-: sine pitch=C4+&0 amp=1
+: osc wave=saw degree=&m | filter freq=800 | gain >>@verb
+: degree=&m amp=&vel | osc wave=saw | fold drive=3 | gain
+: osc pitch=C4 amp=0.3 | bus unison=2 spread=0.6 | delay time=1/8b mix=0.3 | gain
 ```
 
-Every `NAME=VALUE` token on a command is a local binding. The generator reads
-the builtin parameters it supports and leaves any other helper bindings
-available through the command scope, so `bogus=1` is accepted as an unused
-helper while a duplicate name is an error.
+On the **first stage**, `NAME=VALUE` parameters naming a builtin variable
+(`bpm`, `step`, `scale`, `root`, `mode`, `pitch`, `degree`, `transpose`, `amp`,
+`dur`, `tie`) are hoisted into the command scope; everything else stays on the
+word. `osc` is special: its `amp=` always stays on `osc`. This makes
+`: osc wave=saw pitch=C4+&0 amp=&vel` set the command pitch (including rests,
+ties, and slides) while `amp=&vel` scales the oscillator. Parameters on a
+**named block** first stage are all hoisted, so `: lead degree=&m amp=0.3
+cutoff=800 | filter freq=$cutoff` installs `degree`, `amp`, and `cutoff` in the
+command scope before the block runs.
+
+A piped command may instead begin with an **assignment segment**. Every token
+in the assignment segment must be `NAME=VALUE` (with an identifier `NAME` and
+non-empty `VALUE`):
+
+```text
+: cutoff=900 amp=~env*0.4 degree=&m | osc wave=saw | filter freq=$cutoff | gain
+```
+
+The assignment segment installs command-local bindings first; the remaining
+segments are plain block lines, so stage 1 of such a command does **not** hoist
+(DSP words keep all of their own parameters). On `: pitch=C4 | osc wave=saw
+pitch=$pitch+12 | gain`, `pitch=C4` sets the command pitch while `osc`'s
+`pitch=$pitch+12` stays on `osc` rather than overwriting the command pitch.
+
+Command-level bus routing (`>>@bus`, `>@bus`, `>@bus*EXPR`) must be trailing: it
+is accepted only after the final stage, e.g. `: osc | gain >>@verb >@dub*0.3`.
+A trailing tap on the final stage (`: osc | gain >x >>@verb`) stays on the
+stage. Routing anywhere else, or in the middle of a chain, is a compile error
+(`bus routing must appear at the end of an inline command`), as are empty pipe
+segments (`| osc`, `osc |`, or `osc | | filter`). A single-stage command must
+start with a reserved word or one of the `$ ~ < @` sigils; other text without a
+pipe (`: pitch=C4`, `: -bad`) is still reported as `invalid command name '...'`.
 
 - `pitch` (optional, default `A4`) is a [signal expression](#signal-expressions)
   evaluated directly as a MIDI note value. A note literal (`C4`, `C#4`, `Db3`,
@@ -376,8 +433,7 @@ helper while a duplicate name is an error.
   to its numeric value (`0` through `z` map to `0` through `35`), `.` is not a
   valid value, and a trailing `|` holds the final value. A duration sequence is
   scaled with `dur=1b*&d` and divided with `dur=$step/2`. Every resolved
-  duration must be finite and strictly greater than zero. `dur` is currently
-  accepted only by `sine`.
+  duration must be finite and strictly greater than zero.
 - `tie` (optional, default `0`) is a per-note base-36 value. Only base-36 `0`
   is false; every other value (including a slot reference) is true, and `.` is
   not a valid value. `tie=0` starts a new voice (except at an untied rest, which
@@ -413,8 +469,8 @@ preceding patterns, measured as `round(score_time_seconds * sr)`, so fractional
 pattern durations do not accumulate rounding drift and a release tail can
 overlap the next pattern.
 
-Each untied, non-rest note creates an independent **voice** whose sine phase
-starts at zero. Voices may overlap after later notes begin. A tied note updates
+Each untied, non-rest note creates an independent **voice** whose oscillator
+phase starts at zero. Voices may overlap after later notes begin. A tied note updates
 the active voice's scalar controls at its onset without restarting its phase or
 its envelope. A tie group releases at the onset of its final note plus that
 note's `dur`; earlier tied-note durations are ignored. A tied first note, or a
@@ -633,8 +689,8 @@ bpm=112 step=0.5b
 &arp:  047be747047bge74
 &bass: 0...7...9...5...
 
-: sine pitch=C4+&arp  dur=0.45b amp=~bell*0.32
-: sine pitch=C3+&bass dur=1.9b  amp=~pad*0.24
+: osc pitch=C4+&arp  dur=0.45b amp=~bell*0.32
+: osc pitch=C3+&bass dur=1.9b  amp=~pad*0.24
 ```
 
 Sixteen eighth-note steps at 48 kHz, 16-bit stereo: a shimmering Cmaj9 arpeggio
@@ -684,6 +740,11 @@ helper assignments, stack operations `add`/`sub`/`drop`, `osc phase=free`,
 `lp12` pre/post-bus filters, octave unison `transpose`, `ringmod`, `compress`,
 `phaser` frequency bounds, `delay type=cross`, and resonant `chorus`).
 
+`examples/inline.ln` demonstrates inline `: lines` (single-stage and piped),
+`|`-piped instrument and `@bus:` blocks, a leading `k=v |` assignment segment,
+`osc amp=&vel` with `SeqKind::Amp`, bare `gain`, piping a named block into
+inline effects, and an inline `| bus |` chain.
+
 ## Instrument blocks
 
 A bare `NAME:` line whose remainder is empty defines a reusable **stack
@@ -706,7 +767,8 @@ distort type=soft drive=0.3 level=0.9
 Rules:
 
 - A block name is a dotted identifier and may not collide with a reserved
-  command or DSP word (`sine`, `bus`, `osc`, `filter`, `gain`, ...).
+  command or DSP word (`bus`, `osc`, `filter`, `gain`, ...). A user block
+  may be named `sine`, which is no longer a built-in command.
 - After `NAME:`, blank lines and `#` comments are skipped before the first body
   line; the body then runs across consecutive non-blank lines until a blank
   line, a `/` or `.` marker, or end of file. An empty body is an
@@ -714,7 +776,9 @@ Rules:
 - A body line is either one or more `NAME=VALUE` local helper bindings or a
   word line `WORD [NAME=VALUE ...]`. Commands (`:`), slots (`&`), signals
   (`~`), and nested `NAME:` headers are rejected. Duplicate parameters on a
-  word line are errors.
+  word line are errors. Any body line may join several stages with `|`, e.g.
+  `osc wave=saw pitch=$pitch | filter freq=800 | gain`; a piped line and the
+  equivalent multi-line body produce identical audio.
 - Block definitions are global, must appear before a pattern or after a blank
   line, mark the score as `seen_music = true` (so `sr`/`ch`/`bits` must precede
   them), and may be redefined between patterns to affect later patterns only.
@@ -723,19 +787,19 @@ Rules:
 
 ### Invoking a block
 
-Any identifier is accepted as a command name at parse time. `: sine` resolves
-to the built-in generator; `: BLOCKNAME ...` resolves to the current block
-definition and reports `unknown command '...'` if there is none. All standard
-command builtins (`bpm`, `step`, `scale`, `root`, `mode`, `pitch`, `degree`,
-`transpose`, `amp`, `dur`, `tie`) apply, along with arbitrary caller
-parameters:
+Any identifier is accepted as a command name at parse time. `: BLOCKNAME ...`
+resolves to the current block definition and reports `unknown command '...'`
+if there is none, so `: sine` is an unknown command until a `sine:` block is
+defined. All standard command builtins (`bpm`, `step`, `scale`, `root`, `mode`,
+`pitch`, `degree`, `transpose`, `amp`, `dur`, `tie`) apply, along with
+arbitrary caller parameters:
 
 ```text
 : bass degree=&line amp=0.25 filter.q=3 cutoff=500
 ```
 
-Caller parameters are installed into the command scope like `: sine`. Inside
-the block, `$pitch` and `$amp` resolve to the command's compiled voice pitch
+Caller parameters are installed into the command scope. Inside the block,
+`$pitch` and `$amp` resolve to the command's compiled voice pitch
 (degree/pitch plus transpose) and amp tracks. They may appear in any pre-`bus`
 modulatable expression, including local helpers and sub-block arguments, but
 using them in a scalar parameter, a slide target, or any post-`bus` expression
@@ -754,6 +818,20 @@ fixed stack effect, checked statically when the block is invoked:
 | `swap` | `( a b -- b a )` | `add` / `sub` | `( a b -- out )` |
 | `over` | `( a b -- a b a )` | `mul` | `( a b -- out )` (ring mod) |
 | `rot` | `( a b c -- b c a )` | `osc` | `( -- sig )`, or `( mod -- sig )` with `fm` |
+
+`gain` scales the top frame by a modulatable `level`. An explicit `gain
+level=EXPR` reads `&slot` references as amplitudes (`SeqKind::Amp`: `0..z` map
+to `0.0..1.0`, `.` is `0.0`), so `gain level=&vel` and `osc amp=&vel` share one
+interpretation. A **bare** `gain` (no `level=`) defaults to the command's voice
+amp track in a pre-bus section and to unity (`1.0`) after `bus` or inside a
+`@bus:` block. It therefore applies the command's `amp=` (global, leading
+`amp=... | ...` segment, or `: block amp=...`) exactly once, and an envelope in
+that `amp` extends the voice lifetime; it never reads a block-local `amp=`
+assignment (use `gain level=$amp` for that) and is never inserted implicitly. With a global
+`amp=0.5` and `: osc wave=saw pitch=C4 amp=0.3 | gain`, the oscillator scales by
+its explicit `0.3` and the bare `gain` by `$amp` (`0.5`), producing `0.15`;
+bind `amp=0.3` in a leading assignment segment instead (`: amp=0.3 | osc ...
+| gain`) to scale only at `gain`.
 
 A **voice block** has no `bus`: each untied note runs the whole body and its
 output is summed into the pattern. A **bus block** (`bus` must be depth 1, and
@@ -811,7 +889,7 @@ LFO can modulate it.
 
 | Word | Parameters (Mod unless noted) | Notes |
 |---|---|---|
-| `osc` | `wave` (Scalar: `sine`/`tri`/`saw`/`pulse`/`noise`/`pink`/`brown`), `pitch`, `pw`, `detune`, `phase` (Scalar, cycles or `free`), `fm`, `sync`, `sync.pitch`, `seed` (Scalar int) | Split-detuned, thru-zero FM, hard sync, PolyBLEP/PolyBLAMP anti-aliasing, deterministic white/pink/brown noise |
+| `osc` | `wave` (Scalar, default `sine`: `sine`/`tri`/`saw`/`pulse`/`noise`/`pink`/`brown`), `pitch`, `pw`, `detune`, `phase` (Scalar, cycles or `free`), `fm`, `sync`, `sync.pitch`, `seed` (Scalar int), `amp` (Mod, default `1.0`, `SeqKind::Amp` slots, extends voice lifetime) | Split-detuned, thru-zero FM, hard sync, PolyBLEP/PolyBLAMP anti-aliasing, deterministic white/pink/brown noise; an omitted `sync` makes `sync.pitch` unnecessary, so `osc pitch=C4` works after `bus` and inside `@bus:` blocks |
 | `filter` | `type` (Scalar: `lp12`/`lp24`/`hp12`/`bp12`/`hp24`/`bp24`/`notch`/`ap12`), `freq`, `q`, `drive`, `track` (pre-bus only) | ZDF TPT state-variable filter with saturation and key tracking |
 | `fold` | `drive`, `symmetry`, `mix` | Continuous west-coast triangle wavefolder, DC-free when `symmetry` is nonzero |
 | `comb` | at most one of `pitch` (note-aware), `freq`, `time` (Mod duration); `feedback`, `damp`, `mix`, `max` (Scalar duration) | Tuned feedback comb / Karplus-Strong resonator |
@@ -895,7 +973,8 @@ A top-level `@NAME:` line defines a **score-level mix bus** that spans the whole
 score. The body is a post-bus stack program: it starts at depth 1 (the summed
 stereo input of everything routed to it), must leave one signal, and may use
 `lfo`, `slew`, `sh`, `follow`, `send`, taps, signal pushes, `@other` reads, and
-helper sub-blocks. Voice-only syntax (`bus`, `&slots`, `~env`/`~adsr`/`~slide`,
+helper sub-blocks. Like instrument blocks, a `@NAME:` body line may join stages
+with `|`, e.g. `reverb decay=1.1s mix=0.45 | gain level=0.7`. Voice-only syntax (`bus`, `&slots`, `~env`/`~adsr`/`~slide`,
 `$pitch`/`$amp`, `filter track=`) is rejected.
 
 ```text
@@ -939,8 +1018,8 @@ readers but is never mixed into `@master`.
 compress threshold=-20 ratio=6 attack=2ms release=120ms sidechain=$sc
 gain level=0.6
 
-: sine pitch=C2 amp=0.5 >>@kick
-: sine pitch=C3 amp=0.4 >>@bass
+: osc pitch=C2 amp=0.5 >>@kick
+: osc pitch=C3 amp=0.4 >>@bass
 ```
 
 Sending to a bus that is neither defined nor read anywhere, or reading a bus

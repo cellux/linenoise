@@ -7,5 +7,5 @@ bpm=112 step=0.5b
 &arp:  047be747047bge74
 &bass: 0...7...9...5...
 
-: sine pitch=C4+&arp  dur=0.45b amp=~bell*0.32
-: sine pitch=C3+&bass dur=1.9b  amp=~pad*0.24
+: osc pitch=C4+&arp  dur=0.45b amp=~bell*0.32
+: osc pitch=C3+&bass dur=1.9b  amp=~pad*0.24

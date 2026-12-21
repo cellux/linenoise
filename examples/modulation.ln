@@ -25,14 +25,14 @@ bpm=100 step=0.5b
 &shift: 00020000
 &harp:  07c747c79ec97bc7
 
-: sine pitch=~glide<(C4+&notes) \
+: osc pitch=~glide<(C4+&notes) \
        transpose=~glide<&shift \
        tie=&ties \
        dur=0.55s \
        amp=~env*0.30
-: sine pitch=C3+&harp dur=0.12s amp=~ahd*0.18
-: sine pitch=C3 dur=2.2s amp=~ar*0.16
-: sine pitch=G3 dur=2.0s amp=~ads*0.14
+: osc pitch=C3+&harp dur=0.12s amp=~ahd*0.18
+: osc pitch=C3 dur=2.2s amp=~ar*0.16
+: osc pitch=G3 dur=2.0s amp=~ads*0.14
 
 # Pattern 2: departing exponential slide (`~dep>`) on both `pitch` and `amp`
 # swell through a full `AHDSR` envelope, resolving on a warm triad.
@@ -40,10 +40,10 @@ bpm=100 step=0.5b
 &swell: 6mzp6mzp
 &harp2: 59c97bc707c707c7
 
-: sine pitch=~dep>(C4+&ans) \
+: osc pitch=~dep>(C4+&ans) \
        tie=&ties \
        dur=0.55s \
        amp=~dep>(&swell*0.32)*~ahdsr
-: sine pitch=C3+&harp2 dur=0.12s amp=~ahd*0.18
-: sine pitch=F3 dur=2.2s amp=~ar*0.15
-: sine pitch=A3 dur=2.0s amp=~ads*0.13
+: osc pitch=C3+&harp2 dur=0.12s amp=~ahd*0.18
+: osc pitch=F3 dur=2.2s amp=~ar*0.15
+: osc pitch=A3 dur=2.0s amp=~ads*0.13

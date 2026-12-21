@@ -23,21 +23,21 @@ sr=48000 ch=1 bits=16 bpm=116 step=0.5b scale=minor root=A3
 
 # Pattern 1: expressive key-synced `sine` vibrato melody over a free-running
 # `tri` tremolo chord bed.
-: sine degree=&mel  root=A4 dur=0.9b transpose=~sine_vib*0.28 amp=~lead_env*0.28
-: sine degree=&bass root=A2 dur=1.9b amp=~chord_env*(0.24+~tri_trem*0.07)
-: sine pitch=E4 dur=3.8b amp=~chord_env*(0.14+~tri_trem*0.05)
+: osc degree=&mel  root=A4 dur=0.9b transpose=~sine_vib*0.28 amp=~lead_env*0.28
+: osc degree=&bass root=A2 dur=1.9b amp=~chord_env*(0.24+~tri_trem*0.07)
+: osc pitch=E4 dur=3.8b amp=~chord_env*(0.14+~tri_trem*0.05)
 
 # Pattern 2: `saw` pitch-drop accents and `square` chiptune fifth trills over
 # the walking minor bass.
 &trill: 0...4...3...2...
 &drop:  7...5...4...0...
-: sine degree=&trill root=A4 dur=1.6b transpose=~sq_trill*3.5 amp=~lead_env*0.20
-: sine degree=&drop  root=A3 dur=0.5b transpose=~saw_drop*2.0 amp=~pluck_env*0.22
-: sine degree=&bass  root=A2 dur=1.9b amp=~chord_env*0.24
+: osc degree=&trill root=A4 dur=1.6b transpose=~sq_trill*3.5 amp=~lead_env*0.20
+: osc degree=&drop  root=A3 dur=0.5b transpose=~saw_drop*2.0 amp=~pluck_env*0.22
+: osc degree=&bass  root=A2 dur=1.9b amp=~chord_env*0.24
 
 # Pattern 3: generative sample-and-hold (`rand.step`) cosmic arpeggio floating
 # above a slowly drifting `rand.smooth` drone and resolving tonic bass.
 &end_bass: 0.......0.......
-: sine pitch=A4 dur=0.45b transpose=~rstep*7 amp=~pluck_env*0.22
-: sine pitch=A3 dur=3.8b  transpose=~rsmooth*2.5 amp=~chord_env*0.18
-: sine degree=&end_bass root=A2 dur=3.8b amp=~chord_env*0.28
+: osc pitch=A4 dur=0.45b transpose=~rstep*7 amp=~pluck_env*0.22
+: osc pitch=A3 dur=3.8b  transpose=~rsmooth*2.5 amp=~chord_env*0.18
+: osc degree=&end_bass root=A2 dur=3.8b amp=~chord_env*0.28

@@ -18,7 +18,7 @@ use crate::eval::signal::{
 use crate::eval::{reject_sentinels, Render};
 use crate::expr::Expr;
 use crate::params::{self, SeqKind, SlotSeq, StepExpr};
-use crate::score::{Block, BusBlock, Command, Item, Statement};
+use crate::score::{Block, BusBlock, Command, CommandTarget, Item, Statement};
 use crate::signal::SlideRecipe;
 use crate::signal_expr::{self, RawSignalExpr};
 use crate::util::is_identifier;
@@ -88,18 +88,17 @@ impl Evaluator {
         for (target, _) in &recipe.sends {
             self.ever_sent_buses.insert(target.clone());
         }
-        if let Some(template) = &recipe.dsp {
-            for target in &template.post_bus.send_targets {
-                self.ever_sent_buses.insert(target.clone());
-            }
-            for name in template
-                .pre_bus
-                .bus_reads
-                .iter()
-                .chain(template.post_bus.bus_reads.iter())
-            {
-                self.ever_read_buses.insert(name.clone());
-            }
+        let template = &recipe.dsp;
+        for target in &template.post_bus.send_targets {
+            self.ever_sent_buses.insert(target.clone());
+        }
+        for name in template
+            .pre_bus
+            .bus_reads
+            .iter()
+            .chain(template.post_bus.bus_reads.iter())
+        {
+            self.ever_read_buses.insert(name.clone());
         }
     }
 
@@ -214,16 +213,12 @@ impl Evaluator {
                 command.values = command.recipe.fill(pattern_logical)?;
             }
             let command_index = metas.len();
-            let (bus, template, post_mods) = match &command.recipe.dsp {
-                Some(t) => {
-                    let post_mods = if t.has_bus {
-                        build_post_bus_tracks(&t.post_bus.mods)
-                    } else {
-                        Vec::new()
-                    };
-                    (t.has_bus, Some(t.clone()), post_mods)
-                }
-                None => (false, None, Vec::new()),
+            let template = &command.recipe.dsp;
+            let bus = template.has_bus;
+            let post_mods = if bus {
+                build_post_bus_tracks(&template.post_bus.mods)
+            } else {
+                Vec::new()
             };
             let built = command
                 .recipe
@@ -234,9 +229,8 @@ impl Evaluator {
             }
             let sr = command.recipe.sample_rate;
             let (quiet_samples, max_end) = if bus {
-                let t = command.recipe.dsp.as_ref().unwrap();
-                let quiet = quiet_window_samples(&t.post_bus.nodes, sr);
-                let tail_samples = (t.tail * sr).round() as usize;
+                let quiet = quiet_window_samples(&template.post_bus.nodes, sr);
+                let tail_samples = (template.tail * sr).round() as usize;
                 (quiet, active_end + tail_samples)
             } else {
                 (0, active_end)
@@ -244,7 +238,7 @@ impl Evaluator {
             metas.push(CommandMeta {
                 line: command.recipe.line,
                 bus,
-                template,
+                template: template.clone(),
                 post_mods,
                 route: command
                     .recipe
@@ -329,18 +323,17 @@ impl Evaluator {
                 for (target, _) in &meta.sends {
                     sent.entry(target.clone()).or_insert(meta.line);
                 }
-                if let Some(t) = &meta.template {
-                    for target in &t.post_bus.send_targets {
-                        sent.entry(target.clone()).or_insert(meta.line);
-                    }
-                    for name in t
-                        .pre_bus
-                        .bus_reads
-                        .iter()
-                        .chain(t.post_bus.bus_reads.iter())
-                    {
-                        read.entry(name.clone()).or_insert(meta.line);
-                    }
+                let t = &meta.template;
+                for target in &t.post_bus.send_targets {
+                    sent.entry(target.clone()).or_insert(meta.line);
+                }
+                for name in t
+                    .pre_bus
+                    .bus_reads
+                    .iter()
+                    .chain(t.post_bus.bus_reads.iter())
+                {
+                    read.entry(name.clone()).or_insert(meta.line);
                 }
             }
         }
@@ -492,7 +485,59 @@ impl Evaluator {
             self.resolve_slots(&command.prefix, &duration.slots(), SeqKind::Duration, line)?;
         let tie_map = self.resolve_slots(&command.prefix, &tie.slots(), SeqKind::Duration, line)?;
 
-        let mut recipe = CommandRecipe {
+        // A named block and an inline `: line` compile through the identical
+        // block pipeline; only the `Block` value differs.
+        let owned_block;
+        let block: &Block = match &command.target {
+            CommandTarget::Named(name) => self
+                .blocks
+                .get(name)
+                .ok_or_else(|| Error::at(command.line, format!("unknown command '{}'", name)))?,
+            CommandTarget::Inline(body) => {
+                owned_block = Block {
+                    line,
+                    name: "<inline>".to_string(),
+                    body: body.clone(),
+                };
+                &owned_block
+            }
+        };
+        let mut compiler = BlockCompiler::new(self, block, locals.clone(), bpm, sample_rate as f64);
+        compiler.compile(block)?;
+        let template = compiler.finish()?;
+
+        // `&slot` references resolve per sequence kind: `SeqKind::Amp` for
+        // `osc amp=` / `gain level=`, `SeqKind::Numeric` otherwise.
+        let mut numeric: Vec<String> = Vec::new();
+        let mut amps: Vec<String> = Vec::new();
+        for (signal, kind) in template
+            .pre_bus
+            .mods
+            .iter()
+            .zip(template.pre_bus.mod_kinds.iter())
+            .chain(
+                template
+                    .post_bus
+                    .mods
+                    .iter()
+                    .zip(template.post_bus.mod_kinds.iter()),
+            )
+        {
+            let refs = if *kind == SeqKind::Amp {
+                &mut amps
+            } else {
+                &mut numeric
+            };
+            for name in signal.slots() {
+                if !refs.contains(&name) {
+                    refs.push(name);
+                }
+            }
+        }
+        let dsp_slots = self.resolve_slots(&command.prefix, &numeric, SeqKind::Numeric, line)?;
+        let dsp_amp_slots = self.resolve_slots(&command.prefix, &amps, SeqKind::Amp, line)?;
+
+        let recipe = CommandRecipe {
             line,
             pitch,
             degree,
@@ -512,36 +557,12 @@ impl Evaluator {
             scale_offsets: scale.mode_offsets(mode),
             bpm,
             sample_rate: sample_rate as f64,
-            dsp: None,
-            dsp_slots: HashMap::new(),
+            dsp: Arc::new(template),
+            dsp_slots,
+            dsp_amp_slots,
             route: command.route.clone(),
             sends,
         };
-        if command.name != "sine" {
-            let block = self.blocks.get(&command.name).ok_or_else(|| {
-                Error::at(command.line, format!("unknown command '{}'", command.name))
-            })?;
-            let mut compiler =
-                BlockCompiler::new(self, block, locals.clone(), bpm, sample_rate as f64);
-            compiler.compile(block)?;
-            let template = compiler.finish()?;
-            let mut refs: Vec<String> = Vec::new();
-            for signal in template
-                .pre_bus
-                .mods
-                .iter()
-                .chain(template.post_bus.mods.iter())
-            {
-                for name in signal.slots() {
-                    if !refs.contains(&name) {
-                        refs.push(name);
-                    }
-                }
-            }
-            recipe.dsp_slots =
-                self.resolve_slots(&command.prefix, &refs, SeqKind::Numeric, line)?;
-            recipe.dsp = Some(Arc::new(template));
-        }
         let values = recipe.materialize(recipe.note_count())?;
         Ok(PreparedCommand { recipe, values })
     }

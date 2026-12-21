@@ -14,29 +14,29 @@ bpm=124 step=0.25b scale=minor root=E4
 
 # Lead-in: a sparse intro pulse, discarded because a `/` follows.
 &intro: 0...4...0...2...
-: sine degree=&intro amp=~pluck*0.25
+: osc degree=&intro amp=~pluck*0.25
 
 # Draft verse: discarded when the next `/` moves the goalpost forward.
 &draft: 0.2.4.5.4.2.0...
-: sine degree=&draft amp=~pluck*0.25
+: osc degree=&draft amp=~pluck*0.25
 
 /
 # Selected chorus: starts cleanly at time zero with bass, chords, and hook.
 &ch.bass: 0...0.0.5...5.5.3...3.3.4...4.6.
 &ch.arp:  02474202579c9757357a7535468b8646
 &ch.hook: 7..6.4..5..4.2..3..5.7..8.7.6.4.
-: sine degree=&ch.bass root=E2 dur=0.45b amp=~bass*0.28
-: sine degree=&ch.arp  root=E3 dur=0.22b amp=~pluck*0.18
-: sine degree=&ch.hook root=E4 dur=0.65b amp=~pad*0.22
+: osc degree=&ch.bass root=E2 dur=0.45b amp=~bass*0.28
+: osc degree=&ch.arp  root=E3 dur=0.22b amp=~pluck*0.18
+: osc degree=&ch.hook root=E4 dur=0.65b amp=~pad*0.22
 
 # Answering bar of the selected chorus resolving to the tonic.
 &ch.end:  0...0...0.......
 &ch.mel:  7.9.b.9.7..4.2.0
-: sine degree=&ch.end root=E2 dur=1.8b  amp=~bass*0.28
-: sine degree=&ch.arp root=E3 dur=0.22b amp=~pluck*0.16
-: sine degree=&ch.mel root=E4 dur=0.7b  amp=~pad*0.22
+: osc degree=&ch.end root=E2 dur=1.8b  amp=~bass*0.28
+: osc degree=&ch.arp root=E3 dur=0.22b amp=~pluck*0.16
+: osc degree=&ch.mel root=E4 dur=0.7b  amp=~pad*0.22
 
 # Terminating marker: the unfinished sketch below is never parsed.
 .
 &sketch: 7654
-: sine degree=&sketch amp=0.2
+: osc degree=&sketch amp=0.2

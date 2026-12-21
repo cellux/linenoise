@@ -11,7 +11,7 @@ use crate::eval::program::{BlockTemplate, DspNode, DspOp, DspTemplate, UnisonPar
 use crate::eval::scope::{parse_scalar, LocalFrame};
 use crate::eval::signal::{uses_post_forbidden, ResolvedSignal};
 use crate::eval::{reject_sentinels, SENTINEL_AMP, SENTINEL_PITCH};
-use crate::params;
+use crate::params::{self, SeqKind};
 use crate::score::{Block, BlockLine, BusBlock, TapMode, TapSuffix};
 use crate::signal_expr::{self, RawSignalExpr};
 use crate::util::{exact_int, is_identifier};
@@ -27,6 +27,8 @@ pub(crate) struct BlockCompiler<'a> {
     scope: Option<Rc<LocalFrame>>,
     nodes: Vec<DspNode>,
     mods: Vec<ResolvedSignal>,
+    /// Sequence kind of each registered mod, parallel to `mods`.
+    mod_kinds: Vec<SeqKind>,
     depth: i64,
     pre: DspTemplate,
     has_bus: bool,
@@ -113,6 +115,7 @@ impl<'a> BlockCompiler<'a> {
             scope: Some(pitch),
             nodes: Vec::new(),
             mods: Vec::new(),
+            mod_kinds: Vec::new(),
             depth: if is_bus_block { 1 } else { 0 },
             pre: DspTemplate::default(),
             has_bus: is_bus_block,
@@ -138,13 +141,14 @@ impl<'a> BlockCompiler<'a> {
             .expand(value, line, self.scope.as_ref(), &mut stack)
     }
 
-    fn push_signal(&mut self, signal: ResolvedSignal) -> usize {
+    fn push_signal(&mut self, signal: ResolvedSignal, kind: SeqKind) -> usize {
         self.mods.push(signal);
+        self.mod_kinds.push(kind);
         self.mods.len() - 1
     }
 
     /// Resolve, validate, and register a parsed raw signal.
-    fn register_signal(&mut self, raw: RawSignalExpr, line: usize) -> Result<ModId> {
+    fn register_signal(&mut self, raw: RawSignalExpr, line: usize, kind: SeqKind) -> Result<ModId> {
         let signal = self
             .eval
             .resolve_signal(&raw, self.scope.as_ref(), line, self.bpm)?;
@@ -155,7 +159,7 @@ impl<'a> BlockCompiler<'a> {
                 "slots, envelopes, slides, and $pitch/$amp are not allowed after bus",
             ));
         }
-        Ok(self.push_signal(signal))
+        Ok(self.push_signal(signal, kind))
     }
 
     fn apply_effect(&mut self, need: i64, delta: i64, line: usize, kind_name: &str) -> Result<()> {
@@ -265,7 +269,7 @@ impl<'a> BlockCompiler<'a> {
                 "slots, envelopes, slides, and $pitch/$amp are not allowed after bus",
             ));
         }
-        let index = self.push_signal(signal);
+        let index = self.push_signal(signal, SeqKind::Numeric);
         self.apply_effect(0, 1, line, "signal push")?;
         self.push_node(DspOp::PushSignal(index), line);
         Ok(())
@@ -447,7 +451,13 @@ impl<'a> BlockCompiler<'a> {
             "gain" => {
                 let map = collect_params(params, &["level"], line)?;
                 self.apply_effect(1, 0, line, word)?;
-                let level = mod_or_default(self, &map, "level", 1.0, line, false)?;
+                let level = match map.get("level") {
+                    Some(value) => self.mod_amp(value, line)?,
+                    None if self.in_post => {
+                        self.push_signal(ResolvedSignal::Num(1.0), SeqKind::Numeric)
+                    }
+                    None => self.push_signal(ResolvedSignal::VoiceAmp, SeqKind::Amp),
+                };
                 self.push_node(DspOp::Gain { level }, line);
             }
             "send" => self.compile_send(params, line)?,
@@ -667,6 +677,7 @@ impl<'a> BlockCompiler<'a> {
         DspTemplate {
             nodes: std::mem::take(&mut self.nodes),
             mods: std::mem::take(&mut self.mods),
+            mod_kinds: std::mem::take(&mut self.mod_kinds),
             tap_count,
             feedback_latches: std::mem::take(&mut self.feedback_latches),
             bus_reads: std::mem::take(&mut self.bus_reads),
@@ -773,13 +784,19 @@ impl CompileCtx for BlockCompiler<'_> {
     fn mod_signal(&mut self, value: &str, line: usize, allow_notes: bool) -> Result<ModId> {
         let expanded = self.expand(value, line)?;
         let raw = signal_expr::parse_signal_expr(&expanded, allow_notes, line)?;
-        self.register_signal(raw, line)
+        self.register_signal(raw, line, SeqKind::Numeric)
     }
 
     fn mod_duration(&mut self, value: &str, line: usize) -> Result<ModId> {
         let expanded = self.expand(value, line)?;
         let raw = signal_expr::parse_duration_signal_expr(&expanded, self.bpm, line)?;
-        self.register_signal(raw, line)
+        self.register_signal(raw, line, SeqKind::Numeric)
+    }
+
+    fn mod_amp(&mut self, value: &str, line: usize) -> Result<ModId> {
+        let expanded = self.expand(value, line)?;
+        let raw = signal_expr::parse_signal_expr(&expanded, false, line)?;
+        self.register_signal(raw, line, SeqKind::Amp)
     }
 
     fn const_mod_value(&self, id: ModId) -> Option<f64> {
@@ -787,14 +804,14 @@ impl CompileCtx for BlockCompiler<'_> {
     }
 
     fn const_mod(&mut self, value: f64) -> ModId {
-        self.push_signal(ResolvedSignal::Num(value))
+        self.push_signal(ResolvedSignal::Num(value), SeqKind::Numeric)
     }
 
     fn default_voice_pitch(&mut self, line: usize) -> Result<ModId> {
         if self.in_post {
             Err(Error::at(line, "osc pitch is required after bus"))
         } else {
-            Ok(self.push_signal(ResolvedSignal::VoicePitch))
+            Ok(self.push_signal(ResolvedSignal::VoicePitch, SeqKind::Numeric))
         }
     }
 }

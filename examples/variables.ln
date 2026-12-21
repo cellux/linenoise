@@ -22,16 +22,16 @@ x=12
 &levels: z9g7z9c7z9g7z8a6
 &0:      037a730258c8730.
 &bass:   0...5...7...0...
-: sine pitch=D4+&0    dur=0.45b amp=~pluck*&levels/2*0.6
-: sine pitch=D2+&bass dur=1.8b  amp=~warm*0.26
+: osc pitch=D4+&0    dur=0.45b amp=~pluck*&levels/2*0.6
+: osc pitch=D2+&bass dur=1.8b  amp=~warm*0.26
 
 # Command-local bindings: `base` and `offset` are helpers read by `pitch`, and
 # the local `amp` captures the global `amp` it shadows. A counter-voice enters
 # an octave above via `$y`.
 amp=0.48
-: sine base=D4 offset=7 pitch=$base+$offset+&0 dur=0.45b amp=~pluck*$amp/2
-: sine pitch=D3+&0 transpose=$y dur=0.45b amp=~pluck*0.18
-: sine pitch=D2+&bass dur=1.8b amp=~warm*0.26
+: base=D4 offset=7 pitch=$base+$offset+&0 dur=0.45b amp=~pluck*$amp/2 | osc | gain
+: osc pitch=D3+&0 transpose=$y dur=0.45b amp=~pluck*0.18
+: osc pitch=D2+&bass dur=1.8b amp=~warm*0.26
 
 # Variation finale: non-cycling holding slot (`|` holds the final pitch of
 # `&vmel`), command slot prefix (`:v` resolves `&mel` -> `&vmel`, `&shift` ->
@@ -40,6 +40,6 @@ amp=0.48
 &vmel:   037ac|
 &vshift: 0000002320235320
 &vbass:  0...0...5...7...
-:v sine bpm=150 pitch=D4+&mel+&shift dur=0.45b amp=~pluck*${gain=${fallback=0.28}}
-:v sine bpm=150 pitch=D3+&mel        dur=0.45b amp=~pluck*0.18 transpose=${y}
-:v sine bpm=150 pitch=D2+&bass       dur=1.6b  amp=~warm*0.26
+:v osc bpm=150 pitch=D4+&mel+&shift dur=0.45b amp=~pluck*${gain=${fallback=0.28}}
+:v osc bpm=150 pitch=D3+&mel        dur=0.45b amp=~pluck*0.18 transpose=${y}
+:v osc bpm=150 pitch=D2+&bass       dur=1.6b  amp=~warm*0.26

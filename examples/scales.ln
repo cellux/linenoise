@@ -14,39 +14,39 @@ bpm=128 step=0.25b
 # Pattern 1: C major (the default scale) -- bright ascending harp over bass.
 &maj:  024679b976420247
 &b1:   0...4...5...4...
-: sine degree=&maj root=C4 dur=0.45b amp=~harp*0.24
-: sine degree=&b1  root=C3 dur=0.9b  amp=~bass*0.24
+: osc degree=&maj root=C4 dur=0.45b amp=~harp*0.24
+: osc degree=&b1  root=C3 dur=0.9b  amp=~bass*0.24
 
 # Pattern 2: natural minor by name (`scale=minor`) in A minor.
 scale=minor root=A3
 &min:  0235753246797642
 &b2:   0...5...3...4...
-: sine degree=&min root=A4 dur=0.45b amp=~harp*0.24
-: sine degree=&b2  root=A2 dur=0.9b  amp=~bass*0.24
+: osc degree=&min root=A4 dur=0.45b amp=~harp*0.24
+: osc degree=&b2  root=A2 dur=0.9b  amp=~bass*0.24
 
 # Pattern 3: custom pentatonic scale (`02479`) rotated to mode 1 (Dorian feel)
 # rooted at G3.
 scale=02479 root=G3 mode=1
 &dor:  0123456543210245
 &b3:   0...2...3...1...
-: sine degree=&dor root=G4 dur=0.45b amp=~harp*0.24
-: sine degree=&b3  root=G2 dur=0.9b  amp=~bass*0.24
+: osc degree=&dor root=G4 dur=0.45b amp=~harp*0.24
+: osc degree=&b3  root=G2 dur=0.9b  amp=~bass*0.24
 
 # Pattern 4: scale alias (`mp` = minor-pentatonic) with numeric MIDI root (`60` = C4).
 scale=mp root=60 mode=0
 &mp:   0.234.5.432.0230
 &b4:   0...3...2...0...
-: sine degree=&mp root=60 dur=0.45b amp=~harp*0.24
-: sine degree=&b4 root=48 dur=0.9b  amp=~bass*0.24
+: osc degree=&mp root=60 dur=0.45b amp=~harp*0.24
+: osc degree=&b4 root=48 dur=0.9b  amp=~bass*0.24
 
 # Pattern 5: explicit pitch spellings -- accidentals (`C#4`, lowercase `f#4`),
 # hyphenated alias (`C-4`), bare MIDI (`69`), and warm fractional `transpose`
 # chorusing to resolve the piece on a shimmering chord.
-: sine pitch=C#4 transpose=0.08 dur=1.8b amp=~bell*0.16
-: sine pitch=f#4                dur=1.8b amp=~bell*0.16
-: sine pitch=A4  transpose=-0.08 dur=1.8b amp=~bell*0.16
+: osc pitch=C#4 transpose=0.08 dur=1.8b amp=~bell*0.16
+: osc pitch=f#4                dur=1.8b amp=~bell*0.16
+: osc pitch=A4  transpose=-0.08 dur=1.8b amp=~bell*0.16
 
-: sine pitch=C-4 dur=2.5b amp=~bell*0.18
-: sine pitch=E4  dur=2.5b amp=~bell*0.15
-: sine pitch=G4  dur=2.5b amp=~bell*0.15
-: sine pitch=69  dur=2.5b amp=~bell*0.14
+: osc pitch=C-4 dur=2.5b amp=~bell*0.18
+: osc pitch=E4  dur=2.5b amp=~bell*0.15
+: osc pitch=G4  dur=2.5b amp=~bell*0.15
+: osc pitch=69  dur=2.5b amp=~bell*0.14

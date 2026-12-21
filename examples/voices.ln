@@ -18,11 +18,11 @@ bpm=104 step=0.5b
 &ties:   0111011101110111
 &pizz:   07c747c759c97bc7
 
-: sine pitch=C4+&melody \
+: osc pitch=C4+&melody \
        dur=0.65b \
        tie=&ties \
        amp=~cello*0.32
-: sine pitch=C3+&pizz \
+: osc pitch=C3+&pizz \
        dur=0.8b \
        amp=~pizz*0.22
 
@@ -32,10 +32,10 @@ bpm=104 step=0.5b
 &hold_ties: 0111111101111111
 &cadence:   07c759c97bd707c7
 
-: sine pitch=C4+&held \
+: osc pitch=C4+&held \
        tie=&hold_ties \
        dur=0.9b \
        amp=~cello*0.32
-: sine pitch=C3+&cadence \
+: osc pitch=C3+&cadence \
        dur=0.8b \
        amp=~pizz*0.22

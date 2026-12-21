@@ -270,6 +270,7 @@ struct OscSpec {
     sync_pitch: ModId,
     seed: i64,
     fm: Option<ModId>,
+    amp: Option<ModId>,
     node_index: u64,
     line: usize,
 }
@@ -289,6 +290,10 @@ impl DspSpec for OscSpec {
         } else {
             EnvEffect::PushEmpty
         }
+    }
+
+    fn lifetime_mod(&self) -> Option<ModId> {
+        self.amp
     }
 
     fn instantiate(&self, ctx: &InstanceCtx) -> Box<dyn DspProcessor> {
@@ -349,9 +354,14 @@ impl DspProcessor for OscProcessor {
         } else {
             0.0
         };
+        let amp = match self.spec.amp {
+            Some(id) => ctx.eval_mod(id, line)?,
+            None => 1.0,
+        };
         let value = self
             .state
-            .process(freq, detune, pw, fm_index, mod_mono, sync, sync_freq);
+            .process(freq, detune, pw, fm_index, mod_mono, sync, sync_freq)
+            * amp;
         stack.push([value, value]);
         Ok(())
     }
@@ -374,6 +384,7 @@ pub fn compile(
             "sync",
             "sync.pitch",
             "seed",
+            "amp",
         ],
         line,
     )?;
@@ -406,9 +417,14 @@ pub fn compile(
         }
         None => (0.0, false),
     };
+    let has_sync = map.contains_key("sync");
     let sync = mod_or_default(ctx, &map, "sync", 0.0, line, false)?;
     let sync_pitch = match map.get("sync.pitch") {
         Some(value) => ctx.mod_signal(value, line, true)?,
+        None if !has_sync => ctx.const_mod(0.0),
+        None if ctx.in_post() => {
+            return Err(Error::at(line, "osc sync.pitch is required after bus"));
+        }
         None => ctx.default_voice_pitch(line)?,
     };
     let seed = match map.get("seed") {
@@ -417,6 +433,10 @@ pub fn compile(
     };
     let fm = match map.get("fm") {
         Some(value) => Some(ctx.mod_signal(value, line, false)?),
+        None => None,
+    };
+    let amp = match map.get("amp") {
+        Some(value) => Some(ctx.mod_amp(value, line)?),
         None => None,
     };
     let node_index = ctx.node_index();
@@ -431,6 +451,7 @@ pub fn compile(
         sync_pitch,
         seed,
         fm,
+        amp,
         node_index,
         line,
     }))
