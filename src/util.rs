@@ -87,14 +87,28 @@ pub fn scan_identifier(bytes: &[u8], start: usize) -> Option<usize> {
 }
 
 /// Wrap a finite value into `[0.0, 1.0)`, equivalent to `x.rem_euclid(1.0)`
-/// without calling `libm::fmod`.
-#[inline]
+/// without calling `libm::fmod` (and avoiding `libm::floor` on the common
+/// `[-1.0, 2.0)` range).
+#[inline(always)]
 pub fn wrap_unit(x: f64) -> f64 {
-    let r = x - x.floor();
-    if r >= 1.0 {
-        0.0
+    if (0.0..1.0).contains(&x) {
+        x
+    } else if (1.0..2.0).contains(&x) {
+        x - 1.0
+    } else if (-1.0..0.0).contains(&x) {
+        let r = x + 1.0;
+        if r >= 1.0 {
+            0.0
+        } else {
+            r
+        }
     } else {
-        r
+        let r = x - x.floor();
+        if r >= 1.0 {
+            0.0
+        } else {
+            r
+        }
     }
 }
 

@@ -10,10 +10,12 @@ use crate::util::wrap_unit;
 /// Multi-voice chorus / flanger.
 #[derive(Debug, Clone)]
 pub struct Chorus {
-    sr: f64,
+    inv_sr: f64,
     line: DelayLine,
     delay: f64,
     phase: f64,
+    last_voices: usize,
+    gains: [(f64, f64); 4],
 }
 
 impl Chorus {
@@ -21,14 +23,17 @@ impl Chorus {
     pub fn new(sr: f64, delay_samples: f64) -> Self {
         let capacity = (delay_samples * 1.45).ceil() as usize + 4;
         Chorus {
-            sr,
+            inv_sr: 1.0 / sr,
             line: DelayLine::new(capacity),
             delay: delay_samples,
             phase: 0.0,
+            last_voices: 0,
+            gains: [(1.0, 1.0); 4],
         }
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline]
     pub fn process(
         &mut self,
         input: Frame,
@@ -38,34 +43,41 @@ impl Chorus {
         feedback: f64,
         level: f64,
     ) -> Frame {
-        self.phase = wrap_unit(self.phase + rate / self.sr);
+        self.phase = wrap_unit(self.phase + rate * self.inv_sr);
         if level == 0.0 && feedback == 0.0 {
             self.line.write(input);
             return input;
         }
         let n = voices.clamp(1, 4);
+        if n != self.last_voices {
+            self.last_voices = n;
+            for (voice, gain) in self.gains.iter_mut().enumerate().take(n) {
+                *gain = if n == 1 {
+                    (1.0, 1.0)
+                } else {
+                    let u = 2.0 * voice as f64 / (n as f64 - 1.0) - 1.0;
+                    balance(u)
+                };
+            }
+        }
+        let inv_n = 1.0 / n as f64;
         let mut wet = [0.0; 2];
         let mut avg = [0.0; 2];
         for voice in 0..n {
-            let p = wrap_unit(self.phase + voice as f64 / n as f64);
+            let p = wrap_unit(self.phase + voice as f64 * inv_n);
             let lfo = (std::f64::consts::TAU * p).sin();
             let delay = (self.delay * (1.0 + 0.45 * depth * lfo)).max(1.0);
-            let (lg, rg) = if n == 1 {
-                (1.0, 1.0)
-            } else {
-                let u = 2.0 * voice as f64 / (n as f64 - 1.0) - 1.0;
-                balance(u)
-            };
+            let (lg, rg) = self.gains[voice];
             let tap = [self.line.read(0, delay), self.line.read(1, delay)];
             avg[0] += tap[0];
             avg[1] += tap[1];
             wet[0] += tap[0] * lg;
             wet[1] += tap[1] * rg;
         }
-        avg[0] /= n as f64;
-        avg[1] /= n as f64;
-        wet[0] /= n as f64;
-        wet[1] /= n as f64;
+        avg[0] *= inv_n;
+        avg[1] *= inv_n;
+        wet[0] *= inv_n;
+        wet[1] *= inv_n;
         self.line
             .write([input[0] + feedback * avg[0], input[1] + feedback * avg[1]]);
         [input[0] + level * wet[0], input[1] + level * wet[1]]

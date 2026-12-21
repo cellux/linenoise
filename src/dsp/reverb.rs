@@ -82,7 +82,7 @@ impl MonoDelayLine {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn read(&self, delay: f64) -> f64 {
         let capacity = self.buf.len();
         let cap = capacity as f64;
@@ -93,18 +93,21 @@ impl MonoDelayLine {
                 read = read.rem_euclid(cap);
             }
         }
-        let base = read.floor() as usize;
-        let frac = read - base as f64;
-        let a = self.buf[base % capacity];
-        let b = self.buf[(base + 1) % capacity];
+        let base_raw = read as usize;
+        let frac = read - base_raw as f64;
+        let base = if base_raw < capacity { base_raw } else { 0 };
+        let next = if base + 1 < capacity { base + 1 } else { 0 };
+        let a = self.buf[base];
+        let b = self.buf[next];
         a + (b - a) * frac
     }
 
-    #[inline]
+    #[inline(always)]
     fn write(&mut self, sample: f64) {
         let capacity = self.buf.len();
         self.buf[self.write] = sample;
-        self.write = (self.write + 1) % capacity;
+        let next = self.write + 1;
+        self.write = if next < capacity { next } else { 0 };
     }
 }
 
@@ -120,6 +123,8 @@ pub struct Reverb {
     base: [f64; 8],
     lp: [f64; 8],
     phase: [f64; 8],
+    last_decay: f64,
+    tank_gain: [f64; 8],
 }
 
 impl Reverb {
@@ -145,6 +150,8 @@ impl Reverb {
             base,
             lp: [0.0; 8],
             phase: [0.0; 8],
+            last_decay: f64::NAN,
+            tank_gain: [0.0; 8],
         }
     }
 
@@ -196,8 +203,14 @@ impl Reverb {
             d[index] = self.tank[index].read(read_delay);
         }
         let damp_a = 0.85 * damp;
+        if decay != self.last_decay {
+            self.last_decay = decay;
+            for index in 0..8 {
+                self.tank_gain[index] = 10f64.powf(-3.0 * (self.base[index] / self.sr) / decay);
+            }
+        }
         for index in 0..8 {
-            let g = 10f64.powf(-3.0 * (self.base[index] / self.sr) / decay);
+            let g = self.tank_gain[index];
             self.lp[index] = (1.0 - damp_a) * (d[index] * g) + damp_a * self.lp[index];
         }
         let mixed = hadamard8(&self.lp);
@@ -229,7 +242,6 @@ const DATTORRO_WET_SCALE: f64 = 2.49;
 #[derive(Debug, Clone)]
 pub struct DattorroReverb {
     sr: f64,
-    size: f64,
     predelay: Option<DelayLine>,
     predelay_samples: usize,
     input_diff: Vec<MonoDelayLine>,
@@ -245,6 +257,10 @@ pub struct DattorroReverb {
     d2: [MonoDelayLine; 2],
     d2_len: [f64; 2],
     phase: [f64; 2],
+    last_decay: f64,
+    tank_gain: [f64; 2],
+    taps_l: [(usize, usize, f64, f64); 7],
+    taps_r: [(usize, usize, f64, f64); 7],
 }
 
 impl DattorroReverb {
@@ -261,11 +277,23 @@ impl DattorroReverb {
         let ap2_len = DATTORRO_AP2.map(scaled);
         let d1_len = DATTORRO_D1.map(scaled);
         let d2_len = DATTORRO_D2.map(scaled);
+        let precompute_taps = |raw: [(usize, usize, f64, f64); 7]| {
+            raw.map(|(half, line, offset, sign)| {
+                let delay = (offset * scale).max(1.0);
+                let limit = match line {
+                    0 => d1_len[half],
+                    1 => ap2_len[half],
+                    _ => d2_len[half],
+                };
+                (half, line, delay.min(limit), sign)
+            })
+        };
+        let taps_l = precompute_taps(DATTORRO_TAPS_L);
+        let taps_r = precompute_taps(DATTORRO_TAPS_R);
         // A modulated allpass needs headroom for its LFO excursion.
         let ap_cap = |len: f64| (len * 1.45).ceil() as usize + 4;
         DattorroReverb {
             sr,
-            size,
             predelay: (predelay_samples > 0).then(|| DelayLine::new(predelay_samples + 2)),
             predelay_samples,
             input_diff,
@@ -293,17 +321,20 @@ impl DattorroReverb {
             ],
             d2_len,
             phase: [0.0; 2],
+            last_decay: f64::NAN,
+            tank_gain: [0.0; 2],
+            taps_l,
+            taps_r,
         }
     }
 
-    /// Read an output tap on `half` at Dattorro reference offset `offset`.
-    fn tap(&self, half: usize, line: usize, offset: f64) -> f64 {
-        let scale = (self.sr / DATTORRO_REF_SR) * self.size;
-        let delay = (offset * scale).max(1.0);
+    /// Read an output tap on `half` at pre-scaled `delay`.
+    #[inline(always)]
+    fn tap(&self, half: usize, line: usize, delay: f64) -> f64 {
         match line {
-            0 => self.d1[half].read(delay.min(self.d1_len[half])),
-            1 => self.ap2[half].read(delay.min(self.ap2_len[half])),
-            _ => self.d2[half].read(delay.min(self.d2_len[half])),
+            0 => self.d1[half].read(delay),
+            1 => self.ap2[half].read(delay),
+            _ => self.d2[half].read(delay),
         }
     }
 
@@ -349,11 +380,15 @@ impl DattorroReverb {
         }
 
         // 4. Cross-coupled figure-eight tank.
-        let half_time = |h: usize| {
-            (self.ap1_len[h] + self.d1_len[h] + self.ap2_len[h] + self.d2_len[h]) / self.sr
-        };
-        let gain: [f64; 2] =
-            [0, 1].map(|h| 10f64.powf(-3.0 * half_time(h) / decay).clamp(0.0, 0.9995));
+        if decay != self.last_decay {
+            self.last_decay = decay;
+            let half_time = |h: usize| {
+                (self.ap1_len[h] + self.d1_len[h] + self.ap2_len[h] + self.d2_len[h]) / self.sr
+            };
+            self.tank_gain =
+                [0, 1].map(|h| 10f64.powf(-3.0 * half_time(h) / decay).clamp(0.0, 0.9995));
+        }
+        let gain = self.tank_gain;
         let damp_coef = (0.85 * damp).clamp(0.0, 0.99);
         let d2_prev = [
             self.d2[0].read(self.d2_len[0]),
@@ -396,11 +431,11 @@ impl DattorroReverb {
         // 5. Seven-tap stereo output summation (Dattorro 1997 Table 2).
         let mut wet_l = 0.0;
         let mut wet_r = 0.0;
-        for &(half, line, offset, sign) in &DATTORRO_TAPS_L {
-            wet_l += sign * self.tap(half, line, offset);
+        for &(half, line, delay, sign) in &self.taps_l {
+            wet_l += sign * self.tap(half, line, delay);
         }
-        for &(half, line, offset, sign) in &DATTORRO_TAPS_R {
-            wet_r += sign * self.tap(half, line, offset);
+        for &(half, line, delay, sign) in &self.taps_r {
+            wet_r += sign * self.tap(half, line, delay);
         }
         wet_l *= DATTORRO_WET_SCALE / 7.0;
         wet_r *= DATTORRO_WET_SCALE / 7.0;
@@ -476,6 +511,7 @@ impl DspSpec for ReverbSpec {
 
 /// Either reverb topology, behind one dynamic processor.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 enum ReverbState {
     Fdn(Reverb),
     Dattorro(DattorroReverb),

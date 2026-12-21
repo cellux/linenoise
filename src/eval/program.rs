@@ -3,11 +3,13 @@
 use std::sync::Arc;
 
 use crate::dsp::{
-    pop_frame, DspProcessor, DspSpec, Frame, InstanceCtx, ModEval, ModId, ProcessCtx,
+    pop_frame, BlockCtx, BlockModEval, DspProcessor, DspSpec, Frame, InstanceCtx, ModEval, ModId,
+    ProcessCtx, BLOCK_SIZE,
 };
 use crate::error::{Error, Result};
-use crate::eval::signal::{ResolvedSignal, SignalTrack, VoiceRefs};
+use crate::eval::signal::{FastMod, ResolvedSignal, SignalTrack, VoiceRefs};
 use crate::params::SeqKind;
+use crate::signal::LfoSync;
 
 /// One compiled stack operation.
 ///
@@ -151,16 +153,50 @@ pub(crate) fn quiet_window_samples(nodes: &[DspNode], sr: f64) -> usize {
     ((0.1 * sr).round() as usize).max(max_chain_delay_samples(nodes)) + 1
 }
 
-/// Build the fast-path constant table for `mods`: finite constants are stored
-/// directly; dynamic tracks (and any non-finite constant) are stored as `NAN`
-/// so [`ProcessCtx::eval_mod`] falls back to [`ModEval::eval_mod`].
-fn build_const_mods(mods: &[SignalTrack]) -> Vec<f64> {
-    mods.iter()
-        .map(|track| match track {
-            SignalTrack::Const(v) if v.is_finite() => *v,
-            _ => f64::NAN,
-        })
-        .collect()
+/// Compute the voice's constant pitch (`pitch + transpose + pitch_offset`) when
+/// both `pitch` and `transpose` are constant finite scalars.
+fn resolve_const_voice_pitch(refs: &VoiceRefs) -> Option<f64> {
+    let pitch = match refs.pitch {
+        Some(SignalTrack::Const(v)) if v.is_finite() => *v,
+        _ => return None,
+    };
+    let transpose = match refs.transpose {
+        Some(SignalTrack::Const(v)) if v.is_finite() => *v,
+        None => 0.0,
+        _ => return None,
+    };
+    let total = pitch + transpose + refs.pitch_offset;
+    total.is_finite().then_some(total)
+}
+
+/// Compute the voice's constant amplitude when `refs.amp` is a finite constant.
+fn resolve_const_voice_amp(refs: &VoiceRefs) -> Option<f64> {
+    match refs.amp {
+        Some(SignalTrack::Const(v)) if v.is_finite() => Some(*v),
+        _ => None,
+    }
+}
+
+/// Build the per-voice constant table and flat fast-mod table for `mods`.
+///
+/// Constant expressions (including `$pitch`, `$pitch + 12`, `$amp`, etc. when
+/// the voice's pitch/amp are constant) fold directly into `const_mods` for a
+/// zero-dispatch load; affine envelopes, LFOs, ramps, and taps compile to
+/// [`FastMod`] entries evaluated without recursive tree walking.
+fn build_mod_tables(mods: &[SignalTrack], refs: &VoiceRefs) -> (Vec<f64>, Vec<FastMod>, f64) {
+    let const_pitch = resolve_const_voice_pitch(refs);
+    let const_amp = resolve_const_voice_amp(refs);
+    let mut const_mods = Vec::with_capacity(mods.len());
+    let mut fast_mods = Vec::with_capacity(mods.len());
+    for track in mods {
+        let fast = track.compile_fast(const_pitch, const_amp);
+        match fast {
+            FastMod::Const(v) => const_mods.push(v),
+            _ => const_mods.push(f64::NAN),
+        }
+        fast_mods.push(fast);
+    }
+    (const_mods, fast_mods, const_pitch.unwrap_or(f64::NAN))
 }
 
 /// Sample-time dynamic evaluator implementing [`ModEval`].
@@ -171,21 +207,62 @@ struct SampleEval<'a> {
     pattern_seconds: f64,
     refs: &'a VoiceRefs<'a>,
     mods: &'a [SignalTrack],
+    fast_mods: &'a [FastMod],
     taps: &'a [Frame],
 }
 
 impl ModEval for SampleEval<'_> {
-    #[inline]
+    #[inline(always)]
     fn eval_mod(&self, id: ModId, line: usize) -> Result<f64> {
-        let value = self.mods[id].eval(
-            self.sample,
-            self.elapsed,
-            self.score_seconds,
-            self.pattern_seconds,
-            self.refs,
-            line,
-            self.taps,
-        )?;
+        let value = match self.fast_mods[id] {
+            FastMod::Const(v) => v,
+            FastMod::AffineEnv {
+                offset,
+                scale,
+                recipe,
+            } => offset + scale * recipe.value(self.elapsed, self.refs.gate),
+            FastMod::AffineLfo {
+                offset,
+                scale,
+                recipe,
+            } => {
+                let base = match recipe.sync {
+                    LfoSync::Key => self.elapsed,
+                    LfoSync::Free => self.score_seconds,
+                    LfoSync::Pattern => self.pattern_seconds,
+                };
+                offset + scale * recipe.value(recipe.phase + base * recipe.freq)
+            }
+            FastMod::AffineRamp {
+                offset,
+                scale,
+                recipe,
+            } => {
+                let t = match recipe.sync {
+                    LfoSync::Key => self.elapsed,
+                    LfoSync::Free => self.score_seconds,
+                    LfoSync::Pattern => self.pattern_seconds,
+                };
+                offset + scale * recipe.value(t)
+            }
+            FastMod::AffineTap { offset, scale, id } => {
+                let v = self
+                    .taps
+                    .get(id)
+                    .map(|frame| 0.5 * (frame[0] + frame[1]))
+                    .unwrap_or(0.0);
+                offset + scale * v
+            }
+            FastMod::Dynamic => self.mods[id].eval(
+                self.sample,
+                self.elapsed,
+                self.score_seconds,
+                self.pattern_seconds,
+                self.refs,
+                line,
+                self.taps,
+            )?,
+        };
         if !value.is_finite() {
             return Err(Error::at(
                 line,
@@ -230,11 +307,14 @@ impl ModEval for SampleEval<'_> {
 /// Execute one sample through `nodes`, updating `stack`, `processors`, `taps`,
 /// `feedback_latches`, and `sends`, and returning the top output frame.
 #[allow(clippy::too_many_arguments)]
+#[inline(always)]
 fn step_sample(
     nodes: &[DspNode],
     processors: &mut [Box<dyn DspProcessor>],
     mods: &[SignalTrack],
     const_mods: &[f64],
+    fast_mods: &[FastMod],
+    const_voice_pitch: f64,
     stack: &mut Vec<Frame>,
     sample: usize,
     elapsed: f64,
@@ -303,9 +383,10 @@ fn step_sample(
                     pattern_seconds,
                     refs,
                     mods,
+                    fast_mods,
                     taps,
                 };
-                let ctx = ProcessCtx::new(sr, const_mods, &eval);
+                let ctx = ProcessCtx::new(sr, const_mods, const_voice_pitch, &eval);
                 let balance = ctx.eval_mod(*balance, line)?.clamp(0.0, 1.0);
                 let b = pop_frame(stack, line)?;
                 let a = pop_frame(stack, line)?;
@@ -322,9 +403,10 @@ fn step_sample(
                     pattern_seconds,
                     refs,
                     mods,
+                    fast_mods,
                     taps,
                 };
-                let ctx = ProcessCtx::new(sr, const_mods, &eval);
+                let ctx = ProcessCtx::new(sr, const_mods, const_voice_pitch, &eval);
                 let level = ctx.eval_mod(*level, line)?;
                 let a = pop_frame(stack, line)?;
                 stack.push([a[0] * level, a[1] * level]);
@@ -337,9 +419,10 @@ fn step_sample(
                     pattern_seconds,
                     refs,
                     mods,
+                    fast_mods,
                     taps,
                 };
-                let ctx = ProcessCtx::new(sr, const_mods, &eval);
+                let ctx = ProcessCtx::new(sr, const_mods, const_voice_pitch, &eval);
                 let level = ctx.eval_mod(*level, line)?;
                 let top = *stack
                     .last()
@@ -372,9 +455,10 @@ fn step_sample(
                     pattern_seconds,
                     refs,
                     mods,
+                    fast_mods,
                     taps,
                 };
-                let ctx = ProcessCtx::new(sr, const_mods, &eval);
+                let ctx = ProcessCtx::new(sr, const_mods, const_voice_pitch, &eval);
                 let value = ctx.eval_mod(*id, line)?;
                 stack.push([value, value]);
             }
@@ -394,9 +478,10 @@ fn step_sample(
                     pattern_seconds,
                     refs,
                     mods,
+                    fast_mods,
                     taps,
                 };
-                let ctx = ProcessCtx::new(sr, const_mods, &eval);
+                let ctx = ProcessCtx::new(sr, const_mods, const_voice_pitch, &eval);
                 processors[proc_idx].process(stack, &ctx)?;
                 proc_idx += 1;
             }
@@ -417,6 +502,240 @@ fn step_sample(
     })
 }
 
+/// Block-time dynamic evaluator implementing [`BlockModEval`] over a
+/// contiguous chunk `[block_start, block_start + len)`.
+struct BlockEval<'a> {
+    voice_start: usize,
+    block_start: usize,
+    len: usize,
+    score_start: usize,
+    inv_sr: f64,
+    refs: &'a VoiceRefs<'a>,
+    mods: &'a [SignalTrack],
+    fast_mods: &'a [FastMod],
+    taps: &'a [[Frame; BLOCK_SIZE]],
+}
+
+impl BlockEval<'_> {
+    #[inline(always)]
+    fn eval_fast_at(&self, offset: usize, id: ModId, line: usize) -> Result<f64> {
+        let sample = self.block_start + offset;
+        let elapsed = (sample - self.voice_start) as f64 * self.inv_sr;
+        let score_seconds = (self.score_start + sample) as f64 * self.inv_sr;
+        let pattern_seconds = sample as f64 * self.inv_sr;
+        let value = match self.fast_mods[id] {
+            FastMod::Const(v) => v,
+            FastMod::AffineEnv {
+                offset: bias,
+                scale,
+                recipe,
+            } => bias + scale * recipe.value(elapsed, self.refs.gate),
+            FastMod::AffineLfo {
+                offset: bias,
+                scale,
+                recipe,
+            } => {
+                let base = match recipe.sync {
+                    LfoSync::Key => elapsed,
+                    LfoSync::Free => score_seconds,
+                    LfoSync::Pattern => pattern_seconds,
+                };
+                bias + scale * recipe.value(recipe.phase + base * recipe.freq)
+            }
+            FastMod::AffineRamp {
+                offset: bias,
+                scale,
+                recipe,
+            } => {
+                let t = match recipe.sync {
+                    LfoSync::Key => elapsed,
+                    LfoSync::Free => score_seconds,
+                    LfoSync::Pattern => pattern_seconds,
+                };
+                bias + scale * recipe.value(t)
+            }
+            FastMod::AffineTap {
+                offset: bias,
+                scale,
+                id: tap_id,
+            } => {
+                let frame = self
+                    .taps
+                    .get(tap_id)
+                    .map(|buf| buf[offset])
+                    .unwrap_or([0.0, 0.0]);
+                bias + scale * (0.5 * (frame[0] + frame[1]))
+            }
+            FastMod::Dynamic => {
+                let mut sample_taps = [([0.0; 2]); 16];
+                let tap_slice = if self.taps.len() <= sample_taps.len() {
+                    for (dst, src) in sample_taps.iter_mut().zip(self.taps.iter()) {
+                        *dst = src[offset];
+                    }
+                    &sample_taps[..self.taps.len()]
+                } else {
+                    // Fallback allocation only for blocks with >16 simultaneous taps.
+                    let owned: Vec<Frame> = self.taps.iter().map(|buf| buf[offset]).collect();
+                    let value = self.mods[id].eval(
+                        sample,
+                        elapsed,
+                        score_seconds,
+                        pattern_seconds,
+                        self.refs,
+                        line,
+                        &owned,
+                    )?;
+                    if !value.is_finite() {
+                        return Err(Error::at(
+                            line,
+                            "signal expression produced a non-finite value",
+                        ));
+                    }
+                    return Ok(value);
+                };
+                self.mods[id].eval(
+                    sample,
+                    elapsed,
+                    score_seconds,
+                    pattern_seconds,
+                    self.refs,
+                    line,
+                    tap_slice,
+                )?
+            }
+        };
+        if !value.is_finite() {
+            return Err(Error::at(
+                line,
+                "signal expression produced a non-finite value",
+            ));
+        }
+        Ok(value)
+    }
+}
+
+impl BlockModEval for BlockEval<'_> {
+    fn eval_mod_block(&self, id: ModId, line: usize, out: &mut [f64; BLOCK_SIZE]) -> Result<()> {
+        let len = self.len;
+        let inv_sr = self.inv_sr;
+        match self.fast_mods[id] {
+            FastMod::Const(v) => {
+                out[..len].fill(v);
+            }
+            FastMod::AffineEnv {
+                offset: bias,
+                scale,
+                recipe,
+            } => {
+                let gate = self.refs.gate;
+                let base_elapsed = self.block_start - self.voice_start;
+                recipe.eval_affine_block(&mut out[..len], base_elapsed, inv_sr, gate, bias, scale);
+            }
+            FastMod::AffineLfo {
+                offset: bias,
+                scale,
+                recipe,
+            } => {
+                let base_idx = match recipe.sync {
+                    LfoSync::Key => self.block_start - self.voice_start,
+                    LfoSync::Free => self.score_start + self.block_start,
+                    LfoSync::Pattern => self.block_start,
+                };
+                let step = inv_sr * recipe.freq;
+                recipe.eval_affine_block(&mut out[..len], base_idx, step, bias, scale);
+            }
+            FastMod::AffineRamp {
+                offset: bias,
+                scale,
+                recipe,
+            } => {
+                let base_idx = match recipe.sync {
+                    LfoSync::Key => self.block_start - self.voice_start,
+                    LfoSync::Free => self.score_start + self.block_start,
+                    LfoSync::Pattern => self.block_start,
+                };
+                for (i, dst) in out[..len].iter_mut().enumerate() {
+                    let t = (base_idx + i) as f64 * inv_sr;
+                    *dst = bias + scale * recipe.value(t);
+                }
+            }
+            FastMod::AffineTap {
+                offset: bias,
+                scale,
+                id: tap_id,
+            } => {
+                if let Some(buf) = self.taps.get(tap_id) {
+                    for i in 0..len {
+                        let v = bias + scale * (0.5 * (buf[i][0] + buf[i][1]));
+                        if !v.is_finite() {
+                            return Err(Error::at(
+                                line,
+                                "signal expression produced a non-finite value",
+                            ));
+                        }
+                        out[i] = v;
+                    }
+                } else {
+                    out[..len].fill(bias);
+                }
+            }
+            FastMod::Dynamic => {
+                for (i, dst) in out[..len].iter_mut().enumerate() {
+                    *dst = self.eval_fast_at(i, id, line)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn voice_pitch_block(&self, line: usize, out: &mut [f64; BLOCK_SIZE]) -> Result<()> {
+        for (i, dst) in out[..self.len].iter_mut().enumerate() {
+            *dst = self.voice_pitch_at(i, line)?;
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn eval_mod_at(&self, offset: usize, id: ModId, line: usize) -> Result<f64> {
+        self.eval_fast_at(offset, id, line)
+    }
+
+    #[inline]
+    fn voice_pitch_at(&self, offset: usize, line: usize) -> Result<f64> {
+        let sample = self.block_start + offset;
+        let elapsed = (sample - self.voice_start) as f64 * self.inv_sr;
+        let score_seconds = (self.score_start + sample) as f64 * self.inv_sr;
+        let pattern_seconds = sample as f64 * self.inv_sr;
+        let pitch = match self.refs.pitch {
+            Some(SignalTrack::Const(value)) => *value,
+            Some(track) => track.eval(
+                sample,
+                elapsed,
+                score_seconds,
+                pattern_seconds,
+                self.refs,
+                line,
+                &[],
+            )?,
+            None => return Err(Error::at(line, "filter key tracking needs a voice pitch")),
+        };
+        let transpose = match self.refs.transpose {
+            Some(SignalTrack::Const(value)) => *value,
+            Some(track) => track.eval(
+                sample,
+                elapsed,
+                score_seconds,
+                pattern_seconds,
+                self.refs,
+                line,
+                &[],
+            )?,
+            None => 0.0,
+        };
+        Ok(pitch + transpose + self.refs.pitch_offset)
+    }
+}
+
 /// Execute a voice pre-bus program over `[start, end)` and add the resulting
 /// stream into `buffer` (both indexed by pattern-relative sample).
 #[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
@@ -435,19 +754,51 @@ pub(crate) fn execute_program(
     feedback_latches: &[(usize, usize)],
     bus_reads: &[&[Frame]],
 ) -> Result<()> {
-    let const_mods = build_const_mods(mods);
+    let limit = end.min(buffer.len());
+    if start >= limit {
+        return Ok(());
+    }
+    let (const_mods, fast_mods, const_voice_pitch) = build_mod_tables(mods, refs);
+    let inv_sr = 1.0 / sr;
+
+    // Feedback-free pre-bus programs run in 64-sample blocks, slashing
+    // per-sample interpreter and virtual-dispatch overhead while producing
+    // bit-identical output.
+    if feedback_latches.is_empty() {
+        return execute_program_blocks(
+            nodes,
+            processors,
+            mods,
+            &const_mods,
+            &fast_mods,
+            const_voice_pitch,
+            refs,
+            buffer,
+            start,
+            limit,
+            score_start,
+            sr,
+            inv_sr,
+            out_gain,
+            taps.len(),
+            bus_reads,
+        );
+    }
+
     let mut stack: Vec<Frame> = Vec::with_capacity(4);
     let mut sends: Vec<Vec<Frame>> = Vec::new();
-    for sample in start..end.min(buffer.len()) {
-        let elapsed = (sample - start) as f64 / sr;
-        let score_seconds = (score_start + sample) as f64 / sr;
-        let pattern_seconds = sample as f64 / sr;
+    for sample in start..limit {
+        let elapsed = (sample - start) as f64 * inv_sr;
+        let score_seconds = (score_start + sample) as f64 * inv_sr;
+        let pattern_seconds = sample as f64 * inv_sr;
         stack.clear();
         let top = step_sample(
             nodes,
             processors,
             mods,
             &const_mods,
+            &fast_mods,
+            const_voice_pitch,
             &mut stack,
             sample,
             elapsed,
@@ -463,6 +814,269 @@ pub(crate) fn execute_program(
         )?;
         buffer[sample][0] += top[0] * out_gain[0];
         buffer[sample][1] += top[1] * out_gain[1];
+    }
+    Ok(())
+}
+
+/// Block-buffered executor for feedback-free pre-bus voice programs.
+#[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
+fn execute_program_blocks(
+    nodes: &[DspNode],
+    processors: &mut [Box<dyn DspProcessor>],
+    mods: &[SignalTrack],
+    const_mods: &[f64],
+    fast_mods: &[FastMod],
+    const_voice_pitch: f64,
+    refs: &VoiceRefs,
+    buffer: &mut [Frame],
+    start: usize,
+    limit: usize,
+    score_start: usize,
+    sr: f64,
+    inv_sr: f64,
+    out_gain: Frame,
+    tap_count: usize,
+    bus_reads: &[&[Frame]],
+) -> Result<()> {
+    let mut stack: Vec<[Frame; BLOCK_SIZE]> = Vec::with_capacity(4);
+    let mut block_taps: Vec<[Frame; BLOCK_SIZE]> = vec![[[0.0; 2]; BLOCK_SIZE]; tap_count];
+    let mut mod_buf = [0.0f64; BLOCK_SIZE];
+
+    let mut block_start = start;
+    while block_start < limit {
+        let len = (limit - block_start).min(BLOCK_SIZE);
+        stack.clear();
+        let mut proc_idx = 0usize;
+        for node in nodes {
+            let line = node.line;
+            match &node.op {
+                DspOp::Dup => {
+                    let top = *stack
+                        .last()
+                        .ok_or_else(|| Error::at(line, "stack underflow"))?;
+                    stack.push(top);
+                }
+                DspOp::Drop => {
+                    if stack.pop().is_none() {
+                        return Err(Error::at(line, "stack underflow"));
+                    }
+                }
+                DspOp::Swap => {
+                    if stack.len() < 2 {
+                        return Err(Error::at(line, "stack underflow"));
+                    }
+                    let n = stack.len();
+                    stack.swap(n - 1, n - 2);
+                }
+                DspOp::Over => {
+                    if stack.len() < 2 {
+                        return Err(Error::at(line, "stack underflow"));
+                    }
+                    let value = stack[stack.len() - 2];
+                    stack.push(value);
+                }
+                DspOp::Rot => {
+                    if stack.len() < 3 {
+                        return Err(Error::at(line, "stack underflow"));
+                    }
+                    let n = stack.len();
+                    let a = stack[n - 3];
+                    stack[n - 3] = stack[n - 2];
+                    stack[n - 2] = stack[n - 1];
+                    stack[n - 1] = a;
+                }
+                DspOp::Add => {
+                    let b = stack
+                        .pop()
+                        .ok_or_else(|| Error::at(line, "stack underflow"))?;
+                    let a = stack
+                        .last_mut()
+                        .ok_or_else(|| Error::at(line, "stack underflow"))?;
+                    for i in 0..len {
+                        a[i][0] += b[i][0];
+                        a[i][1] += b[i][1];
+                    }
+                }
+                DspOp::Sub => {
+                    let b = stack
+                        .pop()
+                        .ok_or_else(|| Error::at(line, "stack underflow"))?;
+                    let a = stack
+                        .last_mut()
+                        .ok_or_else(|| Error::at(line, "stack underflow"))?;
+                    for i in 0..len {
+                        a[i][0] -= b[i][0];
+                        a[i][1] -= b[i][1];
+                    }
+                }
+                DspOp::Mul => {
+                    let b = stack
+                        .pop()
+                        .ok_or_else(|| Error::at(line, "stack underflow"))?;
+                    let a = stack
+                        .last_mut()
+                        .ok_or_else(|| Error::at(line, "stack underflow"))?;
+                    for i in 0..len {
+                        a[i][0] *= b[i][0];
+                        a[i][1] *= b[i][1];
+                    }
+                }
+                DspOp::Mix { balance } => {
+                    let b = stack
+                        .pop()
+                        .ok_or_else(|| Error::at(line, "stack underflow"))?;
+                    let a = stack
+                        .last_mut()
+                        .ok_or_else(|| Error::at(line, "stack underflow"))?;
+                    let val = const_mods[*balance];
+                    if !val.is_nan() {
+                        let bal = val.clamp(0.0, 1.0);
+                        let inv = 1.0 - bal;
+                        for i in 0..len {
+                            a[i][0] = inv * a[i][0] + bal * b[i][0];
+                            a[i][1] = inv * a[i][1] + bal * b[i][1];
+                        }
+                    } else {
+                        let eval = BlockEval {
+                            voice_start: start,
+                            block_start,
+                            len,
+                            score_start,
+                            inv_sr,
+                            refs,
+                            mods,
+                            fast_mods,
+                            taps: &block_taps,
+                        };
+                        eval.eval_mod_block(*balance, line, &mut mod_buf)?;
+                        for i in 0..len {
+                            let bal = mod_buf[i].clamp(0.0, 1.0);
+                            let inv = 1.0 - bal;
+                            a[i][0] = inv * a[i][0] + bal * b[i][0];
+                            a[i][1] = inv * a[i][1] + bal * b[i][1];
+                        }
+                    }
+                }
+                DspOp::Gain { level } => {
+                    let a = stack
+                        .last_mut()
+                        .ok_or_else(|| Error::at(line, "stack underflow"))?;
+                    let val = const_mods[*level];
+                    if !val.is_nan() {
+                        for i in 0..len {
+                            a[i][0] *= val;
+                            a[i][1] *= val;
+                        }
+                    } else {
+                        let eval = BlockEval {
+                            voice_start: start,
+                            block_start,
+                            len,
+                            score_start,
+                            inv_sr,
+                            refs,
+                            mods,
+                            fast_mods,
+                            taps: &block_taps,
+                        };
+                        eval.eval_mod_block(*level, line, &mut mod_buf)?;
+                        for i in 0..len {
+                            let g = mod_buf[i];
+                            a[i][0] *= g;
+                            a[i][1] *= g;
+                        }
+                    }
+                }
+                DspOp::Send { .. } => {
+                    // Pre-bus sections never contain `send`.
+                }
+                DspOp::ReadTap(id) => {
+                    let mut out = [[0.0; 2]; BLOCK_SIZE];
+                    if let Some(src) = block_taps.get(*id) {
+                        out[..len].copy_from_slice(&src[..len]);
+                    }
+                    stack.push(out);
+                }
+                DspOp::WriteTap { id, pop } => {
+                    let top = stack
+                        .last()
+                        .ok_or_else(|| Error::at(line, "stack underflow"))?;
+                    if let Some(dst) = block_taps.get_mut(*id) {
+                        dst[..len].copy_from_slice(&top[..len]);
+                    }
+                    if *pop {
+                        stack.pop();
+                    }
+                }
+                DspOp::PushSignal(id) => {
+                    let mut out = [[0.0; 2]; BLOCK_SIZE];
+                    let val = const_mods[*id];
+                    if !val.is_nan() {
+                        out[..len].fill([val, val]);
+                    } else {
+                        let eval = BlockEval {
+                            voice_start: start,
+                            block_start,
+                            len,
+                            score_start,
+                            inv_sr,
+                            refs,
+                            mods,
+                            fast_mods,
+                            taps: &block_taps,
+                        };
+                        eval.eval_mod_block(*id, line, &mut mod_buf)?;
+                        for i in 0..len {
+                            out[i] = [mod_buf[i], mod_buf[i]];
+                        }
+                    }
+                    stack.push(out);
+                }
+                DspOp::ReadBus(index) => {
+                    let mut out = [[0.0; 2]; BLOCK_SIZE];
+                    if let Some(bus) = bus_reads.get(*index) {
+                        let base = score_start + block_start;
+                        for i in 0..len {
+                            out[i] = bus.get(base + i).copied().unwrap_or([0.0, 0.0]);
+                        }
+                    }
+                    stack.push(out);
+                }
+                DspOp::Block(spec) => {
+                    let (need, delta) = spec.stack_effect();
+                    let need_u = need as usize;
+                    let produces_u = (need + delta) as usize;
+                    let eval = BlockEval {
+                        voice_start: start,
+                        block_start,
+                        len,
+                        score_start,
+                        inv_sr,
+                        refs,
+                        mods,
+                        fast_mods,
+                        taps: &block_taps,
+                    };
+                    let ctx = BlockCtx::new(sr, len, const_mods, const_voice_pitch, &eval);
+                    processors[proc_idx]
+                        .process_block(&mut stack, &ctx, need_u, produces_u, line)?;
+                    proc_idx += 1;
+                }
+            }
+        }
+        let top = stack.last().ok_or_else(|| {
+            Error::at(
+                nodes.first().map(|n| n.line).unwrap_or(0),
+                "block produced no signal",
+            )
+        })?;
+        let dst = &mut buffer[block_start..block_start + len];
+        let (gl, gr) = (out_gain[0], out_gain[1]);
+        for i in 0..len {
+            dst[i][0] += top[i][0] * gl;
+            dst[i][1] += top[i][1] * gr;
+        }
+        block_start += len;
     }
     Ok(())
 }
@@ -488,14 +1102,15 @@ pub(crate) fn execute_post_bus(
     bus_reads: &[&[Frame]],
     sends: &mut [Vec<Frame>],
 ) -> Result<usize> {
-    let const_mods = build_const_mods(mods);
+    let (const_mods, fast_mods, const_voice_pitch) = build_mod_tables(mods, refs);
+    let inv_sr = 1.0 / sr;
     let end = max_end.min(out.len());
     let mut stack: Vec<Frame> = Vec::with_capacity(4);
     let mut quiet = 0usize;
     let mut last = active_end;
     for sample in 0..end {
-        let score_seconds = (score_start + sample) as f64 / sr;
-        let pattern_seconds = sample as f64 / sr;
+        let score_seconds = (score_start + sample) as f64 * inv_sr;
+        let pattern_seconds = sample as f64 * inv_sr;
         stack.clear();
         stack.push(input.get(sample).copied().unwrap_or([0.0, 0.0]));
         let top = step_sample(
@@ -503,6 +1118,8 @@ pub(crate) fn execute_post_bus(
             processors,
             mods,
             &const_mods,
+            &fast_mods,
+            const_voice_pitch,
             &mut stack,
             sample,
             score_seconds,

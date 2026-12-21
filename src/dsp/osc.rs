@@ -2,8 +2,8 @@
 //! and deterministic noise.
 
 use crate::dsp::{
-    collect_params, mod_or_default, pop_frame, CompileCtx, DspProcessor, DspSpec, EnvEffect, Frame,
-    InstanceCtx, ModId, ProcessCtx,
+    collect_params, mod_or_default, pop_frame, BlockCtx, CompileCtx, DspProcessor, DspSpec,
+    EnvEffect, Frame, InstanceCtx, ModId, ProcessCtx, BLOCK_SIZE,
 };
 use crate::error::{Error, Result};
 use crate::params::midi_to_freq;
@@ -39,6 +39,7 @@ impl OscWave {
 
 /// A 2-tap PolyBLEP step residual for normalized phase `t` and step size
 /// `dt = freq / sr`.
+#[inline(always)]
 fn poly_blep(t: f64, dt: f64) -> f64 {
     if dt <= 0.0 || dt >= 0.5 {
         return 0.0;
@@ -55,6 +56,7 @@ fn poly_blep(t: f64, dt: f64) -> f64 {
 }
 
 /// A 2-tap PolyBLAMP slope-discontinuity residual for normalized phase `t`.
+#[inline(always)]
 fn poly_blamp(t: f64, dt: f64) -> f64 {
     if dt <= 0.0 || dt >= 0.5 {
         return 0.0;
@@ -70,7 +72,47 @@ fn poly_blamp(t: f64, dt: f64) -> f64 {
     }
 }
 
+/// PolyBLEP with precomputed `inv_dt = 1.0 / dt` (caller guarantees `0 < dt < 0.5`).
+#[inline(always)]
+fn poly_blep_fast(t: f64, dt: f64, inv_dt: f64) -> f64 {
+    if t < dt {
+        let x = t * inv_dt;
+        x + x - x * x - 1.0
+    } else if t > 1.0 - dt {
+        let x = (t - 1.0) * inv_dt;
+        x * x + x + x + 1.0
+    } else {
+        0.0
+    }
+}
+
+/// PolyBLAMP with precomputed `inv_dt = 1.0 / dt` (caller guarantees `0 < dt < 0.5`).
+#[inline(always)]
+fn poly_blamp_fast(t: f64, dt: f64, inv_dt: f64) -> f64 {
+    if t < dt {
+        let x = t * inv_dt - 1.0;
+        (-1.0 / 3.0) * x * x * x
+    } else if t > 1.0 - dt {
+        let x = (t - 1.0) * inv_dt + 1.0;
+        (1.0 / 3.0) * x * x * x
+    } else {
+        0.0
+    }
+}
+
+/// Advance a phase in `[0, 1)` by `dt` in `[0, 1)`.
+#[inline(always)]
+fn advance_phase(p: f64, dt: f64) -> f64 {
+    let next = p + dt;
+    if next >= 1.0 {
+        next - 1.0
+    } else {
+        next
+    }
+}
+
 /// One bipolar triangle cycle.
+#[inline(always)]
 fn naive_tri(p: f64) -> f64 {
     if p < 0.25 {
         4.0 * p
@@ -85,10 +127,13 @@ fn naive_tri(p: f64) -> f64 {
 #[derive(Debug, Clone)]
 pub struct Osc {
     wave: OscWave,
-    sr: f64,
+    inv_sr: f64,
     phase_hi: f64,
     phase_lo: f64,
     master: f64,
+    last_detune: f64,
+    detune_ratio: f64,
+    detune_inv_ratio: f64,
     rng: u64,
     seed: u64,
     pink: [f64; 7],
@@ -101,10 +146,13 @@ impl Osc {
         let phase = wrap_unit(initial_phase);
         Osc {
             wave,
-            sr,
+            inv_sr: 1.0 / sr,
             phase_hi: phase,
             phase_lo: phase,
             master: 0.0,
+            last_detune: 0.0,
+            detune_ratio: 1.0,
+            detune_inv_ratio: 1.0,
             rng: seed,
             seed,
             pink: [0.0; 7],
@@ -153,6 +201,7 @@ impl Osc {
     /// `mod_mono` the (already downmixed) modulator sample. `sync_freq` drives
     /// the hard-sync master ramp when `sync` is true.
     #[allow(clippy::too_many_arguments)]
+    #[inline]
     pub fn process(
         &mut self,
         freq: f64,
@@ -165,7 +214,7 @@ impl Osc {
     ) -> f64 {
         if matches!(self.wave, OscWave::Noise | OscWave::Pink | OscWave::Brown) {
             if sync {
-                let dt_master = sync_freq / self.sr;
+                let dt_master = sync_freq * self.inv_sr;
                 self.master += dt_master;
                 if self.master >= 1.0 {
                     self.master = wrap_unit(self.master);
@@ -182,26 +231,42 @@ impl Osc {
         }
 
         let (dt_hi, dt_lo) = if detune == 0.0 {
-            let dt = freq / self.sr;
+            let dt = freq * self.inv_sr;
             (dt, dt)
         } else {
-            let ratio = 2f64.powf(detune / 24.0);
-            (freq * ratio / self.sr, freq / ratio / self.sr)
+            if detune != self.last_detune {
+                let ratio = 2f64.powf(detune / 24.0);
+                self.last_detune = detune;
+                self.detune_ratio = ratio;
+                self.detune_inv_ratio = 1.0 / ratio;
+            }
+            let base = freq * self.inv_sr;
+            (base * self.detune_ratio, base * self.detune_inv_ratio)
         };
 
         // Sample the current phase first (so a fresh voice starts at the
         // configured initial phase), then advance and wrap into `[0, 1)`.
         let fm_offset = fm * mod_mono;
         let out = if detune == 0.0 && self.phase_hi == self.phase_lo {
-            let p = wrap_unit(self.phase_hi + fm_offset);
+            let p = if fm_offset == 0.0 {
+                self.phase_hi
+            } else {
+                wrap_unit(self.phase_hi + fm_offset)
+            };
             let value = self.wave_value(p, dt_hi, pw);
             let next = wrap_unit(self.phase_hi + dt_hi);
             self.phase_hi = next;
             self.phase_lo = next;
             value
         } else {
-            let p_hi = wrap_unit(self.phase_hi + fm_offset);
-            let p_lo = wrap_unit(self.phase_lo + fm_offset);
+            let (p_hi, p_lo) = if fm_offset == 0.0 {
+                (self.phase_hi, self.phase_lo)
+            } else {
+                (
+                    wrap_unit(self.phase_hi + fm_offset),
+                    wrap_unit(self.phase_lo + fm_offset),
+                )
+            };
             let value = 0.5 * (self.wave_value(p_hi, dt_hi, pw) + self.wave_value(p_lo, dt_lo, pw));
             self.phase_hi = wrap_unit(self.phase_hi + dt_hi);
             self.phase_lo = wrap_unit(self.phase_lo + dt_lo);
@@ -209,7 +274,7 @@ impl Osc {
         };
 
         if sync {
-            let dt_master = sync_freq / self.sr;
+            let dt_master = sync_freq * self.inv_sr;
             self.master += dt_master;
             if self.master >= 1.0 {
                 let wrapped = wrap_unit(self.master);
@@ -226,6 +291,7 @@ impl Osc {
         out
     }
 
+    #[inline(always)]
     fn wave_value(&self, p: f64, dt: f64, pw: f64) -> f64 {
         match self.wave {
             OscWave::Sine => (std::f64::consts::TAU * p).sin(),
@@ -255,6 +321,250 @@ impl Osc {
                 unreachable!("noise is handled before wave_value")
             }
         }
+    }
+
+    /// Specialized block renderer when `freq`, `detune`, `pw`, and `amp` are
+    /// constant across the block and neither FM nor hard sync is active.
+    #[inline]
+    fn process_static_block(
+        &mut self,
+        out: &mut [Frame],
+        freq: f64,
+        detune: f64,
+        pw: f64,
+        amp: f64,
+    ) {
+        match self.wave {
+            OscWave::Noise => {
+                for dst in out {
+                    let v = self.noise_sample() * amp;
+                    *dst = [v, v];
+                }
+                return;
+            }
+            OscWave::Pink => {
+                for dst in out {
+                    let v = self.pink_sample() * amp;
+                    *dst = [v, v];
+                }
+                return;
+            }
+            OscWave::Brown => {
+                for dst in out {
+                    let v = self.brown_sample() * amp;
+                    *dst = [v, v];
+                }
+                return;
+            }
+            _ => {}
+        }
+
+        if detune == 0.0 && self.phase_hi == self.phase_lo {
+            let dt = freq * self.inv_sr;
+            let mut p = self.phase_hi;
+            match self.wave {
+                OscWave::Sine => {
+                    let (mut s, mut c) = (std::f64::consts::TAU * p).sin_cos();
+                    let (sd, cd) = (std::f64::consts::TAU * dt).sin_cos();
+                    for dst in out.iter_mut() {
+                        let v = s * amp;
+                        *dst = [v, v];
+                        let ns = s * cd + c * sd;
+                        c = c * cd - s * sd;
+                        s = ns;
+                    }
+                    p = wrap_unit(p + out.len() as f64 * dt);
+                }
+                OscWave::Saw => {
+                    for dst in out {
+                        let v = (2.0 * p - 1.0 - poly_blep(p, dt)) * amp;
+                        *dst = [v, v];
+                        p = wrap_unit(p + dt);
+                    }
+                }
+                OscWave::Pulse => {
+                    let pw_eff = if dt > 0.0 && dt < 0.5 {
+                        pw.clamp(dt.max(0.01), (1.0 - dt).min(0.99))
+                    } else {
+                        pw.clamp(0.01, 0.99)
+                    };
+                    for dst in out {
+                        let base = if p < pw_eff { 1.0 } else { -1.0 };
+                        let v =
+                            (base + poly_blep(p, dt) - poly_blep(wrap_unit(p - pw_eff), dt)) * amp;
+                        *dst = [v, v];
+                        p = wrap_unit(p + dt);
+                    }
+                }
+                OscWave::Tri => {
+                    let slope_change = 8.0 * dt;
+                    for dst in out {
+                        let raw = naive_tri(p) - poly_blamp(wrap_unit(p - 0.25), dt) * slope_change
+                            + poly_blamp(wrap_unit(p - 0.75), dt) * slope_change;
+                        let v = raw.clamp(-1.0, 1.0) * amp;
+                        *dst = [v, v];
+                        p = wrap_unit(p + dt);
+                    }
+                }
+                OscWave::Noise | OscWave::Pink | OscWave::Brown => unreachable!(),
+            }
+            self.phase_hi = p;
+            self.phase_lo = p;
+            return;
+        }
+
+        if detune != self.last_detune {
+            let ratio = 2f64.powf(detune / 24.0);
+            self.last_detune = detune;
+            self.detune_ratio = ratio;
+            self.detune_inv_ratio = 1.0 / ratio;
+        }
+        let base = freq * self.inv_sr;
+        let (dt_hi, dt_lo) = if detune == 0.0 {
+            (base, base)
+        } else {
+            (base * self.detune_ratio, base * self.detune_inv_ratio)
+        };
+        let mut p_hi = self.phase_hi;
+        let mut p_lo = self.phase_lo;
+        let half_amp = 0.5 * amp;
+        match self.wave {
+            OscWave::Sine => {
+                let (mut s_hi, mut c_hi) = (std::f64::consts::TAU * p_hi).sin_cos();
+                let (sd_hi, cd_hi) = (std::f64::consts::TAU * dt_hi).sin_cos();
+                let (mut s_lo, mut c_lo) = (std::f64::consts::TAU * p_lo).sin_cos();
+                let (sd_lo, cd_lo) = (std::f64::consts::TAU * dt_lo).sin_cos();
+                for dst in out.iter_mut() {
+                    let v = (s_hi + s_lo) * half_amp;
+                    *dst = [v, v];
+                    let ns_hi = s_hi * cd_hi + c_hi * sd_hi;
+                    c_hi = c_hi * cd_hi - s_hi * sd_hi;
+                    s_hi = ns_hi;
+                    let ns_lo = s_lo * cd_lo + c_lo * sd_lo;
+                    c_lo = c_lo * cd_lo - s_lo * sd_lo;
+                    s_lo = ns_lo;
+                }
+                p_hi = wrap_unit(p_hi + out.len() as f64 * dt_hi);
+                p_lo = wrap_unit(p_lo + out.len() as f64 * dt_lo);
+            }
+            OscWave::Saw => {
+                if dt_hi > 0.0 && dt_hi < 0.5 && dt_lo > 0.0 && dt_lo < 0.5 {
+                    let inv_hi = 1.0 / dt_hi;
+                    let inv_lo = 1.0 / dt_lo;
+                    for dst in out {
+                        let a = 2.0 * p_hi - 1.0 - poly_blep_fast(p_hi, dt_hi, inv_hi);
+                        let b = 2.0 * p_lo - 1.0 - poly_blep_fast(p_lo, dt_lo, inv_lo);
+                        let v = (a + b) * half_amp;
+                        *dst = [v, v];
+                        p_hi = advance_phase(p_hi, dt_hi);
+                        p_lo = advance_phase(p_lo, dt_lo);
+                    }
+                } else {
+                    for dst in out {
+                        let a = 2.0 * p_hi - 1.0 - poly_blep(p_hi, dt_hi);
+                        let b = 2.0 * p_lo - 1.0 - poly_blep(p_lo, dt_lo);
+                        let v = (a + b) * half_amp;
+                        *dst = [v, v];
+                        p_hi = wrap_unit(p_hi + dt_hi);
+                        p_lo = wrap_unit(p_lo + dt_lo);
+                    }
+                }
+            }
+            OscWave::Pulse => {
+                let pw_hi = if dt_hi > 0.0 && dt_hi < 0.5 {
+                    pw.clamp(dt_hi.max(0.01), (1.0 - dt_hi).min(0.99))
+                } else {
+                    pw.clamp(0.01, 0.99)
+                };
+                let pw_lo = if dt_lo > 0.0 && dt_lo < 0.5 {
+                    pw.clamp(dt_lo.max(0.01), (1.0 - dt_lo).min(0.99))
+                } else {
+                    pw.clamp(0.01, 0.99)
+                };
+                for dst in out {
+                    let a = (if p_hi < pw_hi { 1.0 } else { -1.0 }) + poly_blep(p_hi, dt_hi)
+                        - poly_blep(wrap_unit(p_hi - pw_hi), dt_hi);
+                    let b = (if p_lo < pw_lo { 1.0 } else { -1.0 }) + poly_blep(p_lo, dt_lo)
+                        - poly_blep(wrap_unit(p_lo - pw_lo), dt_lo);
+                    let v = (a + b) * half_amp;
+                    *dst = [v, v];
+                    p_hi = wrap_unit(p_hi + dt_hi);
+                    p_lo = wrap_unit(p_lo + dt_lo);
+                }
+            }
+            OscWave::Tri => {
+                let sc_hi = 8.0 * dt_hi;
+                let sc_lo = 8.0 * dt_lo;
+                if dt_hi > 0.0 && dt_hi < 0.5 && dt_lo > 0.0 && dt_lo < 0.5 {
+                    let inv_hi = 1.0 / dt_hi;
+                    let inv_lo = 1.0 / dt_lo;
+                    for dst in out {
+                        let a = (naive_tri(p_hi)
+                            - poly_blamp_fast(
+                                if p_hi >= 0.25 {
+                                    p_hi - 0.25
+                                } else {
+                                    p_hi + 0.75
+                                },
+                                dt_hi,
+                                inv_hi,
+                            ) * sc_hi
+                            + poly_blamp_fast(
+                                if p_hi >= 0.75 {
+                                    p_hi - 0.75
+                                } else {
+                                    p_hi + 0.25
+                                },
+                                dt_hi,
+                                inv_hi,
+                            ) * sc_hi)
+                            .clamp(-1.0, 1.0);
+                        let b = (naive_tri(p_lo)
+                            - poly_blamp_fast(
+                                if p_lo >= 0.25 {
+                                    p_lo - 0.25
+                                } else {
+                                    p_lo + 0.75
+                                },
+                                dt_lo,
+                                inv_lo,
+                            ) * sc_lo
+                            + poly_blamp_fast(
+                                if p_lo >= 0.75 {
+                                    p_lo - 0.75
+                                } else {
+                                    p_lo + 0.25
+                                },
+                                dt_lo,
+                                inv_lo,
+                            ) * sc_lo)
+                            .clamp(-1.0, 1.0);
+                        let v = (a + b) * half_amp;
+                        *dst = [v, v];
+                        p_hi = advance_phase(p_hi, dt_hi);
+                        p_lo = advance_phase(p_lo, dt_lo);
+                    }
+                } else {
+                    for dst in out {
+                        let a = (naive_tri(p_hi)
+                            - poly_blamp(wrap_unit(p_hi - 0.25), dt_hi) * sc_hi
+                            + poly_blamp(wrap_unit(p_hi - 0.75), dt_hi) * sc_hi)
+                            .clamp(-1.0, 1.0);
+                        let b = (naive_tri(p_lo)
+                            - poly_blamp(wrap_unit(p_lo - 0.25), dt_lo) * sc_lo
+                            + poly_blamp(wrap_unit(p_lo - 0.75), dt_lo) * sc_lo)
+                            .clamp(-1.0, 1.0);
+                        let v = (a + b) * half_amp;
+                        *dst = [v, v];
+                        p_hi = wrap_unit(p_hi + dt_hi);
+                        p_lo = wrap_unit(p_lo + dt_lo);
+                    }
+                }
+            }
+            OscWave::Noise | OscWave::Pink | OscWave::Brown => unreachable!(),
+        }
+        self.phase_hi = p_hi;
+        self.phase_lo = p_lo;
     }
 }
 
@@ -326,13 +636,24 @@ impl DspSpec for OscSpec {
                 self.node_index,
             ),
         );
-        Box::new(OscProcessor { spec: *self, state })
+        Box::new(OscProcessor {
+            spec: *self,
+            state,
+            last_pitch: f64::NAN,
+            cached_freq: 0.0,
+            last_sync_pitch: f64::NAN,
+            cached_sync_freq: 0.0,
+        })
     }
 }
 
 struct OscProcessor {
     spec: OscSpec,
     state: Osc,
+    last_pitch: f64,
+    cached_freq: f64,
+    last_sync_pitch: f64,
+    cached_sync_freq: f64,
 }
 
 impl DspProcessor for OscProcessor {
@@ -348,8 +669,14 @@ impl DspProcessor for OscProcessor {
         let freq = match self.spec.freq {
             Some(id) => ctx.eval_mod(id, line)?.max(0.0),
             None => {
-                let pitch = ctx.eval_mod(self.spec.pitch.expect("pitch or freq"), line)?;
-                midi_to_freq(pitch.clamp(0.0, 127.0))
+                let pitch = ctx
+                    .eval_mod(self.spec.pitch.expect("pitch or freq"), line)?
+                    .clamp(0.0, 127.0);
+                if pitch != self.last_pitch {
+                    self.last_pitch = pitch;
+                    self.cached_freq = midi_to_freq(pitch);
+                }
+                self.cached_freq
             }
         };
         let pw = ctx.eval_mod(self.spec.pw, line)?.clamp(0.01, 0.99);
@@ -363,9 +690,14 @@ impl DspProcessor for OscProcessor {
             match self.spec.sync_freq {
                 Some(id) => ctx.eval_mod(id, line)?.max(0.0),
                 None => {
-                    let sync_pitch =
-                        ctx.eval_mod(self.spec.sync_pitch.expect("sync.pitch or sync.freq"), line)?;
-                    midi_to_freq(sync_pitch.clamp(0.0, 127.0))
+                    let sync_pitch = ctx
+                        .eval_mod(self.spec.sync_pitch.expect("sync.pitch or sync.freq"), line)?
+                        .clamp(0.0, 127.0);
+                    if sync_pitch != self.last_sync_pitch {
+                        self.last_sync_pitch = sync_pitch;
+                        self.cached_sync_freq = midi_to_freq(sync_pitch);
+                    }
+                    self.cached_sync_freq
                 }
             }
         } else {
@@ -380,6 +712,187 @@ impl DspProcessor for OscProcessor {
             .process(freq, detune, pw, fm_index, mod_mono, sync, sync_freq)
             * amp;
         stack.push([value, value]);
+        Ok(())
+    }
+
+    fn process_block(
+        &mut self,
+        stack: &mut Vec<[Frame; BLOCK_SIZE]>,
+        ctx: &BlockCtx,
+        need: usize,
+        _produces: usize,
+        line: usize,
+    ) -> Result<()> {
+        let len = ctx.len();
+
+        // Fast path: non-FM, non-sync oscillator with constant pitch/freq, pw,
+        // detune, and amp (the vast majority of voices).
+        if self.spec.fm.is_none() {
+            let static_freq = match self.spec.freq {
+                Some(id) => ctx.const_mod(id).map(|f| f.max(0.0)),
+                None => ctx
+                    .const_mod(self.spec.pitch.expect("pitch or freq"))
+                    .map(|p| {
+                        let p = p.clamp(0.0, 127.0);
+                        if p != self.last_pitch {
+                            self.last_pitch = p;
+                            self.cached_freq = midi_to_freq(p);
+                        }
+                        self.cached_freq
+                    }),
+            };
+            let static_pw = ctx.const_mod(self.spec.pw).map(|v| v.clamp(0.01, 0.99));
+            let static_detune = ctx.const_mod(self.spec.detune).map(|v| v.max(0.0));
+            let static_sync = ctx.const_mod(self.spec.sync);
+            let static_amp = match self.spec.amp {
+                Some(id) => ctx.const_mod(id),
+                None => Some(1.0),
+            };
+            if let (Some(freq), Some(pw), Some(detune), Some(0.0), Some(amp)) = (
+                static_freq,
+                static_pw,
+                static_detune,
+                static_sync,
+                static_amp,
+            ) {
+                let mut out = [[0.0; 2]; BLOCK_SIZE];
+                self.state
+                    .process_static_block(&mut out[..len], freq, detune, pw, amp);
+                stack.push(out);
+                return Ok(());
+            }
+        }
+
+        // General block path: batch-evaluate any dynamic mod tracks once per
+        // block, avoiding per-sample virtual dispatch.
+        if stack.len() < need {
+            return Err(Error::at(line, "stack underflow"));
+        }
+        let mod_buf_frames = if self.spec.fm.is_some() {
+            Some(stack.pop().unwrap())
+        } else {
+            None
+        };
+
+        let mut freq_buf = [0.0f64; BLOCK_SIZE];
+        match self.spec.freq {
+            Some(id) => {
+                ctx.eval_mod_block(id, line, &mut freq_buf)?;
+                for v in &mut freq_buf[..len] {
+                    *v = v.max(0.0);
+                }
+            }
+            None => {
+                let pid = self.spec.pitch.expect("pitch or freq");
+                if let Some(p) = ctx.const_mod(pid) {
+                    let p = p.clamp(0.0, 127.0);
+                    if p != self.last_pitch {
+                        self.last_pitch = p;
+                        self.cached_freq = midi_to_freq(p);
+                    }
+                    freq_buf[..len].fill(self.cached_freq);
+                } else {
+                    ctx.eval_mod_block(pid, line, &mut freq_buf)?;
+                    for v in &mut freq_buf[..len] {
+                        let p = v.clamp(0.0, 127.0);
+                        if p != self.last_pitch {
+                            self.last_pitch = p;
+                            self.cached_freq = midi_to_freq(p);
+                        }
+                        *v = self.cached_freq;
+                    }
+                }
+            }
+        }
+
+        let static_pw = ctx.const_mod(self.spec.pw).map(|v| v.clamp(0.01, 0.99));
+        let mut pw_buf = [0.5f64; BLOCK_SIZE];
+        if static_pw.is_none() {
+            ctx.eval_mod_block(self.spec.pw, line, &mut pw_buf)?;
+        }
+
+        let static_detune = ctx.const_mod(self.spec.detune).map(|v| v.max(0.0));
+        let mut detune_buf = [0.0f64; BLOCK_SIZE];
+        if static_detune.is_none() {
+            ctx.eval_mod_block(self.spec.detune, line, &mut detune_buf)?;
+        }
+
+        let mut fm_buf = [0.0f64; BLOCK_SIZE];
+        let has_fm = if let Some(id) = self.spec.fm {
+            ctx.eval_mod_block(id, line, &mut fm_buf)?;
+            true
+        } else {
+            false
+        };
+
+        let static_sync = ctx.const_mod(self.spec.sync);
+        let mut sync_buf = [0.0f64; BLOCK_SIZE];
+        let any_sync = match static_sync {
+            Some(v) => {
+                sync_buf[..len].fill(v);
+                v != 0.0
+            }
+            None => {
+                ctx.eval_mod_block(self.spec.sync, line, &mut sync_buf)?;
+                sync_buf[..len].iter().any(|&v| v != 0.0)
+            }
+        };
+        let mut sync_freq_buf = [0.0f64; BLOCK_SIZE];
+        if any_sync {
+            match self.spec.sync_freq {
+                Some(id) => {
+                    ctx.eval_mod_block(id, line, &mut sync_freq_buf)?;
+                    for v in &mut sync_freq_buf[..len] {
+                        *v = v.max(0.0);
+                    }
+                }
+                None => {
+                    let spid = self.spec.sync_pitch.expect("sync.pitch or sync.freq");
+                    ctx.eval_mod_block(spid, line, &mut sync_freq_buf)?;
+                    for v in &mut sync_freq_buf[..len] {
+                        let p = v.clamp(0.0, 127.0);
+                        if p != self.last_sync_pitch {
+                            self.last_sync_pitch = p;
+                            self.cached_sync_freq = midi_to_freq(p);
+                        }
+                        *v = self.cached_sync_freq;
+                    }
+                }
+            }
+        }
+
+        let static_amp = match self.spec.amp {
+            Some(id) => ctx.const_mod(id),
+            None => Some(1.0),
+        };
+        let mut amp_buf = [1.0f64; BLOCK_SIZE];
+        if let (None, Some(id)) = (static_amp, self.spec.amp) {
+            ctx.eval_mod_block(id, line, &mut amp_buf)?;
+        }
+
+        let mut out = [[0.0; 2]; BLOCK_SIZE];
+        for (i, dst) in out[..len].iter_mut().enumerate() {
+            let mod_mono = match &mod_buf_frames {
+                Some(buf) => 0.5 * (buf[i][0] + buf[i][1]),
+                None => 0.0,
+            };
+            let pw = static_pw.unwrap_or_else(|| pw_buf[i].clamp(0.01, 0.99));
+            let detune = static_detune.unwrap_or_else(|| detune_buf[i].max(0.0));
+            let fm_index = if has_fm { fm_buf[i] } else { 0.0 };
+            let sync = any_sync && sync_buf[i] != 0.0;
+            let amp = static_amp.unwrap_or(amp_buf[i]);
+            let val = self.state.process(
+                freq_buf[i],
+                detune,
+                pw,
+                fm_index,
+                mod_mono,
+                sync,
+                sync_freq_buf[i],
+            ) * amp;
+            *dst = [val, val];
+        }
+        stack.push(out);
         Ok(())
     }
 }

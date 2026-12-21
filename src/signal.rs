@@ -131,6 +131,122 @@ impl EnvelopeRecipe {
         target
     }
 
+    /// Evaluate `offset + scale * self.value(t, gate)` over a uniform block
+    /// `t_i = (base_sample + i) * inv_sr`, fast-pathing constant sustain/tail
+    /// spans and exponential segments with a geometric progression.
+    #[inline]
+    pub fn eval_affine_block(
+        &self,
+        out: &mut [f64],
+        base_sample: usize,
+        inv_sr: f64,
+        gate: f64,
+        offset: f64,
+        scale: f64,
+    ) {
+        const EXP_DENOM: f64 = 0.9932620530009145;
+        let len = out.len();
+        if len == 0 {
+            return;
+        }
+        let t0 = base_sample as f64 * inv_sr;
+        let t_last = (base_sample + len - 1) as f64 * inv_sr;
+        let ah = self.attack + self.hold;
+        let ahd = ah + self.decay;
+
+        match self.mode {
+            EnvelopeMode::OneShot => {
+                if t0 >= ahd {
+                    out.fill(offset);
+                    return;
+                }
+                if self.decay > 0.0 && self.decay_curve == Curve::Exp && t0 >= ah && t_last < ahd {
+                    let inv_d = 1.0 / self.decay;
+                    let mut e = (-5.0 * (t0 - ah) * inv_d).exp();
+                    let step_mul = (-5.0 * inv_sr * inv_d).exp();
+                    let k = scale / EXP_DENOM;
+                    let base_val = offset + scale * (1.0 - 1.0 / EXP_DENOM);
+                    for dst in out {
+                        *dst = base_val + k * e;
+                        e *= step_mul;
+                    }
+                    return;
+                }
+            }
+            EnvelopeMode::Gated {
+                sustain,
+                release,
+                release_curve,
+            } => {
+                if t0 >= gate + release {
+                    out.fill(offset);
+                    return;
+                }
+                if t0 >= ahd && t_last < gate {
+                    out.fill(offset + scale * sustain);
+                    return;
+                }
+                if self.attack > 0.0
+                    && self.attack_curve == Curve::In
+                    && t_last < self.attack
+                    && t_last < gate
+                {
+                    let inv_a = 1.0 / self.attack;
+                    let mut e = (-5.0 * (1.0 - t0 * inv_a)).exp();
+                    let step_mul = (5.0 * inv_sr * inv_a).exp();
+                    let k = scale / EXP_DENOM;
+                    let base_val = offset + scale * (1.0 - 1.0 / EXP_DENOM);
+                    for dst in out {
+                        *dst = base_val + k * e;
+                        e *= step_mul;
+                    }
+                    return;
+                }
+                if self.decay > 0.0
+                    && self.decay_curve == Curve::Exp
+                    && t0 >= ah
+                    && t_last < ahd
+                    && t_last < gate
+                {
+                    let inv_d = 1.0 / self.decay;
+                    let mut e = (-5.0 * (t0 - ah) * inv_d).exp();
+                    let step_mul = (-5.0 * inv_sr * inv_d).exp();
+                    let span = scale * (1.0 - sustain);
+                    let k = span / EXP_DENOM;
+                    let base_val = offset + scale * sustain + span * (1.0 - 1.0 / EXP_DENOM);
+                    for dst in out {
+                        *dst = base_val + k * e;
+                        e *= step_mul;
+                    }
+                    return;
+                }
+                if release > 0.0
+                    && release_curve == Curve::Exp
+                    && t0 >= gate
+                    && t_last < gate + release
+                {
+                    let start = self.before_release(gate, sustain);
+                    let inv_r = 1.0 / release;
+                    let mut e = (-5.0 * (t0 - gate) * inv_r).exp();
+                    let step_mul = (-5.0 * inv_sr * inv_r).exp();
+                    let span = scale * start;
+                    let k = span / EXP_DENOM;
+                    let base_val = offset + span * (1.0 - 1.0 / EXP_DENOM);
+                    for dst in out {
+                        *dst = base_val + k * e;
+                        e *= step_mul;
+                    }
+                    return;
+                }
+            }
+        }
+
+        for (i, dst) in out.iter_mut().enumerate() {
+            let elapsed = (base_sample + i) as f64 * inv_sr;
+            *dst = offset + scale * self.value(elapsed, gate);
+        }
+    }
+
     /// The active duration from voice onset for a voice `gate`.
     pub fn duration(&self, gate: f64) -> f64 {
         match self.mode {
@@ -273,8 +389,38 @@ pub struct LfoRecipe {
 
 impl LfoRecipe {
     /// Evaluate the waveform at `total_cycles` (phase offset already included).
+    #[inline]
     pub fn value(&self, total_cycles: f64) -> f64 {
         self.shape.value(self.seed, total_cycles)
+    }
+
+    /// Evaluate `offset + scale * self.value(phase + (base_idx + i) * step)`
+    /// over a uniform block, using a phasor recurrence for `LfoShape::Sine`.
+    #[inline]
+    pub fn eval_affine_block(
+        &self,
+        out: &mut [f64],
+        base_idx: usize,
+        step: f64,
+        offset: f64,
+        scale: f64,
+    ) {
+        if self.shape == LfoShape::Sine {
+            let p0 = crate::util::wrap_unit(self.phase + base_idx as f64 * step);
+            let (mut s, mut c) = (std::f64::consts::TAU * p0).sin_cos();
+            let (sd, cd) = (std::f64::consts::TAU * step).sin_cos();
+            for dst in out {
+                *dst = offset + scale * s;
+                let ns = s * cd + c * sd;
+                c = c * cd - s * sd;
+                s = ns;
+            }
+            return;
+        }
+        for (i, dst) in out.iter_mut().enumerate() {
+            let cycles = self.phase + (base_idx + i) as f64 * step;
+            *dst = offset + scale * self.value(cycles);
+        }
     }
 }
 
@@ -677,6 +823,65 @@ mod tests {
     fn negative_time_is_silent() {
         approx(one_shot(0.5, 0.5, 0.5).value(-1.0, 10.0), 0.0);
         approx(gated(0.5, 0.5, 0.5, 0.5, 1.0).value(-1.0, 10.0), 0.0);
+    }
+
+    #[test]
+    fn eval_affine_block_matches_scalar_evaluation() {
+        let envs = [
+            EnvelopeRecipe {
+                attack: 0.01,
+                attack_curve: Curve::Lin,
+                hold: 0.0,
+                decay: 0.2,
+                decay_curve: Curve::Exp,
+                mode: EnvelopeMode::OneShot,
+            },
+            EnvelopeRecipe {
+                attack: 0.5,
+                attack_curve: Curve::In,
+                hold: 0.0,
+                decay: 0.4,
+                decay_curve: Curve::Exp,
+                mode: EnvelopeMode::Gated {
+                    sustain: 0.35,
+                    release: 0.6,
+                    release_curve: Curve::Exp,
+                },
+            },
+        ];
+        let inv_sr = 1.0 / 1000.0;
+        let mut block = [0.0; 64];
+        for env in envs {
+            for start in (0..2200).step_by(64) {
+                env.eval_affine_block(&mut block, start, inv_sr, 1.3, 12.5, 3.2);
+                for (i, &got) in block.iter().enumerate() {
+                    let expected = 12.5 + 3.2 * env.value((start + i) as f64 * inv_sr, 1.3);
+                    assert!(
+                        (got - expected).abs() < 1e-12,
+                        "start={start} i={i}: {got} vs {expected}"
+                    );
+                }
+            }
+        }
+
+        let sine_lfo = LfoRecipe {
+            shape: LfoShape::Sine,
+            freq: 2.4,
+            phase: 0.17,
+            sync: LfoSync::Free,
+            seed: 0,
+        };
+        let step = 2.4 / 48000.0;
+        for start in [0usize, 64, 10_000, 1_000_000] {
+            sine_lfo.eval_affine_block(&mut block, start, step, 1830.0, 1150.0);
+            for (i, &got) in block.iter().enumerate() {
+                let expected = 1830.0 + 1150.0 * sine_lfo.value(0.17 + (start + i) as f64 * step);
+                assert!(
+                    (got - expected).abs() < 1e-10,
+                    "lfo start={start} i={i}: {got} vs {expected}"
+                );
+            }
+        }
     }
 
     #[test]

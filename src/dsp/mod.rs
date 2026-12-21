@@ -48,6 +48,10 @@ pub mod width;
 /// One stereo sample frame.
 pub type Frame = [f64; 2];
 
+/// Block size (in samples) used by batch DSP execution for feedback-free
+/// pre-bus instrument chains.
+pub const BLOCK_SIZE: usize = 64;
+
 /// Index of a compiled modulatable signal inside a block section's mod table.
 pub type ModId = usize;
 
@@ -141,15 +145,22 @@ pub trait ModEval {
 pub struct ProcessCtx<'a> {
     sr: f64,
     const_mods: &'a [f64],
+    const_voice_pitch: f64,
     eval: &'a dyn ModEval,
 }
 
 impl<'a> ProcessCtx<'a> {
     #[inline]
-    pub fn new(sr: f64, const_mods: &'a [f64], eval: &'a dyn ModEval) -> Self {
+    pub fn new(
+        sr: f64,
+        const_mods: &'a [f64],
+        const_voice_pitch: f64,
+        eval: &'a dyn ModEval,
+    ) -> Self {
         ProcessCtx {
             sr,
             const_mods,
+            const_voice_pitch,
             eval,
         }
     }
@@ -171,9 +182,135 @@ impl<'a> ProcessCtx<'a> {
     }
 
     /// Evaluate the current voice pitch (MIDI note + transpose + unison).
-    #[inline]
+    #[inline(always)]
     pub fn voice_pitch(&self, line: usize) -> Result<f64> {
+        if !self.const_voice_pitch.is_nan() {
+            return Ok(self.const_voice_pitch);
+        }
         self.eval.voice_pitch(line)
+    }
+}
+
+/// Block-time fallback evaluator used by [`BlockCtx`] for dynamic parameters
+/// and voice pitch over a contiguous chunk of up to [`BLOCK_SIZE`] samples.
+pub trait BlockModEval {
+    /// Fill `out[..len]` with the values of dynamic parameter `id`.
+    fn eval_mod_block(&self, id: ModId, line: usize, out: &mut [f64; BLOCK_SIZE]) -> Result<()>;
+    /// Fill `out[..len]` with the current voice pitch.
+    fn voice_pitch_block(&self, line: usize, out: &mut [f64; BLOCK_SIZE]) -> Result<()>;
+    /// Evaluate dynamic parameter `id` at sample `offset` within the block.
+    fn eval_mod_at(&self, offset: usize, id: ModId, line: usize) -> Result<f64>;
+    /// Evaluate the current voice pitch at sample `offset` within the block.
+    fn voice_pitch_at(&self, offset: usize, line: usize) -> Result<f64>;
+}
+
+/// Block-level evaluation context passed to [`DspProcessor::process_block`].
+pub struct BlockCtx<'a> {
+    sr: f64,
+    len: usize,
+    const_mods: &'a [f64],
+    const_voice_pitch: f64,
+    eval: &'a dyn BlockModEval,
+}
+
+impl<'a> BlockCtx<'a> {
+    #[inline]
+    pub fn new(
+        sr: f64,
+        len: usize,
+        const_mods: &'a [f64],
+        const_voice_pitch: f64,
+        eval: &'a dyn BlockModEval,
+    ) -> Self {
+        BlockCtx {
+            sr,
+            len,
+            const_mods,
+            const_voice_pitch,
+            eval,
+        }
+    }
+
+    /// Sample rate in Hz.
+    #[inline(always)]
+    pub fn sample_rate(&self) -> f64 {
+        self.sr
+    }
+
+    /// Number of samples in this block (`1..=BLOCK_SIZE`).
+    #[inline(always)]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// True when this block contains zero samples.
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Returns `Some(v)` when parameter `id` is constant for the entire voice.
+    #[inline(always)]
+    pub fn const_mod(&self, id: ModId) -> Option<f64> {
+        let value = self.const_mods[id];
+        if !value.is_nan() {
+            Some(value)
+        } else {
+            None
+        }
+    }
+
+    /// Returns `Some(p)` when the voice pitch is constant for the entire voice.
+    #[inline(always)]
+    pub fn const_voice_pitch(&self) -> Option<f64> {
+        if !self.const_voice_pitch.is_nan() {
+            Some(self.const_voice_pitch)
+        } else {
+            None
+        }
+    }
+
+    /// Fill `out[..self.len()]` with the values of parameter `id`.
+    #[inline]
+    pub fn eval_mod_block(
+        &self,
+        id: ModId,
+        line: usize,
+        out: &mut [f64; BLOCK_SIZE],
+    ) -> Result<()> {
+        let value = self.const_mods[id];
+        if !value.is_nan() {
+            out[..self.len].fill(value);
+            return Ok(());
+        }
+        self.eval.eval_mod_block(id, line, out)
+    }
+
+    /// Fill `out[..self.len()]` with the current voice pitch.
+    #[inline]
+    pub fn voice_pitch_block(&self, line: usize, out: &mut [f64; BLOCK_SIZE]) -> Result<()> {
+        if !self.const_voice_pitch.is_nan() {
+            out[..self.len].fill(self.const_voice_pitch);
+            return Ok(());
+        }
+        self.eval.voice_pitch_block(line, out)
+    }
+}
+
+struct OffsetModEval<'a> {
+    eval: &'a dyn BlockModEval,
+    offset: usize,
+}
+
+impl ModEval for OffsetModEval<'_> {
+    #[inline(always)]
+    fn eval_mod(&self, id: ModId, line: usize) -> Result<f64> {
+        self.eval.eval_mod_at(self.offset, id, line)
+    }
+
+    #[inline(always)]
+    fn voice_pitch(&self, line: usize) -> Result<f64> {
+        self.eval.voice_pitch_at(self.offset, line)
     }
 }
 
@@ -210,6 +347,49 @@ pub trait DspProcessor: Send {
     /// Consume input frame(s) from `stack`, process one sample, and push any
     /// output frame(s).
     fn process(&mut self, stack: &mut Vec<Frame>, ctx: &ProcessCtx) -> Result<()>;
+
+    /// Process `ctx.len()` samples over block-buffered stack frames.
+    ///
+    /// `need` is the number of input buffers consumed from the top of `stack`,
+    /// and `produces` is the number of output buffers pushed in their place.
+    /// The default implementation delegates sample-by-sample to
+    /// [`Self::process`], so blocks without a batch fast path work
+    /// automatically.
+    fn process_block(
+        &mut self,
+        stack: &mut Vec<[Frame; BLOCK_SIZE]>,
+        ctx: &BlockCtx,
+        need: usize,
+        produces: usize,
+        line: usize,
+    ) -> Result<()> {
+        if stack.len() < need {
+            return Err(Error::at(line, "stack underflow"));
+        }
+        let base = stack.len() - need;
+        if produces > need {
+            stack.resize(base + produces, [[0.0; 2]; BLOCK_SIZE]);
+        }
+        let len = ctx.len();
+        let mut sample_stack: Vec<Frame> = Vec::with_capacity(need.max(produces));
+        for i in 0..len {
+            sample_stack.clear();
+            for k in 0..need {
+                sample_stack.push(stack[base + k][i]);
+            }
+            let offset_eval = OffsetModEval {
+                eval: ctx.eval,
+                offset: i,
+            };
+            let sctx = ProcessCtx::new(ctx.sr, ctx.const_mods, ctx.const_voice_pitch, &offset_eval);
+            self.process(&mut sample_stack, &sctx)?;
+            for (k, &frame) in sample_stack.iter().enumerate().take(produces) {
+                stack[base + k][i] = frame;
+            }
+        }
+        stack.truncate(base + produces);
+        Ok(())
+    }
 }
 
 type CompileFn = fn(&[(String, String)], usize, &mut dyn CompileCtx) -> Result<Box<dyn DspSpec>>;
@@ -368,9 +548,9 @@ pub fn balance(pos: f64) -> (f64, f64) {
 }
 
 /// Convert a decibel gain to a linear amplitude.
-#[inline]
+#[inline(always)]
 pub fn db_to_lin(db: f64) -> f64 {
-    10f64.powf(db / 20.0)
+    (db * (std::f64::consts::LN_10 / 20.0)).exp()
 }
 
 /// Convert a linear amplitude to decibels, clamping to a tiny floor so the
@@ -409,9 +589,10 @@ impl DelayLine {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn read(&self, channel: usize, delay: f64) -> f64 {
-        let capacity = self.buf[channel].len();
+        let buf = &self.buf[channel];
+        let capacity = buf.len();
         let cap = capacity as f64;
         let mut read = self.write as f64 - delay;
         if read < 0.0 {
@@ -420,10 +601,12 @@ impl DelayLine {
                 read = read.rem_euclid(cap);
             }
         }
-        let base = read.floor() as usize;
-        let frac = read - base as f64;
-        let a = self.buf[channel][base % capacity];
-        let b = self.buf[channel][(base + 1) % capacity];
+        let base_raw = read as usize;
+        let frac = read - base_raw as f64;
+        let base = if base_raw < capacity { base_raw } else { 0 };
+        let next = if base + 1 < capacity { base + 1 } else { 0 };
+        let a = buf[base];
+        let b = buf[next];
         a + (b - a) * frac
     }
 
@@ -434,7 +617,8 @@ impl DelayLine {
     /// cubic taps would read stale `buf[write]` data).
     #[inline]
     pub(crate) fn read_cubic(&self, channel: usize, delay: f64) -> f64 {
-        let capacity = self.buf[channel].len();
+        let buf = &self.buf[channel];
+        let capacity = buf.len();
         if capacity < 4 || delay <= 2.0 || delay > (capacity - 2) as f64 {
             return self.read(channel, delay);
         }
@@ -446,13 +630,16 @@ impl DelayLine {
                 read = read.rem_euclid(cap);
             }
         }
-        let i1 = read.floor() as usize;
-        let frac = read - i1 as f64;
-        let buf = &self.buf[channel];
-        let s0 = buf[(i1 + capacity - 1) % capacity];
-        let s1 = buf[i1 % capacity];
-        let s2 = buf[(i1 + 1) % capacity];
-        let s3 = buf[(i1 + 2) % capacity];
+        let i1_raw = read as usize;
+        let frac = read - i1_raw as f64;
+        let i1 = if i1_raw < capacity { i1_raw } else { 0 };
+        let i0 = if i1 == 0 { capacity - 1 } else { i1 - 1 };
+        let i2 = if i1 + 1 < capacity { i1 + 1 } else { 0 };
+        let i3 = if i2 + 1 < capacity { i2 + 1 } else { 0 };
+        let s0 = buf[i0];
+        let s1 = buf[i1];
+        let s2 = buf[i2];
+        let s3 = buf[i3];
         // Catmull-Rom basis.
         let a = -0.5 * s0 + 1.5 * s1 - 1.5 * s2 + 0.5 * s3;
         let b = s0 - 2.5 * s1 + 2.0 * s2 - 0.5 * s3;
@@ -460,12 +647,13 @@ impl DelayLine {
         ((a * frac + b) * frac + c) * frac + s1
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn write(&mut self, frame: Frame) {
         let capacity = self.buf[0].len();
         self.buf[0][self.write] = frame[0];
         self.buf[1][self.write] = frame[1];
-        self.write = (self.write + 1) % capacity;
+        let next = self.write + 1;
+        self.write = if next < capacity { next } else { 0 };
     }
 }
 

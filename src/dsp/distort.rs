@@ -1,8 +1,8 @@
 //! Waveshaping distortion with a post-shaper 1-pole low-pass.
 
 use crate::dsp::{
-    collect_params, mod_or_default, pop_frame, CompileCtx, DspProcessor, DspSpec, Frame,
-    InstanceCtx, ModId, ProcessCtx,
+    collect_params, mod_or_default, pop_frame, BlockCtx, CompileCtx, DspProcessor, DspSpec, Frame,
+    InstanceCtx, ModId, ProcessCtx, BLOCK_SIZE,
 };
 use crate::error::{Error, Result};
 
@@ -30,6 +30,10 @@ impl DistortType {
 pub struct Distort {
     sr: f64,
     dc_r: f64,
+    stereo_diverged: bool,
+    last_drive: f64,
+    drive_a: f64,
+    inv_tanh_a: f64,
     last_cutoff: f64,
     alpha: f64,
     lp: [f64; 2],
@@ -42,6 +46,10 @@ impl Distort {
         Distort {
             sr,
             dc_r: (1.0 - std::f64::consts::TAU * 20.0 / sr).clamp(0.0, 0.9999),
+            stereo_diverged: false,
+            last_drive: 0.0,
+            drive_a: 0.0,
+            inv_tanh_a: 0.0,
             last_cutoff: -1.0,
             alpha: 0.0,
             lp: [0.0; 2],
@@ -50,6 +58,51 @@ impl Distort {
         }
     }
 
+    #[inline(always)]
+    fn process_channel(
+        &mut self,
+        channel: usize,
+        x: f64,
+        typ: DistortType,
+        d: f64,
+        blend: f64,
+        level: f64,
+    ) -> f64 {
+        let a = self.drive_a;
+        let inv_tanh_a = self.inv_tanh_a;
+        let mut y = match typ {
+            DistortType::Asym => {
+                if a < 1e-6 {
+                    x
+                } else {
+                    (a * (x + 0.15 * d * x * x)).tanh() * inv_tanh_a
+                }
+            }
+            DistortType::Soft => {
+                if a < 1e-6 {
+                    x
+                } else {
+                    (a * x).tanh() * inv_tanh_a
+                }
+            }
+            DistortType::Hard => {
+                let g = 1.0 + 19.0 * d;
+                (g * x).clamp(-1.0, 1.0)
+            }
+        };
+        if typ == DistortType::Asym {
+            let dc = y - self.dc_in[channel] + self.dc_r * self.dc_out[channel];
+            self.dc_in[channel] = y;
+            self.dc_out[channel] = dc;
+            // Blend smoothly from bypass at `d = 0` to full DC blocking by
+            // `d = 0.05` so `asym` stays continuous across `drive = 0`.
+            y += blend * (dc - y);
+        }
+        self.lp[channel] += self.alpha * (y - self.lp[channel]);
+        self.lp[channel] * level
+    }
+
+    #[inline]
     pub fn process(
         &mut self,
         input: Frame,
@@ -59,50 +112,32 @@ impl Distort {
         level: f64,
     ) -> Frame {
         let d = drive.clamp(0.0, 1.0);
-        let a = 20.0 * d;
-        let inv_tanh_a = if a < 1e-6 { 0.0 } else { 1.0 / a.tanh() };
+        if d != self.last_drive {
+            let a = 20.0 * d;
+            self.last_drive = d;
+            self.drive_a = a;
+            self.inv_tanh_a = if a < 1e-6 { 0.0 } else { 1.0 / a.tanh() };
+        }
         if cutoff != self.last_cutoff {
             self.last_cutoff = cutoff;
             self.alpha = 1.0 - (-std::f64::consts::TAU * cutoff / self.sr).exp();
         }
-        let alpha = self.alpha;
-        let r = self.dc_r;
         let blend = (d * 20.0).min(1.0);
-        let mut out = [0.0; 2];
-        for channel in 0..2 {
-            let x = input[channel];
-            let mut y = match typ {
-                DistortType::Asym => {
-                    if a < 1e-6 {
-                        x
-                    } else {
-                        (a * (x + 0.15 * d * x * x)).tanh() * inv_tanh_a
-                    }
-                }
-                DistortType::Soft => {
-                    if a < 1e-6 {
-                        x
-                    } else {
-                        (a * x).tanh() * inv_tanh_a
-                    }
-                }
-                DistortType::Hard => {
-                    let g = 1.0 + 19.0 * d;
-                    (g * x).clamp(-1.0, 1.0)
-                }
-            };
-            if typ == DistortType::Asym {
-                let dc = y - self.dc_in[channel] + r * self.dc_out[channel];
-                self.dc_in[channel] = y;
-                self.dc_out[channel] = dc;
-                // Blend smoothly from bypass at `d = 0` to full DC blocking by
-                // `d = 0.05` so `asym` stays continuous across `drive = 0`.
-                y += blend * (dc - y);
+
+        if !self.stereo_diverged {
+            if input[0] == input[1] {
+                let y = self.process_channel(0, input[0], typ, d, blend, level);
+                return [y, y];
             }
-            self.lp[channel] += alpha * (y - self.lp[channel]);
-            out[channel] = self.lp[channel] * level;
+            self.lp[1] = self.lp[0];
+            self.dc_in[1] = self.dc_in[0];
+            self.dc_out[1] = self.dc_out[0];
+            self.stereo_diverged = true;
         }
-        out
+        [
+            self.process_channel(0, input[0], typ, d, blend, level),
+            self.process_channel(1, input[1], typ, d, blend, level),
+        ]
     }
 }
 
@@ -142,6 +177,51 @@ impl DspProcessor for DistortProcessor {
             self.state
                 .process(input, self.spec.typ, drive, cutoff, level),
         );
+        Ok(())
+    }
+
+    fn process_block(
+        &mut self,
+        stack: &mut Vec<[Frame; BLOCK_SIZE]>,
+        ctx: &BlockCtx,
+        _need: usize,
+        _produces: usize,
+        line: usize,
+    ) -> Result<()> {
+        let buf = stack
+            .last_mut()
+            .ok_or_else(|| Error::at(line, "stack underflow"))?;
+        let len = ctx.len();
+        let hi = 0.45 * ctx.sample_rate();
+
+        if let (Some(drive), Some(cutoff), Some(level)) = (
+            ctx.const_mod(self.spec.drive),
+            ctx.const_mod(self.spec.cutoff),
+            ctx.const_mod(self.spec.level),
+        ) {
+            let cutoff = cutoff.clamp(20.0, hi);
+            let level = level.max(0.0);
+            for frame in &mut buf[..len] {
+                *frame = self
+                    .state
+                    .process(*frame, self.spec.typ, drive, cutoff, level);
+            }
+            return Ok(());
+        }
+
+        let mut drive_buf = [0.0f64; BLOCK_SIZE];
+        let mut cutoff_buf = [0.0f64; BLOCK_SIZE];
+        let mut level_buf = [0.0f64; BLOCK_SIZE];
+        ctx.eval_mod_block(self.spec.drive, line, &mut drive_buf)?;
+        ctx.eval_mod_block(self.spec.cutoff, line, &mut cutoff_buf)?;
+        ctx.eval_mod_block(self.spec.level, line, &mut level_buf)?;
+        for i in 0..len {
+            let cutoff = cutoff_buf[i].clamp(20.0, hi);
+            let level = level_buf[i].max(0.0);
+            buf[i] = self
+                .state
+                .process(buf[i], self.spec.typ, drive_buf[i], cutoff, level);
+        }
         Ok(())
     }
 }

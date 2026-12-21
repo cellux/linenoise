@@ -383,7 +383,207 @@ pub(crate) struct Segment {
     pub curve: Curve,
 }
 
+/// Flat per-voice compiled form of a [`SignalTrack`] for fast sample-time
+/// evaluation without recursive tree walking or `Result` boxing on the common
+/// constant and affine-modulation paths.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum FastMod {
+    /// Constant value (also mirrored into `const_mods[id]`).
+    Const(f64),
+    /// `offset + scale * recipe.value(elapsed, gate)`.
+    AffineEnv {
+        offset: f64,
+        scale: f64,
+        recipe: EnvelopeRecipe,
+    },
+    /// `offset + scale * recipe.value(phase + base * freq)`.
+    AffineLfo {
+        offset: f64,
+        scale: f64,
+        recipe: LfoRecipe,
+    },
+    /// `offset + scale * recipe.value(t)`.
+    AffineRamp {
+        offset: f64,
+        scale: f64,
+        recipe: RampRecipe,
+    },
+    /// `offset + scale * mono(taps[id])`.
+    AffineTap { offset: f64, scale: f64, id: usize },
+    /// General fallback handled by [`SignalTrack::eval`].
+    Dynamic,
+}
+
+impl FastMod {
+    /// Transform `self` by `v -> a * v + b`, returning `Dynamic` if `self` is
+    /// already `Dynamic` or if the resulting coefficients are non-finite.
+    fn affine(self, a: f64, b: f64) -> FastMod {
+        let fin = |x: f64, y: f64| x.is_finite() && y.is_finite();
+        match self {
+            FastMod::Const(v) => {
+                let out = a * v + b;
+                if out.is_finite() {
+                    FastMod::Const(out)
+                } else {
+                    FastMod::Dynamic
+                }
+            }
+            FastMod::AffineEnv {
+                offset,
+                scale,
+                recipe,
+            } => {
+                let (o, s) = (a * offset + b, a * scale);
+                if fin(o, s) {
+                    FastMod::AffineEnv {
+                        offset: o,
+                        scale: s,
+                        recipe,
+                    }
+                } else {
+                    FastMod::Dynamic
+                }
+            }
+            FastMod::AffineLfo {
+                offset,
+                scale,
+                recipe,
+            } => {
+                let (o, s) = (a * offset + b, a * scale);
+                if fin(o, s) {
+                    FastMod::AffineLfo {
+                        offset: o,
+                        scale: s,
+                        recipe,
+                    }
+                } else {
+                    FastMod::Dynamic
+                }
+            }
+            FastMod::AffineRamp {
+                offset,
+                scale,
+                recipe,
+            } => {
+                let (o, s) = (a * offset + b, a * scale);
+                if fin(o, s) {
+                    FastMod::AffineRamp {
+                        offset: o,
+                        scale: s,
+                        recipe,
+                    }
+                } else {
+                    FastMod::Dynamic
+                }
+            }
+            FastMod::AffineTap { offset, scale, id } => {
+                let (o, s) = (a * offset + b, a * scale);
+                if fin(o, s) {
+                    FastMod::AffineTap {
+                        offset: o,
+                        scale: s,
+                        id,
+                    }
+                } else {
+                    FastMod::Dynamic
+                }
+            }
+            FastMod::Dynamic => FastMod::Dynamic,
+        }
+    }
+}
+
 impl SignalTrack {
+    /// Compile `self` into a flat per-voice [`FastMod`] using the voice's
+    /// constant pitch and amplitude (when available).
+    ///
+    /// Any potentially-failing expression (division by zero, missing voice
+    /// reference, non-finite constant, or out-of-range degree) falls back to
+    /// [`FastMod::Dynamic`] so runtime error reporting stays identical.
+    pub(crate) fn compile_fast(&self, const_pitch: Option<f64>, const_amp: Option<f64>) -> FastMod {
+        match self {
+            SignalTrack::Const(v) if v.is_finite() => FastMod::Const(*v),
+            SignalTrack::VoicePitch => match const_pitch {
+                Some(p) if p.is_finite() => FastMod::Const(p),
+                _ => FastMod::Dynamic,
+            },
+            SignalTrack::VoiceAmp => match const_amp {
+                Some(a) if a.is_finite() => FastMod::Const(a),
+                _ => FastMod::Dynamic,
+            },
+            SignalTrack::Env(recipe) => FastMod::AffineEnv {
+                offset: 0.0,
+                scale: 1.0,
+                recipe: *recipe,
+            },
+            SignalTrack::Lfo(recipe) => FastMod::AffineLfo {
+                offset: 0.0,
+                scale: 1.0,
+                recipe: *recipe,
+            },
+            SignalTrack::Ramp(recipe) => FastMod::AffineRamp {
+                offset: 0.0,
+                scale: 1.0,
+                recipe: *recipe,
+            },
+            SignalTrack::Tap(id) => FastMod::AffineTap {
+                offset: 0.0,
+                scale: 1.0,
+                id: *id,
+            },
+            SignalTrack::Degree {
+                inner,
+                root,
+                offsets,
+            } => match inner.compile_fast(const_pitch, const_amp) {
+                FastMod::Const(d) => match crate::scale::degree_f64_to_midi(offsets, *root, d) {
+                    Some(midi) if midi.is_finite() => FastMod::Const(midi),
+                    _ => FastMod::Dynamic,
+                },
+                _ => FastMod::Dynamic,
+            },
+            SignalTrack::Neg(e) => e.compile_fast(const_pitch, const_amp).affine(-1.0, 0.0),
+            SignalTrack::Add(a, b) => {
+                let fa = a.compile_fast(const_pitch, const_amp);
+                let fb = b.compile_fast(const_pitch, const_amp);
+                match (fa, fb) {
+                    (FastMod::Const(x), y) => y.affine(1.0, x),
+                    (x, FastMod::Const(y)) => x.affine(1.0, y),
+                    _ => FastMod::Dynamic,
+                }
+            }
+            SignalTrack::Sub(a, b) => {
+                let fa = a.compile_fast(const_pitch, const_amp);
+                let fb = b.compile_fast(const_pitch, const_amp);
+                match (fa, fb) {
+                    (x, FastMod::Const(y)) => x.affine(1.0, -y),
+                    (FastMod::Const(x), y) => y.affine(-1.0, x),
+                    _ => FastMod::Dynamic,
+                }
+            }
+            SignalTrack::Mul(a, b) => {
+                let fa = a.compile_fast(const_pitch, const_amp);
+                let fb = b.compile_fast(const_pitch, const_amp);
+                match (fa, fb) {
+                    (FastMod::Const(x), y) => y.affine(x, 0.0),
+                    (x, FastMod::Const(y)) => x.affine(y, 0.0),
+                    _ => FastMod::Dynamic,
+                }
+            }
+            SignalTrack::Div(a, b) => {
+                let fa = a.compile_fast(const_pitch, const_amp);
+                let fb = b.compile_fast(const_pitch, const_amp);
+                match (fa, fb) {
+                    (x, FastMod::Const(y)) if y != 0.0 => x.affine(1.0 / y, 0.0),
+                    _ => FastMod::Dynamic,
+                }
+            }
+            SignalTrack::Const(_) | SignalTrack::Scalar(_) | SignalTrack::Slide(_) => {
+                FastMod::Dynamic
+            }
+        }
+    }
+
     /// Evaluate the signal at `sample`, checking every division at runtime.
     ///
     /// `elapsed` is seconds since the voice onset; `score_seconds` is seconds
@@ -713,6 +913,10 @@ pub(crate) fn slide_track(
         }
         transitions.push((index, target));
         tracked = target;
+    }
+
+    if transitions.is_empty() {
+        return Ok(SignalTrack::Const(current));
     }
 
     let mut previous_onset = notes[group[0]].onset_seconds;

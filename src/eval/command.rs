@@ -604,7 +604,9 @@ impl CommandRecipe {
                                     "degree must be a finite number within the exactly representable range",
                                 )
                             })?;
-                        points.push((notes[index].onset_sample, midi));
+                        if points.last().is_none_or(|&(_, prev)| prev != midi) {
+                            points.push((notes[index].onset_sample, midi));
+                        }
                     }
                 }
                 return Ok(match points.as_slice() {
@@ -719,7 +721,9 @@ impl CommandRecipe {
                             SlotValue::Dur(_, _) => None,
                         });
                     if let Some(value) = value {
-                        points.push((notes[index].onset_sample, value));
+                        if points.last().is_none_or(|&(_, prev)| prev != value) {
+                            points.push((notes[index].onset_sample, value));
+                        }
                     }
                 }
                 match points.as_slice() {

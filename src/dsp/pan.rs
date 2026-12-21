@@ -24,15 +24,31 @@ struct PanSpec {
 
 impl DspSpec for PanSpec {
     fn instantiate(&self, _ctx: &InstanceCtx) -> Box<dyn DspProcessor> {
-        Box::new(*self)
+        Box::new(PanProcessor {
+            spec: *self,
+            last_pos: f64::NAN,
+            gains: (1.0, 1.0),
+        })
     }
 }
 
-impl DspProcessor for PanSpec {
+struct PanProcessor {
+    spec: PanSpec,
+    last_pos: f64,
+    gains: (f64, f64),
+}
+
+impl DspProcessor for PanProcessor {
     fn process(&mut self, stack: &mut Vec<Frame>, ctx: &ProcessCtx) -> Result<()> {
-        let pos = ctx.eval_mod(self.pos, self.line)?.clamp(-1.0, 1.0);
-        let input = pop_frame(stack, self.line)?;
-        stack.push(Pan::process(input, pos));
+        let pos = ctx
+            .eval_mod(self.spec.pos, self.spec.line)?
+            .clamp(-1.0, 1.0);
+        if pos != self.last_pos {
+            self.last_pos = pos;
+            self.gains = balance(pos);
+        }
+        let input = pop_frame(stack, self.spec.line)?;
+        stack.push([input[0] * self.gains.0, input[1] * self.gains.1]);
         Ok(())
     }
 }
