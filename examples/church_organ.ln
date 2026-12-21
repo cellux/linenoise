@@ -65,11 +65,11 @@ gain level=$amp*~org.ped
 @cathedral: tail=6s
 diffuse size=1.3 decay=0.48 mix=0.22
 reverb type=dattorro decay=4.5s size=1.85 predelay=38ms damp=0.42 mod=0.25 width=1.0 mix=0.58 level=1.55
-eq type=highshelf freq=5200 gain=-2.5 q=0.8
+eq type=highshelf freq=5200 gain=-2.5db q=0.8
 
 @master:
 width amount=1.05 bass.mono=110
-limit ceiling=-0.4 release=60ms
+limit ceiling=-0.4db release=60ms
 
 # ============================================================================
 # Pattern 1: Quiet Chorale Prelude (Swell 8' + 4' + soft Pedal)

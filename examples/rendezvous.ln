@@ -101,7 +101,7 @@ osc wave=noise seed=42 amp=0.32
 ms.merge
 filter type=hp12 freq=5380
 filter type=lp24 freq=11200
-eq freq=9730 gain=3 q=2.2
+eq freq=9730 gain=3db q=2.2
 gain level=0.241*~hiss
 osc wave=noise seed=75 | filter type=bp12 freq=4130 q=2.3
 gain level=0.225*~hiss | add
@@ -225,7 +225,7 @@ osc wave=noise seed=18 amp=0.42
 ms.merge
 filter type=hp12 freq=3680
 filter type=lp12 freq=12900
-eq freq=5230 q=4 gain=6
+eq freq=5230 q=4 gain=6db
 gain level=0.20*~crash
 
 roll:
@@ -256,16 +256,16 @@ diffuse size=0.28 decay=0.46 mix=0.19
 reverb decay=0.51s size=0.38 mix=0.14 damp=0.32
 
 @master: tail=0s
-eq freq=303 q=3 gain=-3.6
-eq freq=488 q=1.6 gain=1.7
-eq freq=938 q=2.3 gain=3.45
-eq freq=1640 q=2 gain=1.65
-eq freq=2640 q=1.45 gain=3.5
-eq freq=7140 gain=2.5 q=1.5
-eq freq=12500 gain=-1.85 q=3
+eq freq=303 q=3 gain=-3.6db
+eq freq=488 q=1.6 gain=1.7db
+eq freq=938 q=2.3 gain=3.45db
+eq freq=1640 q=2 gain=1.65db
+eq freq=2640 q=1.45 gain=3.5db
+eq freq=7140 gain=2.5db q=1.5
+eq freq=12500 gain=-1.85db q=3
 filter type=lp24 freq=16000
 width amount=0.95
-clip ceiling=-0.08 knee=0.19
+clip ceiling=-0.08db knee=0.19
 @seam | mul
 
 ~fade: env attack=0.4ms release=3ms:s

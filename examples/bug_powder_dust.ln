@@ -239,13 +239,13 @@ haas time=1.56ms mix=0.212
 reverb type=dattorro decay=0.41s predelay=9ms size=0.68 damp=0.2 mix=0.176
 
 @master: tail=0s
-eq freq=780 gain=1.8 q=2.85
-eq freq=1910 gain=0.67 q=2.6
-eq freq=3180 gain=-0.82 q=1.1
-eq freq=9580 gain=2.85 q=3.7
-eq freq=11900 gain=-3.9 q=3.5
+eq freq=780 gain=1.8db q=2.85
+eq freq=1910 gain=0.67db q=2.6
+eq freq=3180 gain=-0.82db q=1.1
+eq freq=9580 gain=2.85db q=3.7
+eq freq=11900 gain=-3.9db q=3.5
 filter type=lp24 freq=16640
-clip ceiling=-0.12 knee=0.22
+clip ceiling=-0.12db knee=0.22
 @seam | mul
 
 ~fade: env attack=1ms release=2ms:s

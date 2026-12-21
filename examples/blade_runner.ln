@@ -38,7 +38,7 @@ osc wave=pulse pitch=$pitch+0.04*~drift pw=0.34+0.16*~sky phase=free
 mix balance=0.32
 filter type=hp12 freq=84
 filter type=lp24 freq=260+~grain*948+~bow*49 q=1.05 drive=0.11 track=0.26
-eq freq=437 q=1.85 gain=2.4
+eq freq=437 q=1.85 gain=2.4db
 gain level=$amp*~draw
 bus unison=3 detune=0.12 spread=0.71 phase=0.41
 
@@ -211,14 +211,14 @@ gain level=$amp*(0.76*~rush+0.42*~wash)
 filter type=hp12 freq=146
 diffuse size=1.66 decay=0.56 mix=0.34
 reverb type=dattorro decay=7.4s size=1.91 predelay=58ms damp=0.36 mod=0.38 width=1 mix=1
-eq type=lowshelf freq=250 gain=-2.4
-eq type=highshelf freq=4920 gain=-2.1
+eq type=lowshelf freq=250 gain=-2.4db
+eq type=highshelf freq=4920 gain=-2.1db
 
 @master:
 dcblock freq=16
 width amount=1.16 bass.mono=118
-compress threshold=-11 ratio=2.3 knee=6 attack=33ms release=270ms sc.hpf=85 mix=0.61 level=1.13
-limit ceiling=-0.65 release=145ms
+compress threshold=-11db ratio=2.3 knee=6db attack=33ms release=270ms sc.hpf=85 mix=0.61 level=1.13
+limit ceiling=-0.65db release=145ms
 
 # The ten harmony changes. Read the same column down through the
 # bass, cellos, strings and high voices. A dash holds the previous note.

@@ -166,7 +166,7 @@ osc wave=noise seed=49 amp=0.51
 ms.merge
 filter type=hp12 freq=2960
 filter type=lp24 freq=13300
-eq freq=5600 gain=4 q=3
+eq freq=5600 gain=4db q=3
 gain level=$amp*~foam
 
 # A rising band of stereo noise leads into the final four bars.
@@ -183,26 +183,26 @@ gain level=$amp*~wash
 # The dry kick feeds a silent bus as well as the drum mix. Its level
 # briefly ducks the bass and reverb without changing the melody.
 @drums: tail=0s
-clip ceiling=-0.45 knee=0.18
+clip ceiling=-0.45db knee=0.18
 
 @bass: tail=0s
 @kick_sc >>sc
-compress threshold=-11 ratio=3 attack=2ms release=39ms sidechain=$sc level=1.04
+compress threshold=-11db ratio=3 attack=2ms release=39ms sidechain=$sc level=1.04
 
 @psy_fx: tail=2.5s
 @kick_sc >>sc
 filter type=hp12 freq=338
 reverb type=dattorro decay=1.95s size=0.85 predelay=13ms damp=0.24 mod=0.35 mix=1 level=0.79
-compress threshold=-16 ratio=3 attack=3ms release=96ms sidechain=$sc
+compress threshold=-16db ratio=3 attack=3ms release=96ms sidechain=$sc
 
 @master:
 dcblock freq=15
-eq freq=1220 gain=1.85 q=0.89
-eq freq=8700 gain=1.1 q=1.3
-compress threshold=-9 ratio=2 knee=6 attack=15ms release=74ms sc.hpf=110 mix=0.45
+eq freq=1220 gain=1.85db q=0.89
+eq freq=8700 gain=1.1db q=1.3
+compress threshold=-9db ratio=2 knee=6db attack=15ms release=74ms sc.hpf=110 mix=0.45
 width amount=1.38 bass.mono=125
-clip ceiling=-0.7 knee=0.18
-limit ceiling=-0.35 release=42ms lookahead=2ms
+clip ceiling=-0.7db knee=0.18
+limit ceiling=-0.35db release=42ms lookahead=2ms
 
 # Degree 0 is E, 1 is F, 2 is G sharp, 4 is B and 7 returns to E.
 &kick: 0... 0... 0... 0...

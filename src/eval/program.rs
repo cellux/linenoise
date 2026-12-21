@@ -9,6 +9,7 @@ use crate::dsp::{
 use crate::error::{Error, Result};
 use crate::eval::signal::{FastMod, ResolvedSignal, SignalTrack, VoiceRefs};
 use crate::params::SeqKind;
+use crate::progress::{RenderProgress, Shutdown, PROGRESS_CHUNK};
 use crate::signal::LfoSync;
 
 /// One compiled stack operation.
@@ -753,6 +754,8 @@ pub(crate) fn execute_program(
     taps: &mut [Frame],
     feedback_latches: &[(usize, usize)],
     bus_reads: &[&[Frame]],
+    progress: &dyn RenderProgress,
+    shutdown: &dyn Shutdown,
 ) -> Result<()> {
     let limit = end.min(buffer.len());
     if start >= limit {
@@ -782,12 +785,22 @@ pub(crate) fn execute_program(
             out_gain,
             taps.len(),
             bus_reads,
+            progress,
+            shutdown,
         );
     }
 
     let mut stack: Vec<Frame> = Vec::with_capacity(4);
     let mut sends: Vec<Vec<Frame>> = Vec::new();
+    let mut accum = 0usize;
     for sample in start..limit {
+        if accum >= PROGRESS_CHUNK {
+            if shutdown.is_shutdown() {
+                return Ok(());
+            }
+            progress.inc(accum as u64);
+            accum = 0;
+        }
         let elapsed = (sample - start) as f64 * inv_sr;
         let score_seconds = (score_start + sample) as f64 * inv_sr;
         let pattern_seconds = sample as f64 * inv_sr;
@@ -814,6 +827,10 @@ pub(crate) fn execute_program(
         )?;
         buffer[sample][0] += top[0] * out_gain[0];
         buffer[sample][1] += top[1] * out_gain[1];
+        accum += 1;
+    }
+    if accum > 0 {
+        progress.inc(accum as u64);
     }
     Ok(())
 }
@@ -837,13 +854,19 @@ fn execute_program_blocks(
     out_gain: Frame,
     tap_count: usize,
     bus_reads: &[&[Frame]],
+    progress: &dyn RenderProgress,
+    shutdown: &dyn Shutdown,
 ) -> Result<()> {
     let mut stack: Vec<[Frame; BLOCK_SIZE]> = Vec::with_capacity(4);
     let mut block_taps: Vec<[Frame; BLOCK_SIZE]> = vec![[[0.0; 2]; BLOCK_SIZE]; tap_count];
     let mut mod_buf = [0.0f64; BLOCK_SIZE];
+    let mut accum = 0usize;
 
     let mut block_start = start;
     while block_start < limit {
+        if shutdown.is_shutdown() {
+            return Ok(());
+        }
         let len = (limit - block_start).min(BLOCK_SIZE);
         stack.clear();
         let mut proc_idx = 0usize;
@@ -1077,6 +1100,14 @@ fn execute_program_blocks(
             dst[i][1] += top[i][1] * gr;
         }
         block_start += len;
+        accum += len;
+        if accum >= PROGRESS_CHUNK {
+            progress.inc(accum as u64);
+            accum = 0;
+        }
+    }
+    if accum > 0 {
+        progress.inc(accum as u64);
     }
     Ok(())
 }
@@ -1101,6 +1132,9 @@ pub(crate) fn execute_post_bus(
     feedback_latches: &[(usize, usize)],
     bus_reads: &[&[Frame]],
     sends: &mut [Vec<Frame>],
+    progress: &dyn RenderProgress,
+    shutdown: &dyn Shutdown,
+    progress_budget: u64,
 ) -> Result<usize> {
     let (const_mods, fast_mods, const_voice_pitch) = build_mod_tables(mods, refs);
     let inv_sr = 1.0 / sr;
@@ -1108,7 +1142,21 @@ pub(crate) fn execute_post_bus(
     let mut stack: Vec<Frame> = Vec::with_capacity(4);
     let mut quiet = 0usize;
     let mut last = active_end;
+    let mut accum = 0usize;
+    let mut reported = 0u64;
     for sample in 0..end {
+        if accum >= PROGRESS_CHUNK {
+            if shutdown.is_shutdown() {
+                return Ok(last.max(active_end));
+            }
+            if let Some(target) = post_bus_progress(sample, active_end, progress_budget) {
+                if target > reported {
+                    progress.inc(target - reported);
+                    reported = target;
+                }
+            }
+            accum = 0;
+        }
         let score_seconds = (score_start + sample) as f64 * inv_sr;
         let pattern_seconds = sample as f64 * inv_sr;
         stack.clear();
@@ -1154,6 +1202,23 @@ pub(crate) fn execute_post_bus(
         if sample + 1 >= active_end && quiet > quiet_samples {
             break;
         }
+        accum += 1;
+    }
+    if shutdown.is_shutdown() {
+        return Ok(last.max(active_end));
+    }
+    if progress_budget > reported {
+        progress.inc(progress_budget - reported);
     }
     Ok(last.max(active_end))
+}
+
+/// Scale the sample position within `active_end` to `progress_budget` units.
+fn post_bus_progress(sample: usize, active_end: usize, progress_budget: u64) -> Option<u64> {
+    if active_end == 0 {
+        return None;
+    }
+    let target = ((sample.min(active_end) as u128 * progress_budget as u128) / active_end as u128)
+        as u64;
+    Some(target)
 }

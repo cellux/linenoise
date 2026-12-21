@@ -129,7 +129,7 @@ late
 
 crash:
 air | filter type=hp12 freq=2670
-eq freq=6700 gain=1.7 q=2
+eq freq=6700 gain=1.7db q=2
 gain level=0.39*~wash
 
 ride:
@@ -154,10 +154,10 @@ osc wave=noise seed=82 amp=0.2
 ms.merge
 filter type=bp12 freq=1830 q=1.18
 filter type=lp24 freq=3400 q=0.9
-eq freq=1000 gain=6 q=6
-eq freq=1950 gain=3 q=5
-eq freq=2720 gain=-4 q=6
-eq freq=3130 gain=5.5 q=6
+eq freq=1000 gain=6db q=6
+eq freq=1950 gain=3db q=5
+eq freq=2720 gain=-4db q=6
+eq freq=3130 gain=5.5db q=6
 gain level=0.56*~clap+0.385*~flam+0.11*~echo
 osc freq=992 detune=0.25 phase=0.8 amp=0.062*~clap | add
 osc freq=2014 phase=0.3 amp=0.067*~clap | add
@@ -185,11 +185,11 @@ ms.split | swap >center | swap
 $center | filter type=hp12 freq=720 | diffuse size=0.3 decay=0.6
 gain level=0.276 | add
 ms.merge
-eq freq=4100 gain=0.55 q=1.4
-eq freq=13400 gain=1.85 q=2.5
-lr.split | eq type=highshelf freq=2900 gain=-1.25 | lr.merge
+eq freq=4100 gain=0.55db q=1.4
+eq freq=13400 gain=1.85db q=2.5
+lr.split | eq type=highshelf freq=2900 gain=-1.25db | lr.merge
 pan pos=-0.023
-clip ceiling=-0.05 knee=0.15
+clip ceiling=-0.05db knee=0.15
 
 # One kick per beat. Each pair of beats gets a swell, then two plucks.
 # The last pluck drops by a whole tone and sustains to the loop point.

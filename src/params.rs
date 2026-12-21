@@ -445,7 +445,8 @@ fn parse_pitch_element(element: &str, line: usize) -> Result<Vec<f64>> {
     ))
 }
 
-/// Parse a strict signed decimal literal (no exponent, `inf`, or `nan`).
+/// Parse a strict signed decimal literal (no exponent, `inf`, or `nan`),
+/// optionally followed by a case-insensitive `db` suffix.
 fn strict_number(token: &str) -> Option<f64> {
     let bytes = token.as_bytes();
     let mut i = 0;
@@ -464,10 +465,17 @@ fn strict_number(token: &str) -> Option<f64> {
             digits += 1;
         }
     }
-    if i != bytes.len() || digits == 0 {
+    if digits == 0 {
         return None;
     }
-    token.parse::<f64>().ok().filter(|v| v.is_finite())
+    let value = token[..i].parse::<f64>().ok().filter(|v| v.is_finite())?;
+    if i == bytes.len() {
+        return Some(value);
+    }
+    if i + 2 == bytes.len() && scan_db_unit(bytes, i) == Some(2) {
+        return Some(10f64.powf(value / 20.0)).filter(|v| v.is_finite());
+    }
+    None
 }
 
 /// Parse a note literal beginning at `pos`.
@@ -597,6 +605,40 @@ pub(crate) fn scan_duration_unit(bytes: &[u8], pos: usize) -> Option<(Unit, usiz
     Some((unit, len))
 }
 
+/// Scan a case-insensitive `db` suffix at `pos`.
+///
+/// The suffix only matches when the byte immediately after it is not an
+/// identifier or numeric continuation byte (`[A-Za-z0-9_]` or `.`), so `6dba`,
+/// `6db2`, `6db_x`, and `6db.5` do not match. Returns the number of bytes it
+/// occupies (`2`) on match.
+pub(crate) fn scan_db_unit(bytes: &[u8], pos: usize) -> Option<usize> {
+    if pos + 2 > bytes.len() {
+        return None;
+    }
+    if !bytes[pos].eq_ignore_ascii_case(&b'd') || !bytes[pos + 1].eq_ignore_ascii_case(&b'b') {
+        return None;
+    }
+    if let Some(&c) = bytes.get(pos + 2) {
+        if c.is_ascii_alphanumeric() || c == b'_' || c == b'.' {
+            return None;
+        }
+    }
+    Some(2)
+}
+
+/// Convert a decibel value to a linear amplitude via `10^(db / 20)`, rejecting
+/// non-finite inputs and overflowing results.
+pub(crate) fn db_to_linear(db: f64, line: usize) -> Result<f64> {
+    if !db.is_finite() {
+        return Err(Error::at(line, "dB value must be finite"));
+    }
+    let lin = 10f64.powf(db / 20.0);
+    if !lin.is_finite() {
+        return Err(Error::at(line, "dB value overflows finite range"));
+    }
+    Ok(lin)
+}
+
 /// Convert a duration `amount` in `unit` to seconds at `bpm`.
 pub(crate) fn to_seconds(amount: f64, unit: Unit, bpm: f64) -> f64 {
     match unit {
@@ -629,6 +671,8 @@ pub enum TimedExpr {
     Slot(String),
     ApplyUnit(Box<TimedExpr>, Unit),
     DivDurLit(Box<TimedExpr>, f64, Unit),
+    /// A postfix `(expr)db` gain conversion.
+    Db(Box<TimedExpr>),
     Neg(Box<TimedExpr>),
     Add(Box<TimedExpr>, Box<TimedExpr>),
     Sub(Box<TimedExpr>, Box<TimedExpr>),
@@ -655,6 +699,7 @@ impl TimedExpr {
             TimedExpr::ApplyUnit(inner, _) | TimedExpr::DivDurLit(inner, _, _) => {
                 inner.collect_slots(out)
             }
+            TimedExpr::Db(inner) => inner.collect_slots(out),
             TimedExpr::Neg(e) => e.collect_slots(out),
             TimedExpr::Add(a, b)
             | TimedExpr::Sub(a, b)
@@ -760,17 +805,46 @@ impl TimedParser<'_> {
     fn parse_unary(&mut self) -> Result<TimedExpr> {
         self.skip_ws();
         match self.peek() {
-            Some(b'+') => {
+            Some(sign @ (b'+' | b'-')) => {
+                let sign_value = if sign == b'-' { -1.0 } else { 1.0 };
+                if let Some(expr) = self.try_signed_db(sign_value)? {
+                    return Ok(expr);
+                }
                 self.pos += 1;
-                self.parse_unary()
-            }
-            Some(b'-') => {
-                self.pos += 1;
-                let inner = self.parse_unary()?;
-                Ok(TimedExpr::Neg(Box::new(inner)))
+                if sign == b'-' {
+                    let inner = self.parse_unary()?;
+                    Ok(TimedExpr::Neg(Box::new(inner)))
+                } else {
+                    self.parse_unary()
+                }
             }
             _ => self.parse_primary(),
         }
+    }
+
+    /// Try to parse a signed `<digits>db` literal immediately after the sign.
+    /// On any miss the position is left at the sign for ordinary unary
+    /// handling.
+    fn try_signed_db(&mut self, sign: f64) -> Result<Option<TimedExpr>> {
+        let num_start = self.pos + 1;
+        if !matches!(self.bytes.get(num_start), Some(c) if c.is_ascii_digit() || *c == b'.') {
+            return Ok(None);
+        }
+        let saved = self.pos;
+        self.pos = num_start;
+        let value = match self.scan_number() {
+            Ok(value) => value,
+            Err(_) => {
+                self.pos = saved;
+                return Ok(None);
+            }
+        };
+        if scan_db_unit(self.bytes, self.pos) != Some(2) {
+            self.pos = saved;
+            return Ok(None);
+        }
+        self.pos += 2;
+        Ok(Some(TimedExpr::Num(db_to_linear(sign * value, self.line)?)))
     }
 
     fn parse_primary(&mut self) -> Result<TimedExpr> {
@@ -785,10 +859,15 @@ impl TimedParser<'_> {
                 }
                 self.pos += 1;
                 // A postfix unit binds directly to the closing `)` with no
-                // intervening whitespace.
+                // intervening whitespace. `db` wins over an explicit duration
+                // unit only when a duration unit does not match first.
                 if let Some((unit, consumed)) = scan_duration_unit(self.bytes, self.pos) {
                     self.pos += consumed;
                     return Ok(TimedExpr::ApplyUnit(Box::new(inner), unit));
+                }
+                if scan_db_unit(self.bytes, self.pos) == Some(2) {
+                    self.pos += 2;
+                    return Ok(TimedExpr::Db(Box::new(inner)));
                 }
                 if matches!(self.peek(), Some(c) if c.is_ascii_alphabetic()) {
                     return Err(Error::at(self.line, "invalid duration unit after ')'"));
@@ -831,6 +910,10 @@ impl TimedParser<'_> {
         if let Some((unit, consumed)) = scan_duration_unit(self.bytes, self.pos) {
             self.pos += consumed;
             return Ok(TimedExpr::Dur(value, unit));
+        }
+        if scan_db_unit(self.bytes, self.pos) == Some(2) {
+            self.pos += 2;
+            return Ok(TimedExpr::Num(db_to_linear(value, self.line)?));
         }
         if matches!(self.peek(), Some(c) if c.is_ascii_alphabetic()) {
             return Err(Error::at(self.line, "invalid duration unit after number"));
@@ -947,6 +1030,18 @@ where
                         Ok(Some(TimedValue::Num(d / rhs)))
                     }
                 }
+            };
+        }
+        TimedExpr::Db(inner) => {
+            return match eval_timed(inner, line, bpm, resolve)? {
+                None => Ok(None),
+                Some(TimedValue::Num(n)) => {
+                    db_to_linear(n, line).map(|lin| Some(TimedValue::Num(lin)))
+                }
+                Some(TimedValue::Dur(_)) => Err(Error::at(
+                    line,
+                    "invalid duration arithmetic: cannot apply 'db' to a duration",
+                )),
             };
         }
         TimedExpr::Neg(inner) => match eval_timed(inner, line, bpm, resolve)? {
@@ -1681,5 +1776,32 @@ mod tests {
                 "{source}"
             );
         }
+    }
+
+    #[test]
+    fn db_sequence_tokens() {
+        let s = parse_slot_seq("[0db -6db -12db]", SeqKind::Amp, 1).unwrap();
+        assert_eq!(s.at(0), Some(1.0));
+        assert!((s.at(1).unwrap() - 10f64.powf(-0.3)).abs() < 1e-12);
+        assert!((s.at(2).unwrap() - 10f64.powf(-0.6)).abs() < 1e-12);
+        // Case-insensitive, and amp still rejects negative linear values.
+        assert_eq!(parse_slot_seq("[0dB]", SeqKind::Amp, 1).unwrap().at(0), Some(1.0));
+        assert!(parse_slot_seq("[-0.5]", SeqKind::Amp, 1).is_err());
+        assert!(parse_slot_seq("[10000db]", SeqKind::Amp, 1).is_err());
+        // Note literals starting with `D` are untouched.
+        assert_eq!(strict_number("Db4"), None);
+    }
+
+    #[test]
+    fn db_timed_expressions() {
+        assert!(matches!(eval("0db", 120.0), TimedValue::Num(n) if n == 1.0));
+        assert!(matches!(eval("-6db", 120.0), TimedValue::Num(n) if (n - 10f64.powf(-0.3)).abs() < 1e-12));
+        assert!(matches!(eval("(0)db", 120.0), TimedValue::Num(n) if n == 1.0));
+        assert!(matches!(eval("(-6)db*1s", 120.0), TimedValue::Dur(d) if (d - 10f64.powf(-0.3)).abs() < 1e-12));
+        assert!(parse_timed_expr("10000db", 1).is_err());
+        assert!(parse_timed_expr("6dba", 1).is_err());
+        // `db` cannot apply to a duration.
+        let expr = parse_timed_expr("(1b)db", 1).unwrap();
+        assert!(eval_timed(&expr, 1, 120.0, &|_| None).is_err());
     }
 }

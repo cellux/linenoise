@@ -8,6 +8,11 @@ use crate::dsp::{
 };
 use crate::error::{Error, Result};
 
+/// Linear `limit ceiling`/`gain` bounds (`[-60db, 0db]` and `[-24db, +36db]`).
+const CEIL_MIN: f64 = 0.001; // 10^(-60/20)
+const GAIN_MIN: f64 = 0.063_095_734_448_019_33; // 10^(-24/20)
+const GAIN_MAX: f64 = 63.095_734_448_019_33; // 10^(36/20)
+
 /// Lookahead peak limiter with a sliding-window maximum and moving-average
 /// gain ramp.
 #[derive(Debug, Clone)]
@@ -44,9 +49,17 @@ impl Limit {
     pub fn process(&mut self, input: Frame, ceiling: f64, gain: f64) -> Frame {
         let sample = self.sample;
         self.sample += 1;
-        let gain_lin = db_to_lin(gain.clamp(-24.0, 36.0));
+        let gain_lin = if gain.is_finite() {
+            gain.clamp(GAIN_MIN, GAIN_MAX)
+        } else {
+            GAIN_MIN
+        };
         let driven = [input[0] * gain_lin, input[1] * gain_lin];
-        let ceil_lin = db_to_lin(ceiling.clamp(-60.0, 0.0));
+        let ceil_lin = if ceiling.is_finite() {
+            ceiling.clamp(CEIL_MIN, 1.0)
+        } else {
+            CEIL_MIN
+        };
         let p = driven[0].abs().max(driven[1].abs());
 
         if self.lookahead == 0 {
@@ -153,8 +166,8 @@ pub fn compile(
 ) -> Result<Box<dyn DspSpec>> {
     let map = collect_params(params, &["ceiling", "gain", "release", "lookahead"], line)?;
     ctx.require_stack(1, line, "limit")?;
-    let ceiling = mod_or_default(ctx, &map, "ceiling", -0.1, line, false)?;
-    let gain = mod_or_default(ctx, &map, "gain", 0.0, line, false)?;
+    let ceiling = mod_or_default(ctx, &map, "ceiling", db_to_lin(-0.1), line, false)?;
+    let gain = mod_or_default(ctx, &map, "gain", 1.0, line, false)?;
     let release = match map.get("release") {
         Some(value) => ctx.duration(value, line)?,
         None => 0.050,
@@ -197,7 +210,7 @@ mod tests {
             let mut out = Vec::new();
             for step in 0..48000 {
                 let x = 3.0 * (std::f64::consts::TAU * step as f64 * 220.0 / 48000.0).sin();
-                out.push(limiter.process([x, x], -0.1, 0.0)[0]);
+                out.push(limiter.process([x, x], db_to_lin(-0.1), 1.0)[0]);
             }
             let ceiling = db_to_lin(-0.1);
             assert!(
@@ -211,7 +224,7 @@ mod tests {
     #[test]
     fn zero_lookahead_is_instant_but_bounded() {
         let mut limiter = Limit::new(48000.0, 0, 0.001);
-        let first = limiter.process([2.0, 2.0], 0.0, 0.0);
+        let first = limiter.process([2.0, 2.0], 1.0, 1.0);
         assert!(first[0].abs() <= 1.0);
     }
 
@@ -224,7 +237,7 @@ mod tests {
         let mut out = Vec::new();
         for step in 0..40 {
             let x = if step < 20 { 0.5 } else { 2.0 };
-            out.push(limiter.process([x, x], 0.0, 0.0)[0]);
+            out.push(limiter.process([x, x], 1.0, 1.0)[0]);
         }
         // Output at `step = 20..20+lookahead` still carries the delayed 0.5
         // samples, which must attenuate progressively before the hot sample
@@ -247,13 +260,24 @@ mod tests {
     fn dynamic_ceiling_is_respected() {
         let mut limiter = Limit::new(48000.0, 16, 0.05);
         for step in 0..200 {
-            let ceiling = if step < 100 { 0.0 } else { -6.0 };
-            let y = limiter.process([1.5, -1.5], ceiling, 0.0);
-            let ceil_lin = db_to_lin(ceiling);
+            let ceiling = if step < 100 { 1.0 } else { db_to_lin(-6.0) };
+            let y = limiter.process([1.5, -1.5], ceiling, 1.0);
+            let ceil_lin = ceiling;
             assert!(
                 y[0].abs() <= ceil_lin + 1e-9 && y[1].abs() <= ceil_lin + 1e-9,
                 "step {step}: {y:?} exceeded {ceil_lin}"
             );
+        }
+    }
+
+    #[test]
+    fn direct_out_of_range_controls_clamp_without_nan() {
+        let mut limiter = Limit::new(48000.0, 16, 0.05);
+        for (ceiling, gain) in [(0.0, 0.0), (-1.0, -1.0), (f64::NAN, 1e9), (1e9, f64::NAN)] {
+            for _ in 0..500 {
+                let y = limiter.process([0.5, -0.5], ceiling, gain);
+                assert!(y[0].is_finite() && y[1].is_finite(), "{ceiling}/{gain}: {y:?}");
+            }
         }
     }
 }

@@ -6,6 +6,10 @@ use crate::dsp::{
 };
 use crate::error::{Error, Result};
 
+/// Linear `compress knee` bounds, equivalent to `[1.0 (0db), 10^(24/20)]`.
+const KNEE_MIN: f64 = 1.0;
+const KNEE_MAX: f64 = 15.848_931_924_611_133; // 10^(24/20)
+
 /// Stereo-linked peak compressor.
 #[derive(Debug, Clone)]
 pub struct Compress {
@@ -45,7 +49,7 @@ impl Compress {
     pub fn process(
         &mut self,
         input: Frame,
-        threshold_db: f64,
+        threshold: f64,
         ratio: f64,
         knee: f64,
         attack_coeff: f64,
@@ -81,19 +85,26 @@ impl Compress {
                 }
             }
         };
+        let threshold = threshold.clamp(0.0, 1.0);
+        let threshold_db = lin_to_db(threshold);
+        let knee = if knee.is_finite() {
+            knee.clamp(KNEE_MIN, KNEE_MAX)
+        } else {
+            KNEE_MIN
+        };
+        let knee_db = lin_to_db(knee).max(0.0);
         let over = lin_to_db(peak) - threshold_db;
-        let knee = knee.clamp(0.0, 24.0);
-        let gain_db = if knee == 0.0 || 2.0 * over >= knee {
+        let gain_db = if knee_db == 0.0 || 2.0 * over >= knee_db {
             if over > 0.0 && ratio > 1.0 {
                 -over * (1.0 - 1.0 / ratio)
             } else {
                 0.0
             }
-        } else if 2.0 * over <= -knee {
+        } else if 2.0 * over <= -knee_db {
             0.0
         } else if ratio > 1.0 {
-            let x = over + 0.5 * knee;
-            -(1.0 - 1.0 / ratio) * x * x / (2.0 * knee)
+            let x = over + 0.5 * knee_db;
+            -(1.0 - 1.0 / ratio) * x * x / (2.0 * knee_db)
         } else {
             0.0
         };
@@ -144,7 +155,7 @@ struct CompressProcessor {
 impl DspProcessor for CompressProcessor {
     fn process(&mut self, stack: &mut Vec<Frame>, ctx: &ProcessCtx) -> Result<()> {
         let line = self.spec.line;
-        let threshold = ctx.eval_mod(self.spec.threshold, line)?.min(0.0);
+        let threshold = ctx.eval_mod(self.spec.threshold, line)?;
         let ratio = ctx.eval_mod(self.spec.ratio, line)?.max(1.0);
         let knee = ctx.eval_mod(self.spec.knee, line)?;
         let level = ctx.eval_mod(self.spec.level, line)?.max(0.0);
@@ -190,9 +201,9 @@ pub fn compile(
         line,
     )?;
     ctx.require_stack(1, line, "compress")?;
-    let threshold = mod_or_default(ctx, &map, "threshold", -12.0, line, false)?;
+    let threshold = mod_or_default(ctx, &map, "threshold", db_to_lin(-12.0), line, false)?;
     let ratio = mod_or_default(ctx, &map, "ratio", 4.0, line, false)?;
-    let knee = mod_or_default(ctx, &map, "knee", 0.0, line, false)?;
+    let knee = mod_or_default(ctx, &map, "knee", 1.0, line, false)?;
     let attack = match map.get("attack") {
         Some(value) => ctx.duration(value, line)?,
         None => 0.01,
@@ -249,9 +260,9 @@ mod tests {
         let mut c = Compress::new();
         let attack = smoothing_coeff(0.001, 48000.0);
         for _ in 0..2000 {
-            let _ = c.process([1.0, 1.0], -20.0, 8.0, 0.0, attack, attack, 1.0, 1.0, None);
+            let _ = c.process([1.0, 1.0], db_to_lin(-20.0), 8.0, 1.0, attack, attack, 1.0, 1.0, None);
         }
-        let y = c.process([1.0, 1.0], -20.0, 8.0, 0.0, attack, attack, 1.0, 1.0, None);
+        let y = c.process([1.0, 1.0], db_to_lin(-20.0), 8.0, 1.0, attack, attack, 1.0, 1.0, None);
         assert!(y[0] < 0.5, "compressor did not reduce: {}", y[0]);
     }
 
@@ -261,7 +272,7 @@ mod tests {
         let attack = smoothing_coeff(0.001, 48000.0);
         for step in 0..500 {
             let x = (step as f64 * 0.1).sin();
-            let y = c.process([x, -x], -20.0, 8.0, 0.0, attack, attack, 1.0, 0.0, None);
+            let y = c.process([x, -x], db_to_lin(-20.0), 8.0, 1.0, attack, attack, 1.0, 0.0, None);
             assert_eq!(y, [x, -x]);
         }
     }
@@ -275,9 +286,9 @@ mod tests {
         for _ in 0..4000 {
             let _ = hard.process(
                 [input, input],
-                -12.0,
+                db_to_lin(-12.0),
                 8.0,
-                0.0,
+                1.0,
                 attack,
                 attack,
                 1.0,
@@ -286,9 +297,9 @@ mod tests {
             );
             let _ = soft.process(
                 [input, input],
-                -12.0,
+                db_to_lin(-12.0),
                 8.0,
-                12.0,
+                db_to_lin(12.0),
                 attack,
                 attack,
                 1.0,
@@ -298,9 +309,9 @@ mod tests {
         }
         let h = hard.process(
             [input, input],
-            -12.0,
+            db_to_lin(-12.0),
             8.0,
-            0.0,
+            1.0,
             attack,
             attack,
             1.0,
@@ -309,9 +320,9 @@ mod tests {
         );
         let s = soft.process(
             [input, input],
-            -12.0,
+            db_to_lin(-12.0),
             8.0,
-            12.0,
+            db_to_lin(12.0),
             attack,
             attack,
             1.0,
@@ -331,8 +342,8 @@ mod tests {
         let mut filtered_energy = 0.0;
         for step in 0..48000 {
             let x = (std::f64::consts::TAU * step as f64 * 40.0 / sr).sin();
-            let a = flat.process([x, x], -30.0, 8.0, 0.0, attack, attack, 1.0, 1.0, None)[0];
-            let b = filtered.process([x, x], -30.0, 8.0, 0.0, attack, attack, 1.0, 1.0, None)[0];
+            let a = flat.process([x, x], db_to_lin(-30.0), 8.0, 1.0, attack, attack, 1.0, 1.0, None)[0];
+            let b = filtered.process([x, x], db_to_lin(-30.0), 8.0, 1.0, attack, attack, 1.0, 1.0, None)[0];
             if step > 4800 {
                 flat_energy += a * a;
                 filtered_energy += b * b;
@@ -342,5 +353,19 @@ mod tests {
             filtered_energy > flat_energy,
             "hpf did not prevent bass compression: {filtered_energy} vs {flat_energy}"
         );
+    }
+
+    #[test]
+    fn knee_zero_and_one_are_the_same_hard_knee() {
+        let attack = smoothing_coeff(0.0001, 48000.0);
+        let input = db_to_lin(-6.0);
+        let run = |knee: f64| {
+            let mut c = Compress::new();
+            for _ in 0..2000 {
+                let _ = c.process([input, input], db_to_lin(-12.0), 8.0, knee, attack, attack, 1.0, 1.0, None);
+            }
+            c.process([input, input], db_to_lin(-12.0), 8.0, knee, attack, attack, 1.0, 1.0, None)
+        };
+        assert_eq!(run(0.0), run(1.0));
     }
 }

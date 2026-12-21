@@ -71,7 +71,7 @@ mix balance=0.45
 filter type=lp12 freq=240+~b.flt*800 q=1.6 drive=0.15
 gain level=$amp*~b.amp
 bus tail=0.2s
-compress threshold=-16 ratio=4 attack=4ms release=60ms level=0.85
+compress threshold=-16db ratio=4 attack=4ms release=60ms level=0.85
 
 # Bus lead showcasing octave unison (`transpose=12`), post-bus `filter lp12`,
 # `ringmod`, 6-stage `phaser` with custom `freq.min`/`freq.max`, `compress`,
@@ -83,7 +83,7 @@ bus unison=3 detune=0.12 spread=0.85 phase=0.33 transpose=12 tail=1.2s
 filter type=lp12 freq=3400 q=1.0
 ringmod freq=160 mix=0.12
 phaser stages=6 depth=0.55 rate=0.45 feedback=0.28 mix=0.32 freq.min=300 freq.max=2600
-compress threshold=-14 ratio=4 attack=5ms release=80ms level=0.82
+compress threshold=-14db ratio=4 attack=5ms release=80ms level=0.82
 delay type=cross time=3/8b spread=12ms feedback=0.28 tone=-0.15 mix=0.28
 chorus voices=3 delay=12ms depth=0.28 rate=0.5 feedback=0.25 level=0.24
 

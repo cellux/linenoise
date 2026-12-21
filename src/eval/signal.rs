@@ -10,7 +10,7 @@ use crate::eval::command::NoteValues;
 use crate::eval::scope::parse_scalar;
 use crate::eval::to_sample_index;
 use crate::expr::{self, Expr};
-use crate::params::{self, SlotSeq, SlotValue, TimedExpr, TimedValue};
+use crate::params::{self, db_to_linear, SlotSeq, SlotValue, TimedExpr, TimedValue};
 use crate::signal::{
     Curve, EnvelopeMode, EnvelopeRecipe, LfoRecipe, LfoShape, LfoSync, RampRecipe, SlideDir,
     SlideRecipe,
@@ -34,6 +34,8 @@ pub(crate) enum ResolvedSignal {
         post_bus: bool,
         id: usize,
     },
+    /// A `(expr)db` gain conversion: `10^(e / 20)`.
+    Db(Box<ResolvedSignal>),
     Slide {
         recipe: SlideRecipe,
         dir: SlideDir,
@@ -77,6 +79,7 @@ impl ResolvedSignal {
                 }
             }
             ResolvedSignal::Neg(e) => e.collect_slots(out),
+            ResolvedSignal::Db(e) => e.collect_slots(out),
             ResolvedSignal::Add(a, b)
             | ResolvedSignal::Sub(a, b)
             | ResolvedSignal::Mul(a, b)
@@ -111,6 +114,7 @@ impl ResolvedSignal {
             | ResolvedSignal::Tap { .. }
             | ResolvedSignal::Slide { .. } => false,
             ResolvedSignal::Neg(e) => e.is_pure(),
+            ResolvedSignal::Db(e) => e.is_pure(),
             ResolvedSignal::Add(a, b)
             | ResolvedSignal::Sub(a, b)
             | ResolvedSignal::Mul(a, b)
@@ -141,6 +145,7 @@ impl ResolvedSignal {
             | ResolvedSignal::Tap { .. }
             | ResolvedSignal::Slide { .. } => {}
             ResolvedSignal::Neg(e) => e.collect_env_duration(max, gate),
+            ResolvedSignal::Db(e) => e.collect_env_duration(max, gate),
             ResolvedSignal::Add(a, b)
             | ResolvedSignal::Sub(a, b)
             | ResolvedSignal::Mul(a, b)
@@ -162,6 +167,10 @@ impl ResolvedSignal {
             ResolvedSignal::Num(n) => Ok(Some(*n)),
             ResolvedSignal::Slot(name) => Ok(slot_map.get(name).and_then(|seq| seq.at(index))),
             ResolvedSignal::Neg(e) => Ok(e.eval_scalar(index, slot_map, line)?.map(|v| -v)),
+            ResolvedSignal::Db(e) => Ok(e
+                .eval_scalar(index, slot_map, line)?
+                .map(|v| db_to_linear(v, line))
+                .transpose()?),
             ResolvedSignal::Add(a, b) => scalar_combine(a, b, index, slot_map, line, |x, y| x + y),
             ResolvedSignal::Sub(a, b) => scalar_combine(a, b, index, slot_map, line, |x, y| x - y),
             ResolvedSignal::Mul(a, b) => scalar_combine(a, b, index, slot_map, line, |x, y| x * y),
@@ -228,6 +237,7 @@ impl ResolvedSignal {
                 b.validate_scalars_at(index, slot_map, line)?;
             }
             ResolvedSignal::Neg(e) => e.validate_scalars_at(index, slot_map, line)?,
+            ResolvedSignal::Db(e) => e.validate_scalars_at(index, slot_map, line)?,
             ResolvedSignal::Add(a, b) | ResolvedSignal::Sub(a, b) | ResolvedSignal::Mul(a, b) => {
                 a.validate_scalars_at(index, slot_map, line)?;
                 b.validate_scalars_at(index, slot_map, line)?;
@@ -337,6 +347,8 @@ pub(crate) enum SignalTrack {
     VoiceAmp,
     /// An intra-block tap: the mono downmix `0.5 * (L + R)` of `taps[id]`.
     Tap(usize),
+    /// A dB conversion of `inner`: `10^(inner / 20)`.
+    Db(Box<SignalTrack>),
     /// Scale-degree mapping: evaluates `inner` as a real scale degree and maps
     /// it piecewise-linearly to MIDI pitch through `offsets` and `root`.
     Degree {
@@ -531,6 +543,17 @@ impl SignalTrack {
                 scale: 1.0,
                 id: *id,
             },
+            SignalTrack::Db(e) => match e.compile_fast(const_pitch, const_amp) {
+                FastMod::Const(v) if v.is_finite() => {
+                    let lin = 10f64.powf(v / 20.0);
+                    if lin.is_finite() {
+                        FastMod::Const(lin)
+                    } else {
+                        FastMod::Dynamic
+                    }
+                }
+                _ => FastMod::Dynamic,
+            },
             SignalTrack::Degree {
                 inner,
                 root,
@@ -626,6 +649,18 @@ impl SignalTrack {
                 .get(*id)
                 .map(|frame| 0.5 * (frame[0] + frame[1]))
                 .unwrap_or(0.0),
+            SignalTrack::Db(e) => db_to_linear(
+                e.eval(
+                    sample,
+                    elapsed,
+                    score_seconds,
+                    pattern_seconds,
+                    refs,
+                    line,
+                    taps,
+                )?,
+                line,
+            )?,
             SignalTrack::VoicePitch => {
                 let pitch = match refs.pitch {
                     Some(SignalTrack::Const(value)) => *value,
@@ -795,6 +830,22 @@ impl SignalTrack {
         match self {
             SignalTrack::Const(v) => SignalTrack::Const(-v),
             inner => SignalTrack::Neg(Box::new(inner)),
+        }
+    }
+
+    /// Fold a dB conversion: a finite constant converts eagerly, otherwise the
+    /// runtime `Db` node reports overflow with its line.
+    pub(crate) fn fold_db(inner: SignalTrack) -> SignalTrack {
+        match inner {
+            SignalTrack::Const(v) if v.is_finite() => {
+                let lin = 10f64.powf(v / 20.0);
+                if lin.is_finite() {
+                    SignalTrack::Const(lin)
+                } else {
+                    SignalTrack::Db(Box::new(SignalTrack::Const(v)))
+                }
+            }
+            other => SignalTrack::Db(Box::new(other)),
         }
     }
 
@@ -1015,6 +1066,7 @@ fn build_post_bus_track(signal: &ResolvedSignal) -> SignalTrack {
         ResolvedSignal::Ramp(recipe) => SignalTrack::Ramp(*recipe),
         ResolvedSignal::Tap { id, .. } => SignalTrack::Tap(*id),
         ResolvedSignal::Neg(e) => build_post_bus_track(e).fold_neg(),
+        ResolvedSignal::Db(e) => SignalTrack::fold_db(build_post_bus_track(e)),
         ResolvedSignal::Add(a, b) => build_post_bus_track(a).fold_add(build_post_bus_track(b)),
         ResolvedSignal::Sub(a, b) => build_post_bus_track(a).fold_sub(build_post_bus_track(b)),
         ResolvedSignal::Mul(a, b) => build_post_bus_track(a).fold_mul(build_post_bus_track(b)),
@@ -1066,6 +1118,9 @@ pub(crate) fn collect_env_duration_with_taps(
         ResolvedSignal::Neg(e) => {
             collect_env_duration_with_taps(e, gate, amp_dur, tap_sources, mods, max)
         }
+        ResolvedSignal::Db(e) => {
+            collect_env_duration_with_taps(e, gate, amp_dur, tap_sources, mods, max)
+        }
         ResolvedSignal::Add(a, b)
         | ResolvedSignal::Sub(a, b)
         | ResolvedSignal::Mul(a, b)
@@ -1093,6 +1148,7 @@ pub(crate) fn uses_post_forbidden(signal: &ResolvedSignal) -> bool {
         | ResolvedSignal::VoiceAmp => true,
         ResolvedSignal::Tap { post_bus, .. } => !post_bus,
         ResolvedSignal::Neg(e) => uses_post_forbidden(e),
+        ResolvedSignal::Db(e) => uses_post_forbidden(e),
         ResolvedSignal::Add(a, b)
         | ResolvedSignal::Sub(a, b)
         | ResolvedSignal::Mul(a, b)

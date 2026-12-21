@@ -123,17 +123,17 @@ gain level=$amp*~jk.amp
 @club: tail=2.6s
 diffuse size=1.05 decay=0.46 mix=0.30
 reverb type=dattorro decay=1.75s size=1.05 predelay=20ms damp=0.58 mod=0.20 width=0.95 mix=0.82 level=0.85
-eq type=lowshelf  freq=180  gain=-2.5 q=0.7
-eq type=highshelf freq=4400 gain=-3.6 q=0.7
+eq type=lowshelf  freq=180  gain=-2.5db q=0.7
+eq type=highshelf freq=4400 gain=-3.6db q=0.7
 
 @master:
 dcblock freq=20
-eq type=lowshelf  freq=110  gain=1.2 q=0.7
-eq type=highshelf freq=6800 gain=-1.8 q=0.7
+eq type=lowshelf  freq=110  gain=1.2db q=0.7
+eq type=highshelf freq=6800 gain=-1.8db q=0.7
 distort type=soft drive=0.08 cutoff=7600 level=0.98
 width amount=1.18 bass.mono=120
-compress threshold=-14 ratio=2.0 knee=6 attack=24ms release=160ms sc.hpf=100 mix=0.45 level=1.08
-limit ceiling=-0.6 release=80ms
+compress threshold=-14db ratio=2.0 knee=6db attack=24ms release=160ms sc.hpf=100 mix=0.45 level=1.08
+limit ceiling=-0.6db release=80ms
 
 # --- Shared Swung Drum Grooves (12 steps = 1 bar at step=1/3b) ---
 &rd.g: 1.. 1.1 | 1.. 1.1

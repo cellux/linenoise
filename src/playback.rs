@@ -45,6 +45,14 @@ pub struct DeviceConfig {
     pub format: NativeFormat,
 }
 
+/// The current playback position of a [`PlaybackSession`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaybackProgress {
+    pub played_frames: usize,
+    pub total_frames: usize,
+    pub sample_rate: u32,
+}
+
 /// A live playback session started by a [`Player`].
 ///
 /// A session owns the audio stream until it has stopped. `wait` polls for
@@ -62,6 +70,9 @@ pub trait PlaybackSession {
     ///
     /// Cancelling an already-stopped session is a no-op.
     fn cancel(&mut self);
+
+    /// The latest playback position, clamped to the total frame count.
+    fn progress(&self) -> PlaybackProgress;
 }
 
 /// Playback backend boundary, injectable so dispatch can be tested without
@@ -209,6 +220,8 @@ pub fn start_session(render: Render) -> Result<CpalSession> {
     Ok(CpalSession {
         stream: Some(stream),
         shared,
+        sample_rate,
+        total_frames: frame_count,
         deadline: completion_deadline(frame_count, sample_rate),
     })
 }
@@ -217,6 +230,8 @@ pub fn start_session(render: Render) -> Result<CpalSession> {
 pub struct CpalSession {
     stream: Option<cpal::Stream>,
     shared: Shared,
+    sample_rate: u32,
+    total_frames: usize,
     deadline: Instant,
 }
 
@@ -257,6 +272,17 @@ impl PlaybackSession for CpalSession {
         }
         // Dropping the stream stops the callbacks and releases the device.
         self.stream.take();
+    }
+
+    fn progress(&self) -> PlaybackProgress {
+        let (lock, _) = &*self.shared;
+        let state = lock.lock().unwrap();
+        let channels = state.channels.max(1);
+        PlaybackProgress {
+            played_frames: (state.position / channels).min(self.total_frames),
+            total_frames: self.total_frames,
+            sample_rate: self.sample_rate,
+        }
     }
 }
 
@@ -545,6 +571,14 @@ mod tests {
         }
 
         fn cancel(&mut self) {}
+
+        fn progress(&self) -> PlaybackProgress {
+            PlaybackProgress {
+                played_frames: 0,
+                total_frames: 0,
+                sample_rate: 0,
+            }
+        }
     }
 
     struct CountingPlayer {

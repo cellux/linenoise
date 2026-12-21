@@ -29,6 +29,7 @@ fn literal_chord_count(signal: &ResolvedSignal) -> usize {
     match signal {
         ResolvedSignal::Chord(_) => 1,
         ResolvedSignal::Neg(e) => literal_chord_count(e),
+        ResolvedSignal::Db(e) => literal_chord_count(e),
         ResolvedSignal::Slide { target, .. } => expr::chord_count(target),
         ResolvedSignal::Add(a, b)
         | ResolvedSignal::Sub(a, b)
@@ -43,6 +44,7 @@ fn literal_chord_len(signal: &ResolvedSignal) -> Option<usize> {
     match signal {
         ResolvedSignal::Chord(values) => Some(values.len()),
         ResolvedSignal::Neg(e) => literal_chord_len(e),
+        ResolvedSignal::Db(e) => literal_chord_len(e),
         ResolvedSignal::Slide { target, .. } => expr::chord_len(target),
         ResolvedSignal::Add(a, b)
         | ResolvedSignal::Sub(a, b)
@@ -738,6 +740,9 @@ impl CommandRecipe {
             ResolvedSignal::VoicePitch => SignalTrack::VoicePitch,
             ResolvedSignal::VoiceAmp => SignalTrack::VoiceAmp,
             ResolvedSignal::Tap { id, .. } => SignalTrack::Tap(*id),
+            ResolvedSignal::Db(e) => SignalTrack::fold_db(self.build_track(
+                e, group, notes, gate_seconds, slot_map, is_rest, lane,
+            )?),
             ResolvedSignal::Slide {
                 recipe,
                 dir,

@@ -207,15 +207,15 @@ chorus voices=3 delay=18ms depth=0.39 rate=0.24 level=0.43
 # A short room for the drums, a darker hall for the sustained sounds.
 # A copy of the kick briefly turns the bass down at each impact.
 @kick: tail=0s
-clip ceiling=-1 knee=0.23
+clip ceiling=-1db knee=0.23
 
 @drums: tail=0.55s
-compress threshold=-14 ratio=2.3 attack=9ms release=69ms mix=0.65
+compress threshold=-14db ratio=2.3 attack=9ms release=69ms mix=0.65
 reverb type=dattorro decay=0.56s size=0.65 predelay=8ms damp=0.36 mix=0.154
 
 @sub: tail=0s
 @kick >>sc
-compress threshold=-16 ratio=4 attack=2ms release=81ms sidechain=$sc
+compress threshold=-16db ratio=4 attack=2ms release=81ms sidechain=$sc
 
 @horizon: tail=3.1s
 filter type=hp12 freq=295
@@ -224,12 +224,12 @@ reverb type=dattorro decay=3.75s size=1.28 predelay=29ms damp=0.35 mod=0.36 mix=
 
 @master:
 dcblock freq=16
-eq freq=325 gain=-1.2 q=1
-eq type=highshelf freq=7900 gain=1.1
+eq freq=325 gain=-1.2db q=1
+eq type=highshelf freq=7900 gain=1.1db
 width amount=1.26 bass.mono=116
-compress threshold=-11 ratio=2 knee=6 attack=19ms release=91ms sc.hpf=110 mix=0.57 level=1.19
-clip ceiling=-0.65 knee=0.14
-limit ceiling=-0.4 release=58ms lookahead=2ms
+compress threshold=-11db ratio=2 knee=6db attack=19ms release=91ms sc.hpf=110 mix=0.57 level=1.19
+clip ceiling=-0.65db knee=0.14
+limit ceiling=-0.4db release=58ms lookahead=2ms
 
 # Four groups of four sixteenths per bar. Put the snare on 2 and 4.
 # The letters in these volume patterns run up to z for a full hit.

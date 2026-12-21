@@ -212,7 +212,7 @@ osc freq=2025 detune=0.13 amp=0.019*~wash | add
 
 @drums: tail=0s
 pan pos=0.21
-eq type=highshelf freq=10800 gain=-2.5
+eq type=highshelf freq=10800 gain=-2.5db
 
 @room: tail=0s
 filter type=hp12 freq=255
@@ -226,16 +226,16 @@ width amount=1.9
 
 @low: tail=0s
 pan pos=0.088
-eq type=lowshelf freq=54 gain=1.97
-eq freq=191 gain=1.53 q=2.1
-eq freq=255 gain=-0.71 q=1.8
-eq freq=94 gain=-0.52 q=2.1
-eq freq=120 gain=0.38 q=2.1
+eq type=lowshelf freq=54 gain=1.97db
+eq freq=191 gain=1.53db q=2.1
+eq freq=255 gain=-0.71db q=1.8
+eq freq=94 gain=-0.52db q=2.1
+eq freq=120 gain=0.38db q=2.1
 reverb type=dattorro decay=0.32s size=0.57 damp=0.54 mix=0.171 level=1.214
 
 @master: tail=0s
 filter type=lp24 freq=17500
-clip ceiling=-0.15 knee=0.1
+clip ceiling=-0.15db knee=0.1
 @seam | mul
 
 ~fade: env attack=0.5ms release=2ms:s

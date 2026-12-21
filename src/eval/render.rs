@@ -12,7 +12,8 @@ use crate::eval::program::{
     DspTemplate,
 };
 use crate::eval::signal::{build_post_bus_tracks, SignalTrack, VoiceRefs};
-use crate::eval::Render;
+use crate::eval::{Render, RenderOutcome};
+use crate::progress::{RenderProgress, Shutdown};
 use crate::score::BusBlock;
 
 /// Pattern- or score-relative `send` buffers, keyed by target bus name.
@@ -48,13 +49,33 @@ pub(crate) fn uses_score_buses(patterns: &[Pattern], buses: &[BusBlock]) -> bool
     false
 }
 
+/// The voice work a command contributes to the render total.
+fn command_voice_work(
+    pattern: &Pattern,
+    index: usize,
+    meta: &crate::eval::command::CommandMeta,
+    buf_len: usize,
+) -> u64 {
+    let unison = meta.template.unison.count.max(1) as u64;
+    let mut work = 0u64;
+    for voice in pattern.voices.iter().filter(|v| v.command == index) {
+        let end = voice.end.min(buf_len);
+        if end > voice.start {
+            work += (end - voice.start) as u64 * unison;
+        }
+    }
+    work
+}
+
 /// Render a list of patterns without score-level buses (fast path).
 pub(crate) fn render_patterns(
     mut patterns: Vec<Pattern>,
     sample_rate: u32,
     channels: u16,
     sr: f64,
-) -> Result<Render> {
+    progress: &dyn RenderProgress,
+    shutdown: &dyn Shutdown,
+) -> Result<RenderOutcome> {
     let mut starts: Vec<Option<usize>> = Vec::with_capacity(patterns.len());
     let mut score_time = 0.0f64;
     for pattern in &patterns {
@@ -67,12 +88,34 @@ pub(crate) fn render_patterns(
         score_time += pattern.logical_duration;
     }
 
+    let mut total_work = 0u64;
+    for (pattern, start) in patterns.iter().zip(&starts) {
+        if start.is_none() {
+            continue;
+        }
+        for (index, meta) in pattern.commands.iter().enumerate() {
+            let buf_len = if meta.bus {
+                meta.active_end
+            } else {
+                pattern.rendered_len
+            };
+            total_work += command_voice_work(pattern, index, meta, buf_len);
+            if meta.bus {
+                total_work += meta.active_end as u64;
+            }
+        }
+    }
+    progress.set_total(total_work);
+
     let buffers: Vec<Option<(usize, Vec<Frame>)>> = if patterns.len() <= 1 {
         patterns
             .iter_mut()
             .zip(starts)
             .map(|(pattern, start)| match start {
-                Some(start) => Ok(Some((start, synthesize_pattern(pattern, sr, start)?))),
+                Some(start) => Ok(Some((
+                    start,
+                    synthesize_pattern(pattern, sr, start, progress, shutdown)?,
+                ))),
                 None => Ok(None),
             })
             .collect::<Result<Vec<_>>>()?
@@ -83,7 +126,10 @@ pub(crate) fn render_patterns(
                 .zip(starts)
                 .map(|(pattern, start)| {
                     scope.spawn(move || match start {
-                        Some(start) => Ok(Some((start, synthesize_pattern(pattern, sr, start)?))),
+                        Some(start) => Ok(Some((
+                            start,
+                            synthesize_pattern(pattern, sr, start, progress, shutdown)?,
+                        ))),
                         None => Ok(None),
                     })
                 })
@@ -95,11 +141,17 @@ pub(crate) fn render_patterns(
         })?
     };
 
+    if shutdown.is_shutdown() {
+        return Ok(RenderOutcome::Cancelled);
+    }
+
     let mut mix: Vec<Frame> = Vec::new();
     for (start, buffer) in buffers.into_iter().flatten() {
         add_into(&mut mix, start, &buffer);
     }
-    finalize_mix(mix, sample_rate, channels)
+    let render = finalize_mix(mix, sample_rate, channels)?;
+    progress.finish();
+    Ok(RenderOutcome::Completed(render))
 }
 
 /// Render one committed pattern into a stereo buffer (fast path without
@@ -108,11 +160,16 @@ fn synthesize_pattern(
     pattern: &Pattern,
     sample_rate: f64,
     score_start_sample: usize,
+    progress: &dyn RenderProgress,
+    shutdown: &dyn Shutdown,
 ) -> Result<Vec<Frame>> {
     let mut mix = vec![[0.0f64; 2]; pattern.rendered_len];
     let mut floor = 0usize;
 
     for (index, meta) in pattern.commands.iter().enumerate() {
+        if shutdown.is_shutdown() {
+            return Ok(mix);
+        }
         floor = floor.max(meta.active_end);
         if !meta.bus {
             render_command_voices(
@@ -122,6 +179,8 @@ fn synthesize_pattern(
                 score_start_sample,
                 &mut mix,
                 &[],
+                progress,
+                shutdown,
             )?;
             continue;
         }
@@ -134,7 +193,12 @@ fn synthesize_pattern(
             score_start_sample,
             &mut bus,
             &[],
+            progress,
+            shutdown,
         )?;
+        if shutdown.is_shutdown() {
+            return Ok(mix);
+        }
         let (reached, _) = run_post_bus(
             &template.post_bus,
             &meta.post_mods,
@@ -147,6 +211,9 @@ fn synthesize_pattern(
             sample_rate,
             &[],
             false,
+            progress,
+            shutdown,
+            meta.active_end as u64,
         )?;
         floor = floor.max(reached);
     }
@@ -157,6 +224,7 @@ fn synthesize_pattern(
 }
 
 /// Render every voice of command `index` into `out` (pattern-relative).
+#[allow(clippy::too_many_arguments)]
 fn render_command_voices(
     pattern: &Pattern,
     index: usize,
@@ -164,10 +232,15 @@ fn render_command_voices(
     score_start_sample: usize,
     out: &mut [Frame],
     bus_reads: &[&[Frame]],
+    progress: &dyn RenderProgress,
+    shutdown: &dyn Shutdown,
 ) -> Result<()> {
     let meta = &pattern.commands[index];
     let unison = meta.template.unison;
     for voice in pattern.voices.iter().filter(|v| v.command == index) {
+        if shutdown.is_shutdown() {
+            return Ok(());
+        }
         let end = voice.end.min(out.len());
         if end <= voice.start {
             continue;
@@ -177,6 +250,9 @@ fn render_command_voices(
             let pre = &program.template.pre_bus;
             let count = unison.count.max(1);
             for sub in 0..count {
+                if shutdown.is_shutdown() {
+                    return Ok(());
+                }
                 // Symmetric spread position: 0 for a single sub-voice, else
                 // `2k/(N-1) - 1` in `[-1, 1]`.
                 let position = if count == 1 {
@@ -218,6 +294,8 @@ fn render_command_voices(
                     &mut taps,
                     &pre.feedback_latches,
                     bus_reads,
+                    progress,
+                    shutdown,
                 )?;
             }
         } else {
@@ -252,6 +330,8 @@ fn render_command_voices(
                 &mut taps,
                 &pre.feedback_latches,
                 bus_reads,
+                progress,
+                shutdown,
             )?;
         }
     }
@@ -272,6 +352,9 @@ fn run_post_bus(
     sr: f64,
     bus_reads: &[&[Frame]],
     collect_sends: bool,
+    progress: &dyn RenderProgress,
+    shutdown: &dyn Shutdown,
+    progress_budget: u64,
 ) -> Result<(usize, SendBuffers)> {
     let refs = VoiceRefs::none();
     let instance = InstanceCtx {
@@ -306,6 +389,9 @@ fn run_post_bus(
         &post.feedback_latches,
         bus_reads,
         &mut send_buffers,
+        progress,
+        shutdown,
+        progress_budget,
     )?;
     let mut sends = Vec::new();
     if collect_sends {
@@ -320,6 +406,7 @@ fn run_post_bus(
 }
 
 /// Render one command (voices plus optional post-bus) in the bus path.
+#[allow(clippy::too_many_arguments)]
 fn render_command(
     pattern: &Pattern,
     index: usize,
@@ -327,7 +414,15 @@ fn render_command(
     score_start_sample: usize,
     bus_buffers: &[Vec<Frame>],
     bus_index: &HashMap<String, usize>,
+    progress: &dyn RenderProgress,
+    shutdown: &dyn Shutdown,
 ) -> Result<CommandOutput> {
+    if shutdown.is_shutdown() {
+        return Ok(CommandOutput {
+            buffer: Vec::new(),
+            sends: Vec::new(),
+        });
+    }
     let meta = &pattern.commands[index];
     let template = &meta.template;
     let mut buffer = vec![[0.0f64; 2]; meta.max_end];
@@ -342,7 +437,15 @@ fn render_command(
             score_start_sample,
             &mut command_bus,
             &pre_reads,
+            progress,
+            shutdown,
         )?;
+        if shutdown.is_shutdown() {
+            return Ok(CommandOutput {
+                buffer: Vec::new(),
+                sends: Vec::new(),
+            });
+        }
         let (reached, sends) = run_post_bus(
             &template.post_bus,
             &meta.post_mods,
@@ -355,6 +458,9 @@ fn render_command(
             sample_rate,
             &post_reads,
             true,
+            progress,
+            shutdown,
+            meta.active_end as u64,
         )?;
         buffer.truncate(reached);
         Ok(CommandOutput { buffer, sends })
@@ -367,6 +473,8 @@ fn render_command(
             score_start_sample,
             &mut buffer,
             &reads,
+            progress,
+            shutdown,
         )?;
         let final_len = meta
             .active_end
@@ -381,6 +489,7 @@ fn render_command(
 }
 
 /// Render a defined `@NAME:` bus strip from its accumulated input buffer.
+#[allow(clippy::too_many_arguments)]
 fn render_bus(
     template: &BlockTemplate,
     input: &[Frame],
@@ -388,8 +497,18 @@ fn render_bus(
     sr: f64,
     bus_buffers: &[Vec<Frame>],
     bus_index: &HashMap<String, usize>,
+    progress: &dyn RenderProgress,
+    shutdown: &dyn Shutdown,
+    bus_budget: u64,
 ) -> Result<CommandOutput> {
+    if shutdown.is_shutdown() {
+        return Ok(CommandOutput {
+            buffer: Vec::new(),
+            sends: Vec::new(),
+        });
+    }
     if active_end == 0 {
+        progress.inc(bus_budget);
         return Ok(CommandOutput {
             buffer: Vec::new(),
             sends: Vec::new(),
@@ -413,12 +532,16 @@ fn render_bus(
         sr,
         &post_reads,
         true,
+        progress,
+        shutdown,
+        bus_budget,
     )?;
     out.truncate(reached);
     Ok(CommandOutput { buffer: out, sends })
 }
 
 /// Render a score whose commands and `@bus:` blocks form a routing graph.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_with_buses(
     patterns: Vec<Pattern>,
     buses: &[BusBlock],
@@ -426,7 +549,9 @@ pub(crate) fn render_with_buses(
     sample_rate: u32,
     channels: u16,
     sr: f64,
-) -> Result<Render> {
+    progress: &dyn RenderProgress,
+    shutdown: &dyn Shutdown,
+) -> Result<RenderOutcome> {
     let mut starts = Vec::with_capacity(patterns.len());
     let mut score_time = 0.0f64;
     for pattern in &patterns {
@@ -611,6 +736,35 @@ pub(crate) fn render_with_buses(
         });
     }
 
+    // Total work is computed only after the graph is known valid, so a cyclic
+    // routing error never flashes a bar.
+    let score_samples = patterns
+        .iter()
+        .zip(&starts)
+        .map(|(pattern, start)| start + pattern.rendered_len)
+        .max()
+        .unwrap_or(0);
+    let bus_budget = score_samples.max(1) as u64;
+    let mut total_work = 0u64;
+    for &(p, c) in &command_refs {
+        let meta = &patterns[p].commands[c];
+        let buf_len = if meta.template.has_bus {
+            meta.active_end
+        } else {
+            meta.max_end
+        };
+        total_work += command_voice_work(&patterns[p], c, meta, buf_len);
+        if meta.template.has_bus {
+            total_work += meta.active_end as u64;
+        }
+    }
+    for defined in bus_def.iter() {
+        if defined.is_some() {
+            total_work += bus_budget;
+        }
+    }
+    progress.set_total(total_work);
+
     let mut bus_buffers: Vec<Vec<Frame>> = vec![Vec::new(); bus_names.len()];
     let mut bus_active: Vec<usize> = vec![0; bus_names.len()];
     let max_workers = std::thread::available_parallelism()
@@ -618,7 +772,13 @@ pub(crate) fn render_with_buses(
         .unwrap_or(1);
 
     for wave in &waves {
+        if shutdown.is_shutdown() {
+            return Ok(RenderOutcome::Cancelled);
+        }
         let eval_node = |node: usize| -> Result<Option<CommandOutput>> {
+            if shutdown.is_shutdown() {
+                return Ok(None);
+            }
             if node < command_count {
                 let (p, c) = command_refs[node];
                 Ok(Some(render_command(
@@ -628,6 +788,8 @@ pub(crate) fn render_with_buses(
                     starts[p],
                     &bus_buffers,
                     &bus_index,
+                    progress,
+                    shutdown,
                 )?))
             } else {
                 let b = node - command_count;
@@ -651,6 +813,9 @@ pub(crate) fn render_with_buses(
                     sr,
                     &bus_buffers,
                     &bus_index,
+                    progress,
+                    shutdown,
+                    bus_budget,
                 )?))
             }
         };
@@ -691,6 +856,10 @@ pub(crate) fn render_with_buses(
             }
             ordered
         };
+
+        if shutdown.is_shutdown() {
+            return Ok(RenderOutcome::Cancelled);
+        }
 
         for (&node, output) in wave.iter().zip(results) {
             let Some(output) = output else {
@@ -745,6 +914,9 @@ pub(crate) fn render_with_buses(
     }
 
     // The final mix is `@master`'s output.
+    if shutdown.is_shutdown() {
+        return Ok(RenderOutcome::Cancelled);
+    }
     let mut mix = std::mem::take(&mut bus_buffers[0]);
     let master_active = bus_active[0];
     if mix.len() < master_active {
@@ -752,7 +924,9 @@ pub(crate) fn render_with_buses(
     }
     let final_len = master_active.max(last_audible_sample(&mix)).min(mix.len());
     mix.truncate(final_len);
-    finalize_mix(mix, sample_rate, channels)
+    let render = finalize_mix(mix, sample_rate, channels)?;
+    progress.finish();
+    Ok(RenderOutcome::Completed(render))
 }
 
 /// Validate sample bounds and convert the stereo mix to the requested channel

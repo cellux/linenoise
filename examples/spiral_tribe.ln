@@ -154,11 +154,11 @@ send to=@warehouse level=0.52
 
 @kick: tail=0.1s
 transient attack=0.28 sustain=-0.05 speed=1.5
-clip ceiling=-1.0 drive=1.8 knee=0.20
+clip ceiling=-1.0db drive=1.8db knee=0.20
 
 @drums: tail=0.4s
 crush rate=26000 bits=11 mix=0.32
-compress threshold=-12 ratio=3.2 attack=4ms release=75ms level=1.08
+compress threshold=-12db ratio=3.2 attack=4ms release=75ms level=1.08
 send to=@warehouse level=0.22
 
 @warehouse: tail=2.2s
@@ -166,18 +166,18 @@ send to=@warehouse level=0.22
 diffuse size=1.35 decay=0.48 mix=0.32
 reverb type=dattorro decay=2.8s size=1.50 predelay=22ms damp=0.42 mod=0.22 width=0.95 mix=0.84 level=0.85
 filter type=hp12 freq=240 q=0.7
-eq type=highshelf freq=6000 gain=-2.2 q=0.7
-compress threshold=-18 ratio=4.0 attack=2ms release=95ms sidechain=$sc level=1.05
+eq type=highshelf freq=6000 gain=-2.2db q=0.7
+compress threshold=-18db ratio=4.0 attack=2ms release=95ms sidechain=$sc level=1.05
 
 @master:
 dcblock freq=20
-eq type=lowshelf  freq=65   gain=1.6 q=0.7
-eq type=highshelf freq=8500 gain=-0.8 q=0.7
+eq type=lowshelf  freq=65   gain=1.6db q=0.7
+eq type=highshelf freq=8500 gain=-0.8db q=0.7
 distort type=soft drive=0.12 cutoff=9200 level=0.98
 width amount=1.14 bass.mono=135
-compress threshold=-11 ratio=2.8 knee=4 attack=12ms release=85ms sc.hpf=110 mix=0.52 level=1.18
-clip ceiling=-0.5 drive=1.20 knee=0.22
-limit ceiling=-0.3 gain=1.2 release=50ms
+compress threshold=-11db ratio=2.8 knee=4db attack=12ms release=85ms sc.hpf=110 mix=0.52 level=1.18
+clip ceiling=-0.5db drive=1.20db knee=0.22
+limit ceiling=-0.3db gain=1.2db release=50ms
 
 # --- Polyrhythmic Tribal Loops & Tekno Patterns ---
 # Kick patterns (16-step / 32-step)

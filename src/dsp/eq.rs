@@ -6,6 +6,10 @@ use crate::dsp::{
 };
 use crate::error::{Error, Result};
 
+/// Linear `eq gain` bounds, equivalent to `[-24db, +24db]`.
+const EQ_GAIN_MIN: f64 = 0.063_095_734_448_019_33; // 10^(-24/20)
+const EQ_GAIN_MAX: f64 = 15.848_931_924_611_133; // 10^(24/20)
+
 /// EQ filter topology.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EqType {
@@ -67,17 +71,25 @@ impl Eq {
         &mut self,
         input: Frame,
         freq: f64,
-        gain_db: f64,
+        gain: f64,
         q: f64,
         tone: f64,
         typ: EqType,
     ) -> Frame {
+        // Clamp before the cache check so an out-of-range direct call does not
+        // defeat the cache and recompute coefficients on every sample, and
+        // cannot feed `<= 0.0` or `NaN` into `sqrt`.
+        let gain = if gain.is_finite() {
+            gain.clamp(EQ_GAIN_MIN, EQ_GAIN_MAX)
+        } else {
+            EQ_GAIN_MIN
+        };
         if freq != self.last_freq
-            || gain_db != self.last_gain
+            || gain != self.last_gain
             || q != self.last_q
             || typ != self.last_type
         {
-            let a = 10f64.powf(gain_db / 40.0);
+            let a = gain.sqrt();
             let w0 = std::f64::consts::TAU * freq / self.sr;
             let alpha = w0.sin() / (2.0 * q);
             let cos_w0 = w0.cos();
@@ -113,7 +125,7 @@ impl Eq {
                 }
             };
             self.last_freq = freq;
-            self.last_gain = gain_db;
+            self.last_gain = gain;
             self.last_q = q;
             self.last_type = typ;
             self.b0 = b0 / a0;
@@ -166,7 +178,9 @@ impl DspProcessor for EqProcessor {
         let freq = ctx
             .eval_mod(self.spec.freq, line)?
             .clamp(20.0_f64.min(hi), hi);
-        let gain = ctx.eval_mod(self.spec.gain, line)?.clamp(-24.0, 24.0);
+        let gain = ctx
+            .eval_mod(self.spec.gain, line)?
+            .clamp(EQ_GAIN_MIN, EQ_GAIN_MAX);
         let q = ctx.eval_mod(self.spec.q, line)?.clamp(0.1, 20.0);
         let tone = ctx.eval_mod(self.spec.tone, line)?.clamp(-1.0, 1.0);
         let input = pop_frame(stack, line)?;
@@ -194,7 +208,7 @@ pub fn compile(
         None => EqType::Peak,
     };
     let freq = mod_or_default(ctx, &map, "freq", 1000.0, line, false)?;
-    let gain = mod_or_default(ctx, &map, "gain", 0.0, line, false)?;
+    let gain = mod_or_default(ctx, &map, "gain", 1.0, line, false)?;
     let q = mod_or_default(ctx, &map, "q", 1.0, line, false)?;
     let tone = mod_or_default(ctx, &map, "tone", 0.0, line, false)?;
     Ok(Box::new(EqSpec {
@@ -210,13 +224,14 @@ pub fn compile(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dsp::db_to_lin;
 
     #[test]
     fn eq_tone_is_exact_bypass_at_zero() {
         let mut eq = Eq::new(48000.0);
         for step in 0..500 {
             let x = (step as f64 * 0.02).sin();
-            let y = eq.process([x, x], 1000.0, 0.0, 1.0, 0.0, EqType::Peak)[0];
+            let y = eq.process([x, x], 1000.0, 1.0, 1.0, 0.0, EqType::Peak)[0];
             assert!((y - x).abs() < 1e-6, "{y} vs {x}");
         }
     }
@@ -227,7 +242,7 @@ mod tests {
         let mut out = Vec::new();
         for step in 0..48000 {
             let x = (std::f64::consts::TAU * step as f64 * probe / sr).sin();
-            let y = eq.process([x, x], freq, gain_db, 1.0, 0.0, typ);
+            let y = eq.process([x, x], freq, db_to_lin(gain_db), 1.0, 0.0, typ);
             if step > 4800 {
                 out.push(y[0]);
             }
@@ -264,8 +279,20 @@ mod tests {
             let mut eq = Eq::new(48000.0);
             for step in 0..2000 {
                 let x = (step as f64 * 0.05).sin();
-                let y = eq.process([x, x], 500.0, 10.0, q, 0.0, EqType::LowShelf)[0];
+                let y = eq.process([x, x], 500.0, db_to_lin(10.0), q, 0.0, EqType::LowShelf)[0];
                 assert!(y.is_finite(), "q={q}: {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn clamps_direct_linear_gain_without_nan() {
+        let mut eq = Eq::new(48000.0);
+        for gain in [0.0, -1.0, f64::NAN, 1e9] {
+            for step in 0..500 {
+                let x = (step as f64 * 0.05).sin();
+                let y = eq.process([x, x], 1000.0, gain, 1.0, 0.0, EqType::Peak)[0];
+                assert!(y.is_finite(), "gain={gain}: {y}");
             }
         }
     }

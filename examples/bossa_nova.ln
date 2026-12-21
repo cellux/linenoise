@@ -49,11 +49,11 @@ osc wave=pulse pitch=$pitch pw=0.38 detune=-0.02 phase=free
 mix balance=0.36
 filter type=hp12 freq=165 q=0.7
 filter type=lp24 freq=580+~sx.flt*1350 q=1.30 drive=0.08 track=0.62
-eq type=peak freq=920 gain=2.4 q=1.5
+eq type=peak freq=920 gain=2.4db q=1.5
 # Whisper-soft reed breath stream tracked to the horn's register.
 osc wave=pink seed=64 | filter type=bp12 freq=1900 q=2.0 track=0.55 | gain level=0.055+~sx.air*0.045
 add
-eq type=highshelf freq=3600 gain=-3.5 q=0.7
+eq type=highshelf freq=3600 gain=-3.5db q=0.7
 distort type=soft drive=0.08 cutoff=4800 level=0.95
 gain level=$amp*~sx.amp*(1+~sx.vd*~sx.vib*0.04)
 pan pos=0.14
@@ -111,17 +111,17 @@ pan pos=0.02
 @studio: tail=2.4s
 diffuse size=1.10 decay=0.44 mix=0.26
 reverb type=dattorro decay=1.85s size=1.15 predelay=24ms damp=0.56 mod=0.22 width=0.92 mix=0.84 level=0.88
-eq type=lowshelf  freq=190  gain=-2.6 q=0.7
-eq type=highshelf freq=4600 gain=-3.2 q=0.7
+eq type=lowshelf  freq=190  gain=-2.6db q=0.7
+eq type=highshelf freq=4600 gain=-3.2db q=0.7
 
 @master:
 dcblock freq=20
-eq type=lowshelf  freq=105  gain=1.2 q=0.7
-eq type=highshelf freq=6500 gain=-1.6 q=0.7
+eq type=lowshelf  freq=105  gain=1.2db q=0.7
+eq type=highshelf freq=6500 gain=-1.6db q=0.7
 distort type=soft drive=0.06 cutoff=7800 level=0.98
 width amount=1.14 bass.mono=120
-compress threshold=-14 ratio=1.9 knee=6 attack=26ms release=160ms sc.hpf=100 mix=0.42 level=1.08
-limit ceiling=-0.5 release=80ms
+compress threshold=-14db ratio=1.9 knee=6db attack=26ms release=160ms sc.hpf=100 mix=0.42 level=1.08
+limit ceiling=-0.5db release=80ms
 
 # --- Shared 2-Bar Bossa Nova Rhythm Kit (32 sixteenths = 2 bars) ---
 # Authentic 3-2 bossa clave rimshot: beat 1, &-of-2, 4 | &-of-1, &-of-3

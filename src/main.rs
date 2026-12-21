@@ -2,6 +2,7 @@ use std::process::ExitCode;
 
 use linenoise::error::Result;
 use linenoise::playback::CpalPlayer;
+use linenoise::progress::TerminalProgressUi;
 
 fn main() -> ExitCode {
     match run() {
@@ -15,5 +16,11 @@ fn main() -> ExitCode {
 
 fn run() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    linenoise::app::run(&arguments, &CpalPlayer)
+    let shutdown = linenoise::watch::SignalShutdown::install()?;
+    linenoise::app::run_with_io(
+        &arguments,
+        &CpalPlayer,
+        &TerminalProgressUi::stderr(),
+        &shutdown,
+    )
 }

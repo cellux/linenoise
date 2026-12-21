@@ -39,7 +39,7 @@ filter type=lp24 freq=240+~b.flt*1800 q=2.6 drive=0.22 track=0.45
 gain level=$amp*~b.amp
 bus tail=1/4b
 distort type=soft drive=0.18 cutoff=4200 level=0.85
-compress threshold=-14 ratio=3.5 attack=4ms release=70ms level=1.05
+compress threshold=-14db ratio=3.5 attack=4ms release=70ms level=1.05
 
 # Syncopated Hohner Clavinet-style funk stabs.
 clav:
@@ -75,7 +75,7 @@ pan pos=0.28
 
 @master:
 width amount=1.05 bass.mono=140
-limit ceiling=-0.3 release=40ms
+limit ceiling=-0.3db release=40ms
 
 # Shared 2-bar (32 x 16th-note) drum groove
 &k:   0... 0..0 ..0. 0... | 0... 0..0 ..0. ....

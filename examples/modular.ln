@@ -92,13 +92,13 @@ chorus voices=2 delay=11ms depth=0.25 rate=0.4 level=0.22
 # --- Score-level buses ------------------------------------------------------
 
 @drums: tail=0.4s
-compress threshold=-10 ratio=3.5 attack=2ms release=80ms level=1.0
-eq freq=80 gain=1.5 q=1 tone=0.1
+compress threshold=-10db ratio=3.5 attack=2ms release=80ms level=1.0
+eq freq=80 gain=1.5db q=1 tone=0.1
 send to=@dub level=0.08
 
 @bass:
 @drums >>sc
-compress threshold=-22 ratio=6 attack=2ms release=130ms sidechain=$sc level=0.95
+compress threshold=-22db ratio=6 attack=2ms release=130ms sidechain=$sc level=0.95
 
 # Uses a silent undefined bus `@ghost` (fed below, never routed to `@master`)
 # through `follow` to pump both gain and filter cutoff.
@@ -114,7 +114,7 @@ chorus voices=2 delay=12ms depth=0.22 rate=0.35 level=0.2
 gain level=0.45
 
 @master:
-compress threshold=-6 ratio=2.2 attack=8ms release=140ms level=0.95
+compress threshold=-6db ratio=2.2 attack=8ms release=140ms level=0.95
 
 # --- Patterns (32 steps at 1/4b = 2 bars = 4.0 s each) ---------------------
 

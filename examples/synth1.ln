@@ -37,7 +37,7 @@ filter type=${filter.type=lp24} freq=${cutoff=1800} q=${filter.q=0.9} drive=${fi
 gain level=$amp
 bus unison=${unison=1} detune=${u.detune=0} spread=${u.spread=0} phase=${u.phase=0} transpose=${u.transpose=0} tail=${tail=1.5s}
 distort type=${fx.type=soft} drive=${fx.drive=0} cutoff=${fx.cutoff=12000} level=${fx.level=0.55}
-eq freq=${eq.freq=900} gain=${eq.gain=0} q=${eq.q=1} tone=${eq.tone=0}
+eq freq=${eq.freq=900} gain=${eq.gain=0db} q=${eq.q=1} tone=${eq.tone=0}
 pan pos=${pan=0}
 delay type=${del.type=pingpong} time=${del.time=3/8b} spread=${del.spread=0s} feedback=${del.fb=0} tone=${del.tone=-0.2} mix=${del.mix=0}
 chorus voices=${cho.voices=2} delay=${cho.delay=11ms} depth=${cho.depth=0.25} rate=${cho.rate=0.4} feedback=${cho.fb=0} level=${cho.level=0}
@@ -57,7 +57,7 @@ filter type=bp12 freq=1900 q=1.1
 mix balance=0.68
 gain level=$amp*~s.amp
 bus tail=0.3s
-eq freq=2400 gain=2 q=1 tone=0.1
+eq freq=2400 gain=2db q=1 tone=0.1
 pan pos=-0.05
 delay type=stereo time=18ms spread=7ms feedback=0.15 tone=-0.3 mix=0.14
 

@@ -174,7 +174,7 @@ delay time=87ms mix=1
 hat:
 osc wave=noise seed=782 | filter type=hp24 freq=7390
 filter type=lp24 freq=14840
-eq freq=11940 gain=-5 q=4
+eq freq=11940 gain=-5db q=4
 gain level=0.285*~hat
 osc wave=noise seed=116 | filter type=bp12 freq=7480 q=3
 gain level=0.096*~hat | add
@@ -200,7 +200,7 @@ delay time=91ms mix=1
 
 splash:
 osc wave=noise seed=125 | filter type=bp12 freq=5260 q=1.31
-eq freq=3230 gain=5 q=7
+eq freq=3230 gain=5db q=7
 gain level=0.345*~wash
 osc freq=3270 detune=0.16 amp=0.045*~wash | add
 osc freq=2060 detune=0.12 amp=0.03*~wash | add
@@ -232,15 +232,15 @@ reverb type=dattorro decay=1.25s size=0.64 damp=0.23 level=0.602 mix=1
 
 @master: tail=0s
 filter type=lp24 freq=15700
-eq freq=8800 q=2.3 gain=1.6
-eq freq=2250 gain=1.75 q=1.5
-eq freq=456 gain=1.35 q=2.3
-eq freq=749 gain=-2.5 q=2.6
-eq freq=1150 gain=-0.75 q=2.5
+eq freq=8800 q=2.3 gain=1.6db
+eq freq=2250 gain=1.75db q=1.5
+eq freq=456 gain=1.35db q=2.3
+eq freq=749 gain=-2.5db q=2.6
+eq freq=1150 gain=-0.75db q=2.5
 width amount=1.004
 pan pos=0.28
 gain level=1.1064
-clip ceiling=-0.06 knee=0.14
+clip ceiling=-0.06db knee=0.14
 @seam | mul
 
 ~fade: env attack=0.4ms release=2ms:s

@@ -1218,7 +1218,7 @@ fn bus_unison_makes_true_stereo_and_stays_bounded() {
 #[test]
 fn block_filters_and_effects_render_finite_stereo() {
     let render = render(
-        "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc wave=sine pitch=$pitch\ndup\nosc wave=saw pitch=$pitch fm=1.5\nmix balance=0.4\nfilter type=lp24 freq=900 q=3 drive=0.2 track=0.5\ngain level=$amp\nbus\ndistort type=soft drive=0.4 cutoff=5000 level=0.7\neq freq=800 gain=-3 tone=0.2\npan pos=-0.5\ndelay type=cross time=1/8b feedback=0.2 mix=0.3\nchorus voices=2 delay=10ms depth=0.3 rate=0.5 level=0.2\n\n: blk pitch=C4 amp=0.2\n",
+        "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc wave=sine pitch=$pitch\ndup\nosc wave=saw pitch=$pitch fm=1.5\nmix balance=0.4\nfilter type=lp24 freq=900 q=3 drive=0.2 track=0.5\ngain level=$amp\nbus\ndistort type=soft drive=0.4 cutoff=5000 level=0.7\neq freq=800 gain=-3db tone=0.2\npan pos=-0.5\ndelay type=cross time=1/8b feedback=0.2 mix=0.3\nchorus voices=2 delay=10ms depth=0.3 rate=0.5 level=0.2\n\n: blk pitch=C4 amp=0.2\n",
     )
     .unwrap();
     assert!(render
@@ -1425,7 +1425,7 @@ bus tail=0.2s
 distort type=hard drive=0.2 cutoff=5000 level=0.4
 crush rate=4000 bits=6 mix=0.5
 phaser stages=4 depth=0.7 rate=0.6 feedback=0.35 mix=0.45
-eq freq=900 gain=2 q=1 tone=0.15
+eq freq=900 gain=2db q=1 tone=0.15
 chorus voices=2 delay=10ms depth=0.25 rate=0.4 feedback=0.1 level=0.25
 
 &p: 0.42
@@ -2333,7 +2333,7 @@ fn sidechain_compression_ducks_the_bass() {
     )
     .unwrap();
     let ducked = render(
-        "sr=8000 ch=2 bpm=120 step=1b\n: osc pitch=C2 amp=0.5 >>@kick\n\n@bass:\n@kick >>sc\ncompress threshold=-30 ratio=8 attack=1ms release=50ms sidechain=$sc\ngain level=0.5\n\n: osc pitch=C3 amp=0.4 >>@bass\n",
+        "sr=8000 ch=2 bpm=120 step=1b\n: osc pitch=C2 amp=0.5 >>@kick\n\n@bass:\n@kick >>sc\ncompress threshold=-30db ratio=8 attack=1ms release=50ms sidechain=$sc\ngain level=0.5\n\n: osc pitch=C3 amp=0.4 >>@bass\n",
     )
     .unwrap();
     let rms = |samples: &[f64]| {
@@ -2365,12 +2365,12 @@ fn selection_keeps_deselected_feeders_for_validation() {
     // The feeder before `/` is deselected, but `@sc` is still considered
     // sent to, so the selected reader compiles.
     let out = render(
-        "sr=8000 ch=2 bpm=120 step=1b\n: osc pitch=C2 amp=0.5 >>@sc\n\n/\n\n@bass:\n@sc >>s\ncompress threshold=-20 ratio=6 attack=1ms release=50ms sidechain=$s\ngain level=0.5\n\n: osc pitch=C3 amp=0.4 >>@bass\n",
+        "sr=8000 ch=2 bpm=120 step=1b\n: osc pitch=C2 amp=0.5 >>@sc\n\n/\n\n@bass:\n@sc >>s\ncompress threshold=-20db ratio=6 attack=1ms release=50ms sidechain=$s\ngain level=0.5\n\n: osc pitch=C3 amp=0.4 >>@bass\n",
     );
     assert!(out.is_ok(), "{:?}", out.err());
     // Without any feeder the read is an undefined bus.
     let err = render(
-        "sr=8000 ch=2 bpm=120 step=1b\n@bass:\n@sc >>s\ncompress threshold=-20 ratio=6 attack=1ms release=50ms sidechain=$s\ngain level=0.5\n\n: osc pitch=C3 amp=0.4 >>@bass\n",
+        "sr=8000 ch=2 bpm=120 step=1b\n@bass:\n@sc >>s\ncompress threshold=-20db ratio=6 attack=1ms release=50ms sidechain=$s\ngain level=0.5\n\n: osc pitch=C3 amp=0.4 >>@bass\n",
     )
     .unwrap_err();
     assert!(err.message.contains("undefined bus"), "{}", err.message);
@@ -2533,7 +2533,7 @@ fn extended_timbral_blocks_render() {
 #[test]
 fn extended_filter_and_eq_types_render() {
     let render = render(
-        "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc wave=saw pitch=$pitch\nfilter type=notch freq=900 q=2 drive=0.1\nfilter type=hp24 freq=200 q=0.7\nfilter type=ap12 freq=600\neq type=lowshelf freq=300 gain=3 q=1\neq type=highshelf freq=3000 gain=-4 q=1\ngain level=$amp\n\n: blk pitch=C4 amp=0.2\n",
+        "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc wave=saw pitch=$pitch\nfilter type=notch freq=900 q=2 drive=0.1\nfilter type=hp24 freq=200 q=0.7\nfilter type=ap12 freq=600\neq type=lowshelf freq=300 gain=3db q=1\neq type=highshelf freq=3000 gain=-4db q=1\ngain level=$amp\n\n: blk pitch=C4 amp=0.2\n",
     )
     .unwrap();
     assert_finite_nonzero(&render);
@@ -2562,7 +2562,7 @@ fn extended_space_blocks_render() {
 #[test]
 fn extended_dynamics_blocks_render() {
     let render = render(
-        "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc wave=saw pitch=$pitch\ncompress threshold=-18 ratio=4 knee=6 mix=0.8 sc.hpf=80\ntransient attack=0.3 sustain=-0.2 speed=1\ngate threshold=-40 range=-60 ratio=6 attack=2ms hold=10ms release=80ms\nlimit ceiling=-0.5 gain=3 release=40ms lookahead=2ms\nclip ceiling=-0.2 drive=2 knee=0.3\ngain level=$amp\n\n: blk pitch=C4 amp=0.2\n",
+        "bpm=120 step=1b sr=8000 ch=2\nblk:\nosc wave=saw pitch=$pitch\ncompress threshold=-18db ratio=4 knee=6db mix=0.8 sc.hpf=80\ntransient attack=0.3 sustain=-0.2 speed=1\ngate threshold=-40db range=-60db ratio=6 attack=2ms hold=10ms release=80ms\nlimit ceiling=-0.5db gain=3db release=40ms lookahead=2ms\nclip ceiling=-0.2db drive=2db knee=0.3\ngain level=$amp\n\n: blk pitch=C4 amp=0.2\n",
     )
     .unwrap();
     assert_finite_nonzero(&render);
@@ -2577,7 +2577,7 @@ fn sidechain_gate_is_rhythmically_keyed() {
          &key: 0.0.\n\
          @gated:\n\
          @key >>sc\n\
-         gate threshold=-20 range=-60 ratio=10 attack=1ms hold=1ms release=15ms sidechain=$sc\n\n\
+         gate threshold=-20db range=-60db ratio=10 attack=1ms hold=1ms release=15ms sidechain=$sc\n\n\
          : osc pitch=&key dur=0.5s amp=0.8 >>@key\n\
          : osc pitch=C4 dur=2s amp=0.5 >>@gated\n",
     )
@@ -2751,7 +2751,7 @@ fn post_bus_new_blocks_flush_their_tails() {
 #[test]
 fn extended_blocks_are_panic_free_at_low_sample_rate() {
     let render = render(
-        "bpm=120 step=1b sr=8 ch=1\nblk:\nosc\nfold\ncomb time=1ms feedback=0.3 damp=0.2\nallpass time=1ms feedback=0.3\nformant vowel=a shift=12 q=4\ndcblock freq=1\nfilter type=notch freq=1\ngain level=$amp\nbus tail=1s\nreverb decay=1s size=0.25 predelay=0s mix=0.5\ndiffuse size=0.1 decay=0.5\nlimit lookahead=2ms\nclip\ngate\ncompress knee=6 mix=0.5 sc.hpf=0\n\n: blk pitch=C4 amp=0.2\n",
+        "bpm=120 step=1b sr=8 ch=1\nblk:\nosc\nfold\ncomb time=1ms feedback=0.3 damp=0.2\nallpass time=1ms feedback=0.3\nformant vowel=a shift=12 q=4\ndcblock freq=1\nfilter type=notch freq=1\ngain level=$amp\nbus tail=1s\nreverb decay=1s size=0.25 predelay=0s mix=0.5\ndiffuse size=0.1 decay=0.5\nlimit lookahead=2ms\nclip\ngate\ncompress knee=6db mix=0.5 sc.hpf=0\n\n: blk pitch=C4 amp=0.2\n",
     )
     .unwrap();
     assert!(render.samples.iter().all(|s| s.is_finite()));
@@ -3618,4 +3618,236 @@ fn negative_modulated_osc_freq_is_clamped_cleanly() {
          : osc wave=saw freq=100+~l*250 amp=0.4\n",
     );
     assert!(r.samples.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+}
+
+// --- Render progress and cooperative cancellation ---------------------------
+
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+use crate::progress::{NeverShutdown, RenderProgress, Shutdown};
+
+#[derive(Default)]
+struct RecordingProgress {
+    total: AtomicU64,
+    done: AtomicU64,
+    set_total_calls: AtomicUsize,
+    finish_calls: AtomicUsize,
+    inc_before_total: AtomicBool,
+}
+
+impl RecordingProgress {
+    fn total(&self) -> u64 {
+        self.total.load(Ordering::SeqCst)
+    }
+    fn done(&self) -> u64 {
+        self.done.load(Ordering::SeqCst)
+    }
+    fn set_total_calls(&self) -> usize {
+        self.set_total_calls.load(Ordering::SeqCst)
+    }
+    fn finish_calls(&self) -> usize {
+        self.finish_calls.load(Ordering::SeqCst)
+    }
+}
+
+impl RenderProgress for RecordingProgress {
+    fn set_total(&self, total: u64) {
+        self.total.store(total, Ordering::SeqCst);
+        self.set_total_calls.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn inc(&self, delta: u64) {
+        if self.set_total_calls.load(Ordering::SeqCst) == 0 {
+            self.inc_before_total.store(true, Ordering::SeqCst);
+        }
+        self.done.fetch_add(delta, Ordering::SeqCst);
+    }
+
+    fn finish(&self) {
+        self.finish_calls.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct AlwaysShutdown;
+impl Shutdown for AlwaysShutdown {
+    fn is_shutdown(&self) -> bool {
+        true
+    }
+}
+
+fn assert_progress_invariants(source: &str) {
+    let progress = RecordingProgress::default();
+    match super::render_with_progress(source, &progress, &NeverShutdown).unwrap() {
+        RenderOutcome::Completed(_) => {}
+        RenderOutcome::Cancelled => panic!("unexpectedly cancelled: {source}"),
+    }
+    assert_eq!(progress.set_total_calls(), 1, "{source}");
+    assert!(
+        !progress.inc_before_total.load(Ordering::SeqCst),
+        "increment before set_total: {source}"
+    );
+    assert_eq!(progress.finish_calls(), 1, "{source}");
+    assert_eq!(progress.done(), progress.total(), "{source}");
+}
+
+#[test]
+fn fast_path_reports_exact_monotonic_progress() {
+    assert_progress_invariants("bpm=120 step=1b sr=8000 ch=1\n: osc amp=0.3\n");
+    // Two patterns separated by a blank line exercise the parallel pattern path.
+    assert_progress_invariants(
+        "bpm=120 step=1b sr=8000 ch=1\n: osc amp=0.3\n\n: osc amp=0.2\n",
+    );
+}
+
+#[test]
+fn bus_path_reports_exact_monotonic_progress() {
+    // A defined `@verb` whose reverb tail feeds a defined `@master`, pushing
+    // `@master`'s `active_end` past `score_samples`.
+    assert_progress_invariants(
+        "bpm=120 step=1b sr=8000 ch=1\n\
+         : osc pitch=C4 amp=0.3 >>@verb\n\n\
+         @verb: tail=0.3s\n\
+         reverb decay=0.2s size=0.5 mix=0.5\n\n\
+         @master:\n\
+         limit ceiling=-0.3db\n",
+    );
+    // A defined bus that never receives input reports its whole budget.
+    assert_progress_invariants(
+        "bpm=120 step=1b sr=8000 ch=1\n\
+         : osc pitch=C4 amp=0.3\n\n\
+         @idle: tail=0.1s\n\
+         reverb decay=0.1s size=0.5 mix=0.5\n",
+    );
+}
+
+#[test]
+fn cyclic_bus_error_never_starts_progress() {
+    let progress = RecordingProgress::default();
+    let result = super::render_with_progress(
+        "bpm=120 step=1b sr=8000 ch=1\n\
+         @a: >>@b\n\
+         gain level=0.5\n\
+         @b: >>@a\n\
+         gain level=0.5\n\
+         : osc amp=0.3 >>@a\n",
+        &progress,
+        &NeverShutdown,
+    );
+    assert!(result.is_err());
+    assert_eq!(progress.set_total_calls(), 0);
+    assert_eq!(progress.finish_calls(), 0);
+}
+
+#[test]
+fn bus_path_cancels_mid_render_without_finish() {
+    let progress = RecordingProgress::default();
+    let outcome = super::render_with_progress(
+        "bpm=120 step=1b sr=8000 ch=1\n\
+         : osc pitch=C4 amp=0.3 >>@verb\n\n\
+         @verb: tail=0.3s\n\
+         reverb decay=0.2s size=0.5 mix=0.5\n\n\
+         @master:\n\
+         limit ceiling=-0.3db\n",
+        &progress,
+        &AlwaysShutdown,
+    )
+    .unwrap();
+    assert!(matches!(outcome, RenderOutcome::Cancelled));
+    assert_eq!(progress.set_total_calls(), 1);
+    assert_eq!(progress.finish_calls(), 0);
+    assert_eq!(progress.done(), 0);
+}
+
+#[test]
+fn empty_score_reports_completion() {
+    assert_progress_invariants("ch=1 sr=8000\n");
+}
+
+#[test]
+fn parse_error_never_starts_progress() {
+    let progress = RecordingProgress::default();
+    let result = super::render_with_progress(": osc pitch=C4+&missing\n", &progress, &NeverShutdown);
+    assert!(result.is_err());
+    assert_eq!(progress.set_total_calls(), 0);
+    assert_eq!(progress.finish_calls(), 0);
+}
+
+#[test]
+fn shutdown_mid_render_returns_cancelled_without_finish() {
+    let progress = RecordingProgress::default();
+    let outcome =
+        super::render_with_progress("ch=1 sr=8000\n: osc amp=0.3\n", &progress, &AlwaysShutdown)
+            .unwrap();
+    assert!(matches!(outcome, RenderOutcome::Cancelled));
+    assert_eq!(progress.set_total_calls(), 1);
+    assert_eq!(progress.finish_calls(), 0);
+}
+
+#[test]
+fn db_sequences_and_signal_params_render() {
+    let out = render("bpm=120 step=1b sr=8000 ch=1\n&a: [0db -6db -12db]\n: osc amp=&a\n")
+        .unwrap();
+    assert!(out.samples.iter().all(|s| s.is_finite()));
+    // Audio-rate postfix `(expr)db`.
+    let out = render(
+        "bpm=120 step=1b sr=8000 ch=1\n~l: lfo shape=sine rate=2hz\n: osc amp=(~l-1)db\n",
+    )
+    .unwrap();
+    assert!(out.samples.iter().all(|s| s.is_finite()));
+    // The same value spelled as a plain linear scalar.
+    let out = render("bpm=120 step=1b sr=8000 ch=1\n: osc amp=1\n").unwrap();
+    assert!(out.samples.iter().all(|s| s.is_finite()));
+    // Slide targets accept signed and parenthesized dB values.
+    let out = render(
+        "bpm=120 step=1b sr=8000 ch=1\n\
+         ~g: slide dur=0.1s\n\
+         : osc amp=~g<-6db\n\n\
+         : osc amp=~g<(-6)db\n",
+    )
+    .unwrap();
+    assert!(out.samples.iter().all(|s| s.is_finite()));
+    // Constant-folded `(expr)db` works in compile-time delay sizing.
+    let out = render(
+        "bpm=120 step=1b sr=8000 ch=1\n\
+         blk:\nosc\ndelay time=(-6)db*0.1s feedback=0.2 mix=0.5\ngain level=$amp\n\n\
+         : blk amp=0.3\n",
+    )
+    .unwrap();
+    assert!(out.samples.iter().all(|s| s.is_finite()));
+}
+
+#[test]
+fn env_inside_postfix_db_extends_voice_release_tail() {
+    let base = render(
+        "bpm=120 step=1b sr=8000 ch=1\n\
+         blk:\nosc\ngain level=0.2\n\n\
+         : blk dur=0.1s\n",
+    )
+    .unwrap();
+    let tailed = render(
+        "bpm=120 step=1b sr=8000 ch=1\n\
+         ~e: env attack=0s decay=0s sustain=1 release=0.5s\n\
+         blk:\nosc\ngain level=(~e*6-18)db\n\n\
+         : blk dur=0.1s\n",
+    )
+    .unwrap();
+    assert!(
+        tailed.samples.len() > base.samples.len(),
+        "expected release tail extension: {} <= {}",
+        tailed.samples.len(),
+        base.samples.len()
+    );
+}
+
+#[test]
+fn post_bus_db_wrapping_a_slot_is_rejected() {
+    let err = render(
+        "bpm=120 step=1b sr=8000 ch=1\n&a: 0.5\nblk:\nosc\nbus\ngain level=(&a)db\n\n: blk\n",
+    )
+    .unwrap_err();
+    assert!(
+        err.message.contains("not allowed after bus") || err.message.contains("after bus"),
+        "{}",
+        err.message
+    );
 }

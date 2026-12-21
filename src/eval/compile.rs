@@ -323,6 +323,7 @@ impl<'a> BlockCompiler<'a> {
                 }
             }
             ResolvedSignal::Neg(e) => self.check_taps(e, line)?,
+            ResolvedSignal::Db(e) => self.check_taps(e, line)?,
             ResolvedSignal::Add(a, b)
             | ResolvedSignal::Sub(a, b)
             | ResolvedSignal::Mul(a, b)
@@ -827,6 +828,11 @@ fn fold_const_inner(signal: &ResolvedSignal) -> Option<f64> {
     match signal {
         ResolvedSignal::Num(n) => Some(*n),
         ResolvedSignal::Neg(e) => Some(-fold_const_inner(e)?),
+        ResolvedSignal::Db(e) => {
+            let value = fold_const_inner(e)?;
+            let lin = 10f64.powf(value / 20.0);
+            (value.is_finite() && lin.is_finite()).then_some(lin)
+        }
         ResolvedSignal::Add(a, b) => Some(fold_const_inner(a)? + fold_const_inner(b)?),
         ResolvedSignal::Sub(a, b) => Some(fold_const_inner(a)? - fold_const_inner(b)?),
         ResolvedSignal::Mul(a, b) => Some(fold_const_inner(a)? * fold_const_inner(b)?),

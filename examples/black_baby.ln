@@ -259,10 +259,10 @@ reverb type=dattorro decay=0.45s size=0.55 damp=0.08 mix=1 level=1.21
 # The two channels in the source are almost identical.
 # Fold the stereo effects back to the middle before fading the join.
 @master: tail=0s
-eq freq=870 gain=0.56 q=2.2
+eq freq=870 gain=0.56db q=2.2
 filter type=lp24 freq=15200
 width amount=0
-clip ceiling=-0.4 knee=0.12
+clip ceiling=-0.4db knee=0.12
 @seam | mul
 
 ~fade: env attack=0.6ms release=2ms:s

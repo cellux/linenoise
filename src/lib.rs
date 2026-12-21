@@ -11,6 +11,7 @@ pub mod eval;
 pub mod expr;
 pub mod params;
 pub mod playback;
+pub mod progress;
 pub mod scale;
 pub mod score;
 pub mod signal;

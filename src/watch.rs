@@ -17,7 +17,11 @@ use notify::Watcher;
 
 use crate::app;
 use crate::error::{Error, Result};
+use crate::eval::RenderOutcome;
 use crate::playback::{PlaybackSession, Player};
+use crate::progress::{NoopProgressUi, ProgressUi};
+
+pub use crate::progress::{NeverShutdown, Shutdown};
 
 /// Fixed quiet period after the last relevant filesystem event.
 pub const DEBOUNCE: Duration = Duration::from_millis(250);
@@ -58,12 +62,6 @@ pub enum WatchMessage {
 pub trait EventSource {
     /// Wait up to `timeout` for the next message; `None` means the wait elapsed.
     fn next(&self, timeout: Duration) -> Option<WatchMessage>;
-}
-
-/// An injectable shutdown boundary (Ctrl-C in production).
-pub trait Shutdown {
-    /// Whether termination has been requested.
-    fn is_shutdown(&self) -> bool;
 }
 
 /// An injectable sink for non-fatal watch-mode diagnostics.
@@ -145,16 +143,46 @@ pub fn run(
     reporter: &dyn Reporter,
     options: &WatchOptions,
 ) -> Result<()> {
+    run_with_progress(
+        input,
+        player,
+        events,
+        shutdown,
+        reporter,
+        &NoopProgressUi,
+        options,
+    )
+}
+
+/// Watch the file, displaying rendering/playback progress, and honoring
+/// cancellation.
+pub fn run_with_progress(
+    input: &Path,
+    player: &dyn Player,
+    events: &dyn EventSource,
+    shutdown: &dyn Shutdown,
+    reporter: &dyn Reporter,
+    progress_ui: &dyn ProgressUi,
+    options: &WatchOptions,
+) -> Result<()> {
     let mut debounce = Debounce::new(options.debounce);
     let mut session: Option<Box<dyn PlaybackSession>> = None;
+    let mut play_bar: Option<Box<dyn crate::progress::PlaybackBar>> = None;
 
     loop {
         if shutdown.is_shutdown() {
             stop(&mut session);
+            clear_bar(&mut play_bar);
             return Ok(());
         }
 
-        reap(&mut session, reporter);
+        reap(&mut session, &mut play_bar, reporter);
+        if let Some(active) = session.as_ref() {
+            let progress = active.progress();
+            if let Some(bar) = play_bar.as_mut() {
+                bar.update(progress);
+            }
+        }
 
         let timeout = if debounce.is_armed() {
             debounce.remaining(Instant::now()).min(options.poll)
@@ -165,7 +193,15 @@ pub fn run(
         match events.next(timeout) {
             None => {
                 if debounce.is_due(Instant::now()) {
-                    attempt(input, player, reporter, &mut session);
+                    attempt(
+                        input,
+                        player,
+                        reporter,
+                        &mut session,
+                        &mut play_bar,
+                        progress_ui,
+                        shutdown,
+                    );
                     debounce.clear();
                 }
             }
@@ -173,13 +209,19 @@ pub fn run(
                 // The immediate silence is the auditory cue that a change was
                 // detected; the recompilation waits for the quiet period.
                 stop(&mut session);
+                clear_bar(&mut play_bar);
                 debounce.event(Instant::now());
             }
             Some(WatchMessage::Error(message)) => {
-                reporter.report(&Error::new(message));
+                let error = Error::new(message);
+                match play_bar.as_mut() {
+                    Some(bar) => bar.suspend(&mut || reporter.report(&error)),
+                    None => reporter.report(&error),
+                }
             }
             Some(WatchMessage::Closed) => {
                 stop(&mut session);
+                clear_bar(&mut play_bar);
                 return Err(Error::new("file watcher stopped unexpectedly"));
             }
         }
@@ -188,27 +230,54 @@ pub fn run(
 
 /// Wire watch mode to the real watcher, Ctrl-C handler, and stderr.
 pub fn run_system(input: &Path, player: &dyn Player) -> Result<()> {
-    let watcher = NotifyWatcher::new(input)?;
     let shutdown = SignalShutdown::install()?;
-    run(
+    run_system_with_io(input, player, &crate::progress::TerminalProgressUi::stderr(), &shutdown)
+}
+
+/// Wire watch mode to the real watcher with an injectable progress UI and
+/// shutdown flag.
+pub fn run_system_with_io(
+    input: &Path,
+    player: &dyn Player,
+    progress_ui: &dyn ProgressUi,
+    shutdown: &dyn Shutdown,
+) -> Result<()> {
+    let watcher = NotifyWatcher::new(input)?;
+    run_with_progress(
         input,
         player,
         &watcher,
-        &shutdown,
+        shutdown,
         &StderrReporter,
+        progress_ui,
         &WatchOptions::default(),
     )
 }
 
-/// Report a finished or failed session and drop it.
-fn reap(session: &mut Option<Box<dyn PlaybackSession>>, reporter: &dyn Reporter) {
+/// Clear and drop any active playback bar.
+fn clear_bar(play_bar: &mut Option<Box<dyn crate::progress::PlaybackBar>>) {
+    if let Some(mut bar) = play_bar.take() {
+        bar.clear();
+    }
+}
+
+/// Report a finished or failed session and drop it, clearing its bar first.
+fn reap(
+    session: &mut Option<Box<dyn PlaybackSession>>,
+    play_bar: &mut Option<Box<dyn crate::progress::PlaybackBar>>,
+    reporter: &dyn Reporter,
+) {
     if let Some(active) = session.as_mut() {
         match active.wait(Duration::ZERO) {
-            Ok(true) => *session = None,
+            Ok(true) => {
+                *session = None;
+                clear_bar(play_bar);
+            }
             Ok(false) => {}
             Err(error) => {
-                reporter.report(&error);
                 *session = None;
+                clear_bar(play_bar);
+                reporter.report(&error);
             }
         }
     }
@@ -225,20 +294,39 @@ fn stop(session: &mut Option<Box<dyn PlaybackSession>>) {
 ///
 /// Every failure is reported and leaves playback stopped; none of them
 /// terminates the watch loop.
+#[allow(clippy::too_many_arguments)]
 fn attempt(
     input: &Path,
     player: &dyn Player,
     reporter: &dyn Reporter,
     session: &mut Option<Box<dyn PlaybackSession>>,
+    play_bar: &mut Option<Box<dyn crate::progress::PlaybackBar>>,
+    progress_ui: &dyn ProgressUi,
+    shutdown: &dyn Shutdown,
 ) {
-    match app::compile(input) {
-        Ok(render) => match player.start(render) {
-            Ok(active) => *session = Some(active),
-            Err(error) => {
-                reporter.report(&error);
-                *session = None;
+    clear_bar(play_bar);
+    let render_bar = progress_ui.start_render();
+    let result = app::compile_with_progress(input, &*render_bar, shutdown);
+    drop(render_bar);
+    match result {
+        Ok(RenderOutcome::Completed(render)) => {
+            let channels = render.channels.max(1) as usize;
+            let total_frames = render.samples.len() / channels;
+            let sample_rate = render.sample_rate;
+            match player.start(render) {
+                Ok(active) => {
+                    *session = Some(active);
+                    *play_bar = Some(progress_ui.start_playback(total_frames, sample_rate));
+                }
+                Err(error) => {
+                    reporter.report(&error);
+                    *session = None;
+                }
             }
-        },
+        }
+        Ok(RenderOutcome::Cancelled) => {
+            *session = None;
+        }
         Err(error) => {
             reporter.report(&error);
             *session = None;
@@ -390,6 +478,7 @@ impl Shutdown for SignalShutdown {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
     use std::sync::Mutex;
 
     // --- Pure debounce and event-filter tests -----------------------------
@@ -502,6 +591,14 @@ mod tests {
             let mut state = self.shared.lock().unwrap();
             state.cancelled = true;
             state.stopped = true;
+        }
+
+        fn progress(&self) -> crate::playback::PlaybackProgress {
+            crate::playback::PlaybackProgress {
+                played_frames: 0,
+                total_frames: 0,
+                sample_rate: 0,
+            }
         }
     }
 
@@ -903,5 +1000,266 @@ mod tests {
             handle.join().unwrap()
         });
         assert!(result.is_err());
+    }
+
+    // --- Progress-bar lifecycle ------------------------------------------
+
+    #[derive(Default)]
+    struct UiCounters {
+        renders: AtomicUsize,
+        render_finishes: AtomicUsize,
+        render_drops: AtomicUsize,
+        playbacks: AtomicUsize,
+        clears: AtomicUsize,
+        suspends: AtomicUsize,
+        events: Mutex<Vec<&'static str>>,
+        trigger_on_set_total: Mutex<Option<Arc<AtomicBool>>>,
+    }
+
+    struct WatchRenderBar(Arc<UiCounters>);
+
+    impl crate::progress::RenderProgress for WatchRenderBar {
+        fn set_total(&self, _total: u64) {
+            if let Some(flag) = self.0.trigger_on_set_total.lock().unwrap().as_ref() {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
+        fn inc(&self, _delta: u64) {}
+        fn finish(&self) {
+            self.0.render_finishes.fetch_add(1, Ordering::SeqCst);
+            self.0.events.lock().unwrap().push("render_finish");
+        }
+    }
+
+    impl Drop for WatchRenderBar {
+        fn drop(&mut self) {
+            self.0.render_drops.fetch_add(1, Ordering::SeqCst);
+            self.0.events.lock().unwrap().push("render_drop");
+        }
+    }
+
+    struct WatchBar(Arc<UiCounters>);
+
+    impl crate::progress::PlaybackBar for WatchBar {
+        fn update(&mut self, _progress: crate::playback::PlaybackProgress) {}
+        fn suspend(&mut self, f: &mut dyn FnMut()) {
+            self.0.suspends.fetch_add(1, Ordering::SeqCst);
+            self.0.events.lock().unwrap().push("bar_suspend");
+            f();
+        }
+        fn clear(&mut self) {
+            self.0.clears.fetch_add(1, Ordering::SeqCst);
+            self.0.events.lock().unwrap().push("bar_clear");
+        }
+    }
+
+    struct WatchUi(Arc<UiCounters>);
+
+    impl WatchUi {
+        fn new() -> Self {
+            Self(Arc::new(UiCounters::default()))
+        }
+    }
+
+    impl crate::progress::ProgressUi for WatchUi {
+        fn start_render(&self) -> Box<dyn crate::progress::RenderProgress> {
+            self.0.renders.fetch_add(1, Ordering::SeqCst);
+            Box::new(WatchRenderBar(Arc::clone(&self.0)))
+        }
+        fn start_playback(
+            &self,
+            _total_frames: usize,
+            _sample_rate: u32,
+        ) -> Box<dyn crate::progress::PlaybackBar> {
+            self.0.playbacks.fetch_add(1, Ordering::SeqCst);
+            Box::new(WatchBar(Arc::clone(&self.0)))
+        }
+    }
+
+    struct OrderingReporter {
+        events: Arc<UiCounters>,
+        errors: Mutex<Vec<String>>,
+    }
+
+    impl Reporter for OrderingReporter {
+        fn report(&self, error: &Error) {
+            self.events.events.lock().unwrap().push("report");
+            self.errors.lock().unwrap().push(error.to_string());
+        }
+    }
+
+    #[test]
+    fn bars_are_idle_then_follow_playback_and_clear_on_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("song.ln");
+        write_score(&path, valid_score());
+        let player = FakePlayer::new();
+        let (events, sender) = FakeEvents::new();
+        let shutdown = ManualShutdown::default();
+        let reporter = CollectReporter::default();
+        let ui = WatchUi::new();
+        let options = options(20);
+        let counters = Arc::clone(&ui.0);
+
+        std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                run_with_progress(
+                    &path,
+                    &player,
+                    &events,
+                    &shutdown,
+                    &reporter,
+                    &ui,
+                    &options,
+                )
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            // Idle startup shows nothing.
+            assert_eq!(counters.renders.load(Ordering::SeqCst), 0);
+            assert_eq!(counters.playbacks.load(Ordering::SeqCst), 0);
+
+            trigger_change(&sender, &player);
+            wait_until(|| counters.playbacks.load(Ordering::SeqCst) == 1);
+            assert_eq!(counters.renders.load(Ordering::SeqCst), 1);
+
+            let clears_before = counters.clears.load(Ordering::SeqCst);
+            sender.send(WatchMessage::Change).unwrap();
+            wait_until(|| counters.clears.load(Ordering::SeqCst) > clears_before);
+            wait_until(|| counters.renders.load(Ordering::SeqCst) == 2);
+            wait_until(|| counters.playbacks.load(Ordering::SeqCst) == 2);
+
+            shutdown.trigger();
+            assert!(handle.join().unwrap().is_ok());
+            assert!(counters.clears.load(Ordering::SeqCst) >= 2);
+        });
+    }
+
+    #[test]
+    fn shutdown_during_render_returns_without_error_or_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("song.ln");
+        write_score(&path, valid_score());
+        let player = FakePlayer::new();
+        let (events, sender) = FakeEvents::new();
+        let shutdown = ManualShutdown::default();
+        let reporter = CollectReporter::default();
+        let ui = WatchUi::new();
+        *ui.0.trigger_on_set_total.lock().unwrap() = Some(Arc::clone(&shutdown.0));
+        let counters = Arc::clone(&ui.0);
+        let options = options(20);
+
+        std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                run_with_progress(
+                    &path,
+                    &player,
+                    &events,
+                    &shutdown,
+                    &reporter,
+                    &ui,
+                    &options,
+                )
+            });
+            sender.send(WatchMessage::Change).unwrap();
+            assert!(handle.join().unwrap().is_ok());
+        });
+        assert_eq!(counters.renders.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.render_finishes.load(Ordering::SeqCst), 0);
+        assert_eq!(counters.render_drops.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.playbacks.load(Ordering::SeqCst), 0);
+        assert!(reporter.errors().is_empty());
+    }
+
+    #[test]
+    fn compile_error_drops_render_bar_without_finish_before_reporting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("song.ln");
+        write_score(&path, ": osc pitch=C4+&missing\n");
+        let player = FakePlayer::new();
+        let (events, sender) = FakeEvents::new();
+        let shutdown = ManualShutdown::default();
+        let ui = WatchUi::new();
+        let counters = Arc::clone(&ui.0);
+        let reporter = OrderingReporter {
+            events: Arc::clone(&counters),
+            errors: Mutex::new(Vec::new()),
+        };
+        let options = options(20);
+
+        std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                run_with_progress(
+                    &path,
+                    &player,
+                    &events,
+                    &shutdown,
+                    &reporter,
+                    &ui,
+                    &options,
+                )
+            });
+            sender.send(WatchMessage::Change).unwrap();
+            wait_until(|| !reporter.errors.lock().unwrap().is_empty());
+            shutdown.trigger();
+            assert!(handle.join().unwrap().is_ok());
+        });
+
+        assert_eq!(counters.render_finishes.load(Ordering::SeqCst), 0);
+        assert_eq!(counters.render_drops.load(Ordering::SeqCst), 1);
+        let log = counters.events.lock().unwrap().clone();
+        assert_eq!(log, vec!["render_drop", "report"]);
+    }
+
+    #[test]
+    fn watcher_error_suspends_bar_and_playback_error_clears_before_reporting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("song.ln");
+        write_score(&path, valid_score());
+        let player = FakePlayer::new();
+        let (events, sender) = FakeEvents::new();
+        let shutdown = ManualShutdown::default();
+        let ui = WatchUi::new();
+        let counters = Arc::clone(&ui.0);
+        let reporter = OrderingReporter {
+            events: Arc::clone(&counters),
+            errors: Mutex::new(Vec::new()),
+        };
+        let options = options(20);
+
+        std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                run_with_progress(
+                    &path,
+                    &player,
+                    &events,
+                    &shutdown,
+                    &reporter,
+                    &ui,
+                    &options,
+                )
+            });
+            trigger_change(&sender, &player);
+            wait_until(|| counters.playbacks.load(Ordering::SeqCst) == 1);
+
+            sender
+                .send(WatchMessage::Error("transient watch glitch".to_string()))
+                .unwrap();
+            wait_until(|| reporter.errors.lock().unwrap().len() == 1);
+            assert_eq!(counters.suspends.load(Ordering::SeqCst), 1);
+
+            player.last_session().lock().unwrap().error = Some("device unplugged".to_string());
+            wait_until(|| reporter.errors.lock().unwrap().len() == 2);
+
+            shutdown.trigger();
+            assert!(handle.join().unwrap().is_ok());
+        });
+
+        let log = counters.events.lock().unwrap().clone();
+        let clear_pos = log.iter().position(|&e| e == "bar_clear").unwrap();
+        let last_report_pos = log.iter().rposition(|&e| e == "report").unwrap();
+        assert!(
+            clear_pos < last_report_pos,
+            "expected bar_clear before playback error report: {log:?}"
+        );
     }
 }

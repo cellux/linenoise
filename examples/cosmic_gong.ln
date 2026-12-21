@@ -65,7 +65,7 @@ gliss_gtr:
 osc wave=saw   pitch=$pitch detune=0.04 phase=free
 osc wave=pulse pitch=$pitch pw=0.36 detune=-0.04 phase=free
 mix balance=0.42
-eq type=peak freq=1350 gain=4.0 q=1.1
+eq type=peak freq=1350 gain=4.0db q=1.1
 distort type=asym drive=0.58 cutoff=6200 level=0.90
 filter type=hp12 freq=190 q=0.7
 filter type=lp24 freq=3400 q=1.35 track=0.45
@@ -160,16 +160,16 @@ send to=@cosmos level=0.45
 @cosmos: tail=3.0s
 diffuse size=1.65 decay=0.54 mix=0.34
 reverb type=dattorro decay=4.2s size=1.80 predelay=34ms damp=0.36 mod=0.36 width=1.0 mix=0.88 level=0.92
-eq type=lowshelf  freq=180  gain=-2.8 q=0.7
-eq type=highshelf freq=7600 gain=-1.2 q=0.7
+eq type=lowshelf  freq=180  gain=-2.8db q=0.7
+eq type=highshelf freq=7600 gain=-1.2db q=0.7
 
 @master:
 dcblock freq=20
-eq type=lowshelf  freq=72   gain=1.3 q=0.7
+eq type=lowshelf  freq=72   gain=1.3db q=0.7
 width amount=1.20 bass.mono=130
-compress threshold=-11 ratio=2.4 knee=5 attack=16ms release=110ms sc.hpf=105 mix=0.46 level=1.12
-clip ceiling=-0.5 drive=1.10 knee=0.25
-limit ceiling=-0.3 release=60ms
+compress threshold=-11db ratio=2.4 knee=5db attack=16ms release=110ms sc.hpf=105 mix=0.46 level=1.12
+clip ceiling=-0.5db drive=1.10db knee=0.25
+limit ceiling=-0.3db release=60ms
 
 # ============================================================================
 # Pattern 1 (2 bars of 7/8 = 28 sixteenths): Flying Teapot Ignition

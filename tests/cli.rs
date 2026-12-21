@@ -583,7 +583,7 @@ filter type=lp24 freq=${cutoff=1200} q=1.4 drive=0.1 track=0.5
 gain level=$amp*~amp
 bus unison=2 detune=0.15 spread=0.9 tail=0.2s
 distort type=soft drive=0.2 cutoff=5000 level=0.5
-eq freq=900 gain=1 q=1 tone=0.1
+eq freq=900 gain=1db q=1 tone=0.1
 phaser stages=4 depth=0.5 rate=0.5 feedback=0.2 mix=0.3
 pan pos=~pan*0.5
 delay type=pingpong time=1/4b feedback=0.2 mix=0.2
@@ -781,7 +781,7 @@ fn sidechain_routing_renders_to_wav() {
     let source = write_score(
         dir.path(),
         "sidechain.ln",
-        "bpm=120 step=1b sr=8000\n@bass:\n@kick >>s\ncompress threshold=-20 ratio=6 attack=1ms release=50ms sidechain=$s\ngain level=0.5\n\n: osc pitch=C2 amp=0.5 >>@kick\n: osc pitch=C3 amp=0.4 >>@bass\n",
+        "bpm=120 step=1b sr=8000\n@bass:\n@kick >>s\ncompress threshold=-20db ratio=6 attack=1ms release=50ms sidechain=$s\ngain level=0.5\n\n: osc pitch=C2 amp=0.5 >>@kick\n: osc pitch=C3 amp=0.4 >>@bass\n",
     );
     let wav = dir.path().join("sidechain.wav");
     let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
@@ -821,8 +821,8 @@ fn extended_dsp_blocks_render_to_wav() {
          filter type=notch freq=900 q=2 drive=0.1\n\
          filter type=hp24 freq=200 q=0.7\n\
          filter type=ap12 freq=600\n\
-         eq type=lowshelf freq=300 gain=3 q=1\n\
-         eq type=highshelf freq=3000 gain=-4 q=1\n\
+         eq type=lowshelf freq=300 gain=3db q=1\n\
+         eq type=highshelf freq=3000 gain=-4db q=1\n\
          gain level=$amp\n\
          bus tail=2s\n\
          delay time=1/8b+~lfo*4ms feedback=0.3 mix=0.5\n\
@@ -830,11 +830,11 @@ fn extended_dsp_blocks_render_to_wav() {
          reverb decay=1s size=1 predelay=10ms damp=0.4 mod=0.2 width=0.8 mix=0.5\n\
          width amount=1.4 bass.mono=120\n\
          haas time=12ms mix=0.5\n\
-         compress threshold=-18 ratio=4 knee=6 mix=0.8 sc.hpf=80\n\
+         compress threshold=-18db ratio=4 knee=6db mix=0.8 sc.hpf=80\n\
          transient attack=0.3 sustain=-0.2 speed=1\n\
-         gate threshold=-40 range=-60 ratio=6 attack=2ms hold=10ms release=80ms\n\
-         limit ceiling=-0.5 gain=3 release=40ms lookahead=2ms\n\
-         clip ceiling=-0.2 drive=2 knee=0.3\n\n\
+         gate threshold=-40db range=-60db ratio=6 attack=2ms hold=10ms release=80ms\n\
+         limit ceiling=-0.5db gain=3db release=40ms lookahead=2ms\n\
+         clip ceiling=-0.2db drive=2db knee=0.3\n\n\
          : blk pitch=C4 amp=0.2\n",
     );
     let wav = dir.path().join("extended.wav");
@@ -974,4 +974,27 @@ reverb type=dattorro decay=1s size=1 mix=0.4 level=0.7\n\
     assert!(reader.duration() > 0);
     let samples: Vec<i16> = reader.into_samples::<i16>().map(|s| s.unwrap()).collect();
     assert!(samples.iter().any(|&s| s != 0));
+}
+
+#[test]
+fn non_tty_render_emits_no_progress_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    // A score long enough to render many progress chunks.
+    let source = write_score(
+        dir.path(),
+        "long.ln",
+        "bpm=120 step=1/4b sr=44100\n\
+         &m: 0123456701234567\n\
+         : osc wave=saw pitch=C4+&m amp=0.3\n",
+    );
+    let wav = dir.path().join("long.wav");
+
+    // `Command::output` pipes stderr, so it is not a TTY.
+    let output = run(&[source.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(wav.exists());
+
+    let err = stderr(&output);
+    assert!(!err.contains("Rendering"), "progress leaked to stderr: {err:?}");
+    assert!(!err.contains('\x1b'), "ANSI bytes leaked to stderr: {err:?}");
 }

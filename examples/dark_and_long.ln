@@ -111,7 +111,7 @@ delay time=4ms mix=1
 hat:
 osc wave=noise seed=17 | filter type=hp12 freq=4750
 filter type=lp12 freq=12500
-eq freq=7100 gain=0.6 q=1.6
+eq freq=7100 gain=0.6db q=1.6
 gain level=$amp*~hiss
 osc wave=noise seed=76 | filter type=bp12 freq=1520 q=4
 gain level=0.19*~tap | add
@@ -163,12 +163,12 @@ reverb decay=0.48s size=0.44 damp=0.18 mix=0.24 level=1.37
 ms.split | swap >center | swap
 $center | filter type=hp12 freq=510 | diffuse size=0.64 decay=0.62
 gain level=0.112 | add | ms.merge
-eq freq=450 gain=1.1 q=2
-eq freq=4000 gain=3.3 q=1.2
-eq freq=790 gain=1.65 q=4
+eq freq=450 gain=1.1db q=2
+eq freq=4000 gain=3.3db q=1.2
+eq freq=790 gain=1.65db q=4
 pan pos=0.066
 filter type=lp24 freq=18200
-clip ceiling=-0.08 knee=0.22
+clip ceiling=-0.08db knee=0.22
 @seam | mul
 
 # End the room returns cleanly at the loop point.

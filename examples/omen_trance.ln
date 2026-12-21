@@ -159,33 +159,33 @@ pan pos=0.32
 
 @kick: tail=0.1s
 transient attack=0.22 sustain=-0.08 speed=1.4
-clip ceiling=-1.2 drive=1.2 knee=0.25
+clip ceiling=-1.2db drive=1.2db knee=0.25
 
 @bass: tail=0.3s
 @kick >>sc
 filter type=hp12 freq=34 q=0.7
-compress threshold=-22 ratio=7 attack=1ms release=95ms sidechain=$sc level=1.08
+compress threshold=-22db ratio=7 attack=1ms release=95ms sidechain=$sc level=1.08
 
 @pads: tail=1s
 @kick >>sc
-compress threshold=-20 ratio=4.5 attack=2ms release=115ms sidechain=$sc level=1.05
+compress threshold=-20db ratio=4.5 attack=2ms release=115ms sidechain=$sc level=1.05
 
 @omen: tail=1.8s
 @kick >>sc
 diffuse size=1.45 decay=0.52 mix=0.30
 reverb type=dattorro decay=3.6s size=1.65 predelay=28ms damp=0.38 mod=0.32 width=1.0 mix=0.88 level=0.95
 filter type=hp12 freq=220 q=0.7
-eq type=highshelf freq=6800 gain=-1.4 q=0.7
-compress threshold=-18 ratio=3.5 attack=2ms release=110ms sidechain=$sc level=1.08
+eq type=highshelf freq=6800 gain=-1.4db q=0.7
+compress threshold=-18db ratio=3.5 attack=2ms release=110ms sidechain=$sc level=1.08
 
 @master:
 dcblock freq=20
-eq type=lowshelf  freq=68   gain=1.4 q=0.7
-eq type=highshelf freq=9000 gain=1.4 q=0.7
+eq type=lowshelf  freq=68   gain=1.4db q=0.7
+eq type=highshelf freq=9000 gain=1.4db q=0.7
 width amount=1.20 bass.mono=130
-compress threshold=-12 ratio=2.8 knee=5 attack=14ms release=95ms sc.hpf=110 mix=0.52 level=1.24
-clip ceiling=-0.6 drive=1.15 knee=0.25
-limit ceiling=-0.3 gain=1.5 release=55ms
+compress threshold=-12db ratio=2.8 knee=5db attack=14ms release=95ms sc.hpf=110 mix=0.52 level=1.24
+clip ceiling=-0.6db drive=1.15db knee=0.25
+limit ceiling=-0.3db gain=1.5db release=55ms
 
 # --- Shared Rhythm & Harmonic Patterns ---
 &k.1:  1... 1... 1... 1...

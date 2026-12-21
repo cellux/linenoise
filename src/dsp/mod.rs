@@ -547,10 +547,13 @@ pub fn balance(pos: f64) -> (f64, f64) {
     )
 }
 
-/// Convert a decibel gain to a linear amplitude.
+/// Convert a decibel gain to a linear amplitude via `10^(db / 20)`.
+///
+/// This is the same formula used by the `db` suffix parser, so a `-6db`
+/// literal and a `-6.0` dB default agree to the last bit.
 #[inline(always)]
 pub fn db_to_lin(db: f64) -> f64 {
-    (db * (std::f64::consts::LN_10 / 20.0)).exp()
+    10f64.powf(db / 20.0)
 }
 
 /// Convert a linear amplitude to decibels, clamping to a tiny floor so the

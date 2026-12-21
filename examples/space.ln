@@ -40,7 +40,7 @@ send to=@dub level=0.4
 wide:
 osc wave=pulse pitch=$pitch pw=0.4
 lr.split
-eq type=highshelf freq=3000 gain=-3
+eq type=highshelf freq=3000 gain=-3db
 lr.merge
 gain level=$amp*~pluck
 
@@ -62,8 +62,8 @@ haas time=9ms mix=0.4
 gain level=0.5
 
 @master:
-compress threshold=-6 ratio=2 attack=10ms release=150ms level=0.95
-limit ceiling=-0.3 lookahead=2ms release=60ms
+compress threshold=-6db ratio=2 attack=10ms release=150ms level=0.95
+limit ceiling=-0.3db lookahead=2ms release=60ms
 
 # Patterns (16/32 steps at 1/4b).
 &pad.ch: [0,4 0,4 5,9 6,10]

@@ -43,18 +43,25 @@ impl Gate {
             Some(value) => value.abs(),
             None => input[0].abs().max(input[1].abs()),
         };
-        let level_db = lin_to_db(peak);
-        let threshold = threshold.min(0.0);
-        let target = if level_db >= threshold {
+        let threshold = if threshold.is_finite() {
+            threshold.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let range = if range.is_finite() {
+            range.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let target = if peak >= threshold {
             self.hold_counter = hold_samples;
             1.0
         } else if self.hold_counter > 0.0 {
             self.hold_counter -= 1.0;
             1.0
         } else {
-            let under = threshold - level_db;
-            let atten_db = (-(ratio - 1.0) * under).clamp(range, 0.0);
-            db_to_lin(atten_db)
+            let under = lin_to_db(threshold) - lin_to_db(peak);
+            db_to_lin(-(ratio - 1.0) * under).clamp(range, 1.0)
         };
         let coeff = if target > self.env {
             attack_coeff
@@ -95,8 +102,8 @@ struct GateProcessor {
 impl DspProcessor for GateProcessor {
     fn process(&mut self, stack: &mut Vec<Frame>, ctx: &ProcessCtx) -> Result<()> {
         let line = self.spec.line;
-        let threshold = ctx.eval_mod(self.spec.threshold, line)?.min(0.0);
-        let range = ctx.eval_mod(self.spec.range, line)?.clamp(-120.0, 0.0);
+        let threshold = ctx.eval_mod(self.spec.threshold, line)?;
+        let range = ctx.eval_mod(self.spec.range, line)?;
         let ratio = ctx.eval_mod(self.spec.ratio, line)?.max(1.0);
         let sidechain = match self.spec.sidechain {
             Some(id) => Some(ctx.eval_mod(id, line)?),
@@ -136,8 +143,8 @@ pub fn compile(
         line,
     )?;
     ctx.require_stack(1, line, "gate")?;
-    let threshold = mod_or_default(ctx, &map, "threshold", -30.0, line, false)?;
-    let range = mod_or_default(ctx, &map, "range", -60.0, line, false)?;
+    let threshold = mod_or_default(ctx, &map, "threshold", db_to_lin(-30.0), line, false)?;
+    let range = mod_or_default(ctx, &map, "range", db_to_lin(-60.0), line, false)?;
     let ratio = mod_or_default(ctx, &map, "ratio", 10.0, line, false)?;
     let parse_duration = |key: &str, default: f64| -> Result<f64> {
         let value = match map.get(key) {
@@ -185,7 +192,7 @@ mod tests {
         let release = smoothing_coeff(0.100, sr);
         // Sample 0 starts from a closed envelope, so even a loud signal does
         // not pass through at full level immediately.
-        let first = gate.process([1.0, 1.0], -30.0, -60.0, 10.0, attack, release, 0.0, None);
+        let first = gate.process([1.0, 1.0], db_to_lin(-30.0), db_to_lin(-60.0), 10.0, attack, release, 0.0, None);
         assert!(
             first[0].abs() < 0.1,
             "gate leaked at sample 0: {}",
@@ -194,19 +201,19 @@ mod tests {
 
         // Sustained loud signal opens it.
         for _ in 0..2000 {
-            let _ = gate.process([1.0, 1.0], -30.0, -60.0, 10.0, attack, release, 0.0, None);
+            let _ = gate.process([1.0, 1.0], db_to_lin(-30.0), db_to_lin(-60.0), 10.0, attack, release, 0.0, None);
         }
-        let open = gate.process([1.0, 1.0], -30.0, -60.0, 10.0, attack, release, 0.0, None);
+        let open = gate.process([1.0, 1.0], db_to_lin(-30.0), db_to_lin(-60.0), 10.0, attack, release, 0.0, None);
         assert!(open[0] > 0.9, "gate did not open: {}", open[0]);
 
         // Quiet signal decays toward the range floor.
         for _ in 0..20000 {
-            let _ = gate.process([0.0, 0.0], -30.0, -60.0, 10.0, attack, release, 0.0, None);
+            let _ = gate.process([0.0, 0.0], db_to_lin(-30.0), db_to_lin(-60.0), 10.0, attack, release, 0.0, None);
         }
         let closed = gate.process(
             [0.001, 0.001],
-            -30.0,
-            -60.0,
+            db_to_lin(-30.0),
+            db_to_lin(-60.0),
             10.0,
             attack,
             release,
@@ -226,8 +233,8 @@ mod tests {
         // 100-sample hold.
         let hit = gate.process(
             [0.5, 0.5],
-            -20.0,
-            -60.0,
+            db_to_lin(-20.0),
+            db_to_lin(-60.0),
             10.0,
             attack,
             release,
@@ -239,8 +246,8 @@ mod tests {
         for step in 0..100 {
             let held = gate.process(
                 [0.5, 0.5],
-                -20.0,
-                -60.0,
+                db_to_lin(-20.0),
+                db_to_lin(-60.0),
                 10.0,
                 attack,
                 release,
@@ -252,8 +259,8 @@ mod tests {
         // Once hold expires, the gate closes down to the range floor (-60 dB).
         let closed = gate.process(
             [0.5, 0.5],
-            -20.0,
-            -60.0,
+            db_to_lin(-20.0),
+            db_to_lin(-60.0),
             10.0,
             attack,
             release,
@@ -264,5 +271,19 @@ mod tests {
             closed[0].abs() < 0.002,
             "did not close after hold: {closed:?}"
         );
+    }
+
+    #[test]
+    fn range_zero_silences_and_out_of_range_range_is_safe() {
+        let mut gate = Gate::new();
+        let attack = smoothing_coeff(0.0, 48000.0);
+        let release = smoothing_coeff(0.0, 48000.0);
+        for _ in 0..100 {
+            let _ = gate.process([0.001, 0.001], 1.0, 0.0, 1000.0, attack, release, 0.0, None);
+        }
+        let y = gate.process([0.001, 0.001], 1.0, 0.0, 1000.0, attack, release, 0.0, None);
+        assert!(y[0].abs() < 1e-9, "range=0 did not silence: {y:?}");
+        // Out-of-range `range` clamps instead of panicking.
+        let _ = gate.process([0.5, 0.5], db_to_lin(-20.0), 2.0, 10.0, attack, release, 0.0, None);
     }
 }

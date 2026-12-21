@@ -82,22 +82,22 @@ bus unison=3 detune=0.22 spread=1.0
 @choir: tail=0.5s
 chorus voices=3 delay=16ms depth=0.36 rate=0.22 feedback=0.12 level=0.34
 diffuse size=0.85 decay=0.34 mix=0.20
-eq type=peak      freq=220  gain=1.5 q=0.8
-eq type=highshelf freq=6500 gain=1.8 q=0.7
+eq type=peak      freq=220  gain=1.5db q=0.8
+eq type=highshelf freq=6500 gain=1.8db q=0.7
 send to=@imax level=0.75
 
 @imax: tail=3.0s
 diffuse size=1.85 decay=0.60 mix=0.38
 reverb type=dattorro decay=5.8s size=2.0 predelay=55ms damp=0.32 mod=0.38 width=1.0 mix=0.90 level=1.05
-eq type=lowshelf  freq=135  gain=-3.0 q=0.7
-eq type=highshelf freq=8000 gain=-1.2 q=0.7
+eq type=lowshelf  freq=135  gain=-3.0db q=0.7
+eq type=highshelf freq=8000 gain=-1.2db q=0.7
 
 @master:
 dcblock freq=20
 width amount=1.24 bass.mono=110
-eq type=lowshelf freq=75 gain=2.2 q=0.75
-compress threshold=-10 ratio=2.2 knee=6 attack=25ms release=160ms sc.hpf=90 mix=0.45 level=1.10
-limit ceiling=-0.3 release=80ms
+eq type=lowshelf freq=75 gain=2.2db q=0.75
+compress threshold=-10db ratio=2.2 knee=6db attack=25ms release=160ms sc.hpf=90 mix=0.45 level=1.10
+limit ceiling=-0.3db release=80ms
 
 # ============================================================================
 # Single Continuous 13.5 s Gesture:

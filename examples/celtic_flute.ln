@@ -61,10 +61,10 @@ gain level=$amp*~dr.amp
 @hall: tail=3.5s
 diffuse size=0.9 decay=0.42 mix=0.18
 reverb type=dattorro decay=1.9s size=1.25 predelay=22ms damp=0.55 mod=0.2 width=0.9 mix=0.34 level=1.35
-eq type=highshelf freq=6200 gain=-1.5 q=0.8
+eq type=highshelf freq=6200 gain=-1.5db q=0.8
 
 @master:
-limit ceiling=-0.4 release=50ms
+limit ceiling=-0.4db release=50ms
 
 # ============================================================================
 # Pattern 1: Slow Expressive Air (4 bars of 6/8 at 110 BPM)

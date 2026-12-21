@@ -136,6 +136,12 @@ A few rules govern the command line:
 - **Diagnostics.** Errors print to stderr as `lnc: path:line: message` (or
   `lnc: message` when not tied to a single line) and exit with a nonzero status.
   In watch mode, per-change errors print the same diagnostics without exiting.
+- **Progress bars.** When stderr is attached to a terminal, `lnc` draws an
+  in-place `Rendering [...]` bar during synthesis and a `Playing [...]` bar
+  during playback. The bars are written only to a TTY: with stderr piped or
+  redirected, output is completely progress-free. Press `Ctrl-C` at any time to
+  cancel a render or playback; `lnc` clears the bar and exits with status `0`
+  without writing a partial WAV file or printing an error.
 
 ---
 
@@ -493,6 +499,50 @@ On a command:
   to a finite positive duration and may reference slots (`dur=1b*&d/4`,
   `dur=$step/2`). Because `dur` does not affect logical duration, setting `dur`
   longer than `step` creates overlapping legato or harp-like ringing notes.
+
+### Decibels: the `db` Suffix
+
+Every numeric literal may carry a case-insensitive **`db`** suffix that is
+converted to a linear amplitude with `10^(x / 20)`:
+
+```text
+0db      # 1.0
+20db     # 10.0
+-6db     # 0.501187...
++3.5dB   # 1.496235...
+-.5db    # 0.944060...
+```
+
+The suffix works everywhere numbers are parsed: scalar expressions, sequence
+tokens (`&a: [0db -6db -12db]`), modulated scalar and audio-rate signal
+expressions (`~lfo*6db`), and timed expressions (`(-6)db*1s`). A leading sign
+binds to the literal, so `-6db` is a single positive amplitude `0.5012`, while
+`-(6db)` negates `1.9953`:
+
+```text
+-6db        # +0.5012 (a signed dB literal)
+-(6db)      # -1.9953 (unary negation of a dB value)
+1-6db       # 1.0 - 1.9953 = -0.9953 (binary subtraction)
++6db        # +1.9953
+```
+
+Postfix `(expr)db` applies the conversion to any parenthesized expression, at
+both scalar and audio rate: `(-6)db` equals `-6db`, `(&a-6)db` converts each
+step, and `(~lfo*6)db` converts a signal per sample. Values that overflow the
+finite range (such as `10000db`) are compile-time errors.
+
+DSP blocks that once interpreted bare numbers as decibels now take **linear**
+scalars, so the `db` suffix is how you express a decibel amount:
+
+```text
+eq gain=-3db
+compress threshold=-18db knee=6db
+limit ceiling=-0.3db gain=3db
+clip ceiling=-0.2db drive=2db
+```
+
+Numeric `db` literals only apply to numbers; note names such as `Db4` are
+unaffected.
 
 ### Voices, Ties, and Rests
 
@@ -1479,7 +1529,7 @@ gain level=$amp*~k.amp
 |---|---|---|---|
 | `type` | Scalar | `peak` | `peak`, `lowshelf`, `highshelf` |
 | `freq` | Mod | `1000` | Center/shelf frequency in Hz, clamped `[min(20, 0.45*sr), 0.45*sr]` |
-| `gain` | Mod | `0` | Band gain in dB, clamped `[-24, 24]` |
+| `gain` | Mod | `1` (`0db`) | Linear band gain, clamped `[10^(-24/20), 10^(24/20)]`; write e.g. `-3db` |
 | `q` | Mod | `1` | Bandwidth/slope Q, clamped `[0.1, 20]` |
 | `tone` | Mod | `0` | Tilt in `[-1, 1]` (negative cuts highs, positive cuts lows, `0` is exact bypass) |
 
@@ -1669,9 +1719,9 @@ reverb type=dattorro decay=4.5s size=1.8 predelay=35ms damp=0.45 mix=0.85 level=
 
 | Param | Kind | Default | Domain / Notes |
 |---|---|---|---|
-| `threshold` | Mod | `-12` | Threshold in dB (`<= 0`) |
+| `threshold` | Mod | `0.2512` (`-12db`) | Linear threshold, clamped `[0, 1]`; write e.g. `-18db` |
 | `ratio` | Mod | `4` | Compression ratio (`>= 1`) |
-| `knee` | Mod | `0` | Soft-knee width in dB `[0, 24]` (`0` is hard knee) |
+| `knee` | Mod | `1` (`0db`) | Linear soft-knee width, clamped `[1, 10^(24/20)]`; write e.g. `6db` (`1` is hard knee) |
 | `attack` | Scalar dur | `10ms` | Attack time `>= 0s` |
 | `release` | Scalar dur | `100ms` | Release time `>= 0s` |
 | `level` | Mod | `1` | **Linear** makeup multiplier (`>= 0`, not dB) |
@@ -1684,8 +1734,8 @@ reverb type=dattorro decay=4.5s size=1.8 predelay=35ms damp=0.45 mix=0.85 level=
 
 | Param | Kind | Default | Domain / Notes |
 |---|---|---|---|
-| `threshold` | Mod | `-30` | Threshold in dB (`<= 0`) |
-| `range` | Mod | `-60` | Maximum attenuation floor in dB `[-120, 0]` |
+| `threshold` | Mod | `0.0316` (`-30db`) | Linear threshold, clamped `[0, 1]`; write e.g. `-40db` |
+| `range` | Mod | `0.001` (`-60db`) | Linear attenuation floor, clamped `[0, 1]`; `0` is full silence |
 | `ratio` | Mod | `10` | Downward expansion ratio (`>= 1`) |
 | `attack` | Scalar dur | `1ms` | Opening time `>= 0s` |
 | `hold` | Scalar dur | `20ms` | Hold time before closing `>= 0s` |
@@ -1697,8 +1747,8 @@ reverb type=dattorro decay=4.5s size=1.8 predelay=35ms damp=0.45 mix=0.85 level=
 
 | Param | Kind | Default | Domain / Notes |
 |---|---|---|---|
-| `ceiling` | Mod | `-0.1` | Output ceiling in dB `[-60, 0]` |
-| `gain` | Mod | `0` | Input drive in dB `[-24, 36]` |
+| `ceiling` | Mod | `0.9886` (`-0.1db`) | Linear output ceiling, clamped `[10^(-60/20), 1]`; write e.g. `-0.3db` |
+| `gain` | Mod | `1` (`0db`) | Linear input drive, clamped `[10^(-24/20), 10^(36/20)]` |
 | `release` | Scalar dur | `50ms` | Gain recovery time `>= 0s` |
 | `lookahead` | Scalar dur | `2ms` | Lookahead window `[0s, 20ms]` (`0s` is zero-latency instant limiting) |
 
@@ -1707,8 +1757,8 @@ reverb type=dattorro decay=4.5s size=1.8 predelay=35ms damp=0.45 mix=0.85 level=
 
 | Param | Kind | Default | Domain / Notes |
 |---|---|---|---|
-| `ceiling` | Mod | `0` | Hard ceiling in dB `[-24, 0]` |
-| `drive` | Mod | `0` | Input drive in dB `[-12, 24]` |
+| `ceiling` | Mod | `1` (`0db`) | Linear hard ceiling, clamped `[10^(-24/20), 1]`; write e.g. `-0.2db` |
+| `drive` | Mod | `1` (`0db`) | Linear input drive, clamped `[10^(-12/20), 10^(24/20)]`; write e.g. `2db` |
 | `knee` | Mod | `0.2` | Soft-knee fraction `[0, 1]` (`0` is hard clip) |
 
 #### `transient` — Attack/sustain transient shaper
@@ -1769,15 +1819,15 @@ entire selected render:
 
 ```text
 @drums: tail=2s >>@submix
-compress threshold=-14 ratio=3 attack=5ms release=80ms level=1.2
-eq type=highshelf freq=8000 gain=2
+compress threshold=-14db ratio=3 attack=5ms release=80ms level=1.2
+eq type=highshelf freq=8000 gain=2db
 
 @verb: tail=6s
 reverb decay=2.4s damp=0.35 mix=1 | gain level=0.45
 
 @master:
 width amount=1.05 bass.mono=120
-limit ceiling=-0.3 release=40ms
+limit ceiling=-0.3db release=40ms
 ```
 
 Rules for `@NAME:` definitions:
@@ -1836,7 +1886,7 @@ bus's stereo audio at the current score sample onto the stack. Reading
 ```text
 @bass:
 @kick >>sc
-compress threshold=-20 ratio=6 attack=2ms release=120ms sidechain=$sc
+compress threshold=-20db ratio=6 attack=2ms release=120ms sidechain=$sc
 gain level=0.6
 
 : osc pitch=C2 amp=0.5 >>@kick
@@ -1926,4 +1976,5 @@ your editor:
   are ignored, while direct writes, atomic rename-over-target saves, and
   delete/recreate cycles on the watched file are all detected.
 - **Clean exit.** Press `Ctrl-C` to stop playback, close the watcher, and exit
-  with status `0`.
+  with status `0`. When stderr is a terminal, a `Rendering` bar is replaced in
+  place by the `Playing` bar and cleared before any diagnostic is printed.

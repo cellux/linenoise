@@ -15,7 +15,9 @@
 
 use crate::error::{Error, Result};
 use crate::expr::Expr;
-use crate::params::{scan_duration_unit, to_seconds, try_parse_note_literal, Unit};
+use crate::params::{
+    db_to_linear, scan_db_unit, scan_duration_unit, to_seconds, try_parse_note_literal, Unit,
+};
 use crate::signal::SlideDir;
 use crate::util::scan_identifier;
 
@@ -48,6 +50,8 @@ pub enum RawSignalExpr {
         post_bus: bool,
         id: usize,
     },
+    /// A postfix `(expr)db` gain conversion.
+    Db(Box<RawSignalExpr>),
     Neg(Box<RawSignalExpr>),
     Add(Box<RawSignalExpr>, Box<RawSignalExpr>),
     Sub(Box<RawSignalExpr>, Box<RawSignalExpr>),
@@ -84,6 +88,7 @@ impl RawSignalExpr {
                 }
             }
             RawSignalExpr::Neg(e) => e.collect_slots(out),
+            RawSignalExpr::Db(e) => e.collect_slots(out),
             RawSignalExpr::Add(a, b)
             | RawSignalExpr::Sub(a, b)
             | RawSignalExpr::Mul(a, b)
@@ -308,20 +313,52 @@ impl Parser<'_> {
             }
         }
         match self.peek() {
-            Some(b'+') => {
-                self.pos += 1;
-                self.parse_unary()
-            }
-            Some(b'-') => {
+            Some(sign @ (b'+' | b'-')) => {
+                let sign_value = if sign == b'-' { -1.0 } else { 1.0 };
+                if let Some(parsed) = self.try_signed_db(sign_value)? {
+                    return Ok(parsed);
+                }
                 self.pos += 1;
                 let inner = self.parse_unary()?;
-                Ok(ParsedExpr {
-                    expr: RawSignalExpr::Neg(Box::new(inner.expr)),
-                    is_dur: inner.is_dur,
-                })
+                if sign == b'-' {
+                    Ok(ParsedExpr {
+                        expr: RawSignalExpr::Neg(Box::new(inner.expr)),
+                        is_dur: inner.is_dur,
+                    })
+                } else {
+                    Ok(inner)
+                }
             }
             _ => self.parse_primary(),
         }
+    }
+
+    /// Try to parse a signed `<digits>db` literal immediately after the sign.
+    /// On any miss the position is left at the sign for ordinary unary
+    /// handling.
+    fn try_signed_db(&mut self, sign: f64) -> Result<Option<ParsedExpr>> {
+        let num_start = self.pos + 1;
+        if !matches!(self.bytes.get(num_start), Some(c) if c.is_ascii_digit() || *c == b'.') {
+            return Ok(None);
+        }
+        let saved = self.pos;
+        self.pos = num_start;
+        let value = match self.scan_number() {
+            Ok(value) => value,
+            Err(_) => {
+                self.pos = saved;
+                return Ok(None);
+            }
+        };
+        if scan_db_unit(self.bytes, self.pos) != Some(2) {
+            self.pos = saved;
+            return Ok(None);
+        }
+        self.pos += 2;
+        Ok(Some(ParsedExpr {
+            expr: RawSignalExpr::Num(db_to_linear(sign * value, self.line)?),
+            is_dur: false,
+        }))
     }
 
     fn parse_primary(&mut self) -> Result<ParsedExpr> {
@@ -355,9 +392,28 @@ impl Parser<'_> {
                             is_dur: true,
                         });
                     }
+                    if scan_db_unit(self.bytes, self.pos) == Some(2) {
+                        if inner.is_dur {
+                            return Err(Error::at(
+                                self.line,
+                                "invalid duration arithmetic: cannot apply 'db' to a duration",
+                            ));
+                        }
+                        self.pos += 2;
+                        return Ok(ParsedExpr {
+                            expr: RawSignalExpr::Db(Box::new(inner.expr)),
+                            is_dur: false,
+                        });
+                    }
                     if matches!(self.peek(), Some(c) if c.is_ascii_alphabetic()) {
                         return Err(Error::at(self.line, "invalid duration unit after ')'"));
                     }
+                } else if scan_db_unit(self.bytes, self.pos) == Some(2) {
+                    self.pos += 2;
+                    return Ok(ParsedExpr {
+                        expr: RawSignalExpr::Db(Box::new(inner.expr)),
+                        is_dur: false,
+                    });
                 }
                 Ok(inner)
             }
@@ -489,6 +545,7 @@ impl Parser<'_> {
     /// `Note:quality` named chord, or a decimal number.
     fn parse_chord_element(&mut self) -> Result<Option<Vec<f64>>> {
         self.skip_ws();
+        let sign_pos = self.pos;
         let sign = match self.peek() {
             Some(b'+') => {
                 self.pos += 1;
@@ -500,6 +557,33 @@ impl Parser<'_> {
             }
             _ => 1.0,
         };
+        let had_sign = self.pos != sign_pos;
+        if had_sign {
+            let after_sign = self.pos;
+            self.skip_ws();
+            let number_start = self.pos;
+            if matches!(self.peek(), Some(c) if c.is_ascii_digit() || c == b'.') {
+                let number_saved = self.pos;
+                if let Ok(value) = self.scan_number() {
+                    if scan_db_unit(self.bytes, self.pos) == Some(2) {
+                        self.pos += 2;
+                        // A sign immediately adjacent to the digits applies
+                        // inside the dB conversion (`-6db`); whitespace makes
+                        // it ordinary unary negation (`- 6db`).
+                        let lin = if number_start == after_sign {
+                            db_to_linear(sign * value, self.line)?
+                        } else {
+                            sign * db_to_linear(value, self.line)?
+                        };
+                        return Ok(Some(vec![lin]));
+                    }
+                }
+                self.pos = number_saved;
+            }
+            // Not a signed dB literal: rewind to just after the sign and let
+            // the generic element body handle it.
+            self.pos = after_sign;
+        }
         let Some(mut values) = self.parse_chord_element_body()? else {
             return Ok(None);
         };
@@ -518,6 +602,10 @@ impl Parser<'_> {
         }
         if matches!(self.peek(), Some(c) if c.is_ascii_digit() || c == b'.') {
             let value = self.scan_number()?;
+            if scan_db_unit(self.bytes, self.pos) == Some(2) {
+                self.pos += 2;
+                return Ok(Some(vec![db_to_linear(value, self.line)?]));
+            }
             return Ok(Some(vec![value]));
         }
         Ok(None)
@@ -569,17 +657,21 @@ impl Parser<'_> {
             }
         }
         match self.peek() {
-            Some(b'+') => {
-                self.pos += 1;
-                self.parse_slide_target()
-            }
-            Some(b'-') => {
+            Some(sign @ (b'+' | b'-')) => {
+                let sign_value = if sign == b'-' { -1.0 } else { 1.0 };
+                if let Some(parsed) = self.try_signed_db(sign_value)? {
+                    return Ok(parsed);
+                }
                 self.pos += 1;
                 let inner = self.parse_slide_target()?;
-                Ok(ParsedExpr {
-                    expr: RawSignalExpr::Neg(Box::new(inner.expr)),
-                    is_dur: inner.is_dur,
-                })
+                if sign == b'-' {
+                    Ok(ParsedExpr {
+                        expr: RawSignalExpr::Neg(Box::new(inner.expr)),
+                        is_dur: inner.is_dur,
+                    })
+                } else {
+                    Ok(inner)
+                }
             }
             _ => self.parse_primary(),
         }
@@ -642,8 +734,16 @@ impl Parser<'_> {
     }
 
     fn parse_number(&mut self) -> Result<ParsedExpr> {
+        let value = self.scan_number()?;
+        if scan_db_unit(self.bytes, self.pos) == Some(2) {
+            self.pos += 2;
+            return Ok(ParsedExpr {
+                expr: RawSignalExpr::Num(db_to_linear(value, self.line)?),
+                is_dur: false,
+            });
+        }
         Ok(ParsedExpr {
-            expr: RawSignalExpr::Num(self.scan_number()?),
+            expr: RawSignalExpr::Num(value),
             is_dur: false,
         })
     }
@@ -678,6 +778,13 @@ impl Parser<'_> {
             return Ok(ParsedExpr {
                 expr: RawSignalExpr::Num(to_seconds(num1, unit, bpm)),
                 is_dur: true,
+            });
+        }
+        if scan_db_unit(self.bytes, self.pos) == Some(2) {
+            self.pos += 2;
+            return Ok(ParsedExpr {
+                expr: RawSignalExpr::Num(db_to_linear(num1, self.line)?),
+                is_dur: false,
             });
         }
         if matches!(self.peek(), Some(c) if c.is_ascii_alphabetic()) {
@@ -742,6 +849,7 @@ fn to_scalar_expr(raw: &RawSignalExpr, line: usize) -> Result<Expr> {
         RawSignalExpr::Num(n) => Ok(Expr::Num(*n)),
         RawSignalExpr::Slot(name) => Ok(Expr::Slot(name.clone())),
         RawSignalExpr::Neg(e) => Ok(Expr::Neg(Box::new(to_scalar_expr(e, line)?))),
+        RawSignalExpr::Db(e) => Ok(Expr::Db(Box::new(to_scalar_expr(e, line)?))),
         RawSignalExpr::Add(a, b) => Ok(Expr::Add(
             Box::new(to_scalar_expr(a, line)?),
             Box::new(to_scalar_expr(b, line)?),
@@ -989,6 +1097,55 @@ mod tests {
         assert!(parse_signal_expr("", false, 1).is_err());
         assert!(parse_signal_expr("~", false, 1).is_err());
         assert!(parse_signal_expr("&", false, 1).is_err());
+    }
+
+    #[test]
+    fn db_literals_in_signal_expressions() {
+        assert!(matches!(parse("0db"), RawSignalExpr::Num(n) if n == 1.0));
+        assert!(
+            matches!(parse("-6db"), RawSignalExpr::Num(n) if (n - 10f64.powf(-0.3)).abs() < 1e-15)
+        );
+        assert!(matches!(parse("(~lfo*6)db"), RawSignalExpr::Db(_)));
+        assert!(matches!(parse("(-6)db"), RawSignalExpr::Db(_)));
+        assert!(matches!(parse("(0)db"), RawSignalExpr::Db(_)));
+        // A signed dB literal is a single positive atom.
+        assert!(matches!(parse("--6db"), RawSignalExpr::Neg(_)));
+
+        assert!(parse_signal_expr("10000db", false, 1).is_err());
+        assert!(parse_signal_expr("+10000db", false, 1).is_err());
+        // Postfix folds at runtime, not parse time.
+        assert!(parse_signal_expr("(10000)db", false, 1).is_ok());
+        for source in ["6dba", "6db2", "6d"] {
+            assert!(parse_signal_expr(source, false, 1).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn db_chord_elements() {
+        let lin6 = 10f64.powf(6.0 / 20.0);
+        let linneg6 = 10f64.powf(-6.0 / 20.0);
+        // No whitespace: the sign applies inside the dB conversion.
+        assert_eq!(
+            parse_chord_signal_expr("-6db,0db", false, 1).unwrap(),
+            RawSignalExpr::Chord(vec![linneg6, 1.0])
+        );
+        // Whitespace: ordinary unary negation of the dB value.
+        assert_eq!(
+            parse_chord_signal_expr("- 6db,0db", false, 1).unwrap(),
+            RawSignalExpr::Chord(vec![-lin6, 1.0])
+        );
+    }
+
+    #[test]
+    fn db_in_duration_mode() {
+        assert!(matches!(dur("(-6)db*1s"), RawSignalExpr::Mul(_, _)));
+        assert!(matches!(dur("10db"), RawSignalExpr::Num(_)));
+        // `db` cannot apply to a duration.
+        assert!(parse_duration_signal_expr("(1b)db", 120.0, 1).is_err());
+        assert!(parse_duration_signal_expr("(10ms)db", 120.0, 1).is_err());
+        for source in ["5x", "1/8x"] {
+            assert!(parse_duration_signal_expr(source, 120.0, 1).is_err(), "{source}");
+        }
     }
 
     fn dur(source: &str) -> RawSignalExpr {

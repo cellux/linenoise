@@ -19,7 +19,17 @@ mod signal;
 mod tests;
 
 use crate::error::{Error, Result};
+use crate::progress::{NeverShutdown, NoopRenderProgress, RenderProgress, Shutdown};
 use crate::score;
+
+/// The result of a cancellable render.
+#[derive(Debug)]
+pub enum RenderOutcome {
+    /// Synthesis completed and the render is ready.
+    Completed(Render),
+    /// Cooperative cancellation was requested mid-render.
+    Cancelled,
+}
 
 /// Internal variable sentinels bound in a block's base scope so `$pitch` and
 /// `$amp` resolve to the command's per-voice pitch and amp tracks.
@@ -38,12 +48,29 @@ pub struct Render {
 
 /// Parse and render a complete source file.
 pub fn render(source: &str) -> Result<Render> {
+    match render_with_progress(source, &NoopRenderProgress, &NeverShutdown)? {
+        RenderOutcome::Completed(render) => Ok(render),
+        RenderOutcome::Cancelled => Ok(Render {
+            samples: Vec::new(),
+            sample_rate: 0,
+            channels: 0,
+        }),
+    }
+}
+
+/// Parse and render a complete source file with cooperative progress reporting
+/// and cancellation.
+pub fn render_with_progress(
+    source: &str,
+    progress: &dyn RenderProgress,
+    shutdown: &dyn Shutdown,
+) -> Result<RenderOutcome> {
     let items = score::parse(source)?;
     let mut evaluator = evaluator::Evaluator::new();
     for item in &items {
         evaluator.exec_item(item)?;
     }
-    evaluator.finish()
+    evaluator.finish_with_progress(progress, shutdown)
 }
 
 /// Reject internal sentinel bytes in a context that requires a scalar value.

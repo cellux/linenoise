@@ -18,9 +18,10 @@ use crate::eval::signal::{
     build_post_bus_tracks, parse_env, parse_lfo, parse_ramp, parse_slide, ResolvedSignal,
     SignalParam,
 };
-use crate::eval::{reject_sentinels, Render};
+use crate::eval::{reject_sentinels, RenderOutcome};
 use crate::expr::Expr;
 use crate::params::{self, SeqKind, SlotSeq};
+use crate::progress::{RenderProgress, Shutdown};
 use crate::score::{
     Block, BusBlock, Command, CommandTarget, Item, PatternBlock, PatternCall, PatternStep,
     Statement,
@@ -797,6 +798,9 @@ impl Evaluator {
             RawSignalExpr::Neg(e) => {
                 ResolvedSignal::Neg(Box::new(self.resolve_signal(e, scope, line, bpm)?))
             }
+            RawSignalExpr::Db(e) => {
+                ResolvedSignal::Db(Box::new(self.resolve_signal(e, scope, line, bpm)?))
+            }
             RawSignalExpr::Add(a, b) => ResolvedSignal::Add(
                 Box::new(self.resolve_signal(a, scope, line, bpm)?),
                 Box::new(self.resolve_signal(b, scope, line, bpm)?),
@@ -914,7 +918,11 @@ impl Evaluator {
         Ok(map)
     }
 
-    pub(crate) fn finish(mut self) -> Result<Render> {
+    pub(crate) fn finish_with_progress(
+        mut self,
+        progress: &dyn RenderProgress,
+        shutdown: &dyn Shutdown,
+    ) -> Result<RenderOutcome> {
         let (sample_rate, channels, _bits) = self.env.output_settings(1)?;
         self.commit_pattern()?;
 
@@ -971,9 +979,18 @@ impl Evaluator {
                 sample_rate,
                 channels,
                 sr,
+                progress,
+                shutdown,
             );
         }
 
-        render_patterns(self.patterns, sample_rate, channels, sr)
+        render_patterns(
+            self.patterns,
+            sample_rate,
+            channels,
+            sr,
+            progress,
+            shutdown,
+        )
     }
 }
