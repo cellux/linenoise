@@ -1,0 +1,117 @@
+# Solo Celtic wooden flute (Irish D flute) in a warm wooden hall.
+#
+# An expressive D major Irish air and 6/8 jig (`step=1/3b` triplet-eighth grid)
+# showcasing organic wind synthesis and modulatable `degree` ornaments:
+#   - `celtic_flute`: warm sine/triangle fundamental + overblown 2nd harmonic
+#     that brightens in the upper register, continuous pitch-tracked pink-noise
+#     breath stream, subtle tongued onset chuff, and delayed breath vibrato
+#     modulating both pitch and air-pressure amplitude
+#   - Irish flute ornaments via modulatable `degree`:
+#       * Legato slurred slides (`~slide<`) gliding smoothly in D major
+#       * Crisp grace-note cuts (`+~cut*&m2.cut`) flicking down from one scale
+#         degree above on strong jig downbeats
+#   - Whisper-quiet open-fifth D2/A2 folk drone anchoring the modal tuning
+#   - Persistent `@hall:` reverb bus (`diffuse` + 1.9 s `reverb`)
+
+bpm=110 step=1/3b ch=2 scale=major root=D4
+
+# Flute breath, tonguing, vibrato delay, and ornament envelopes
+~fl.amp:  adsr attack=34ms:exp decay=140ms:exp sustain=0.82 release=120ms:exp
+~chuff:   env  attack=3ms:lin  decay=26ms:exp
+~vib.d:   adsr attack=180ms:lin decay=0s sustain=1 release=100ms:lin
+~cut:     env  attack=0s decay=26ms:exp
+~dr.amp:  adsr attack=350ms:lin decay=0s sustain=1 release=600ms:exp
+
+~slide:   slide dur=1/6b:exp
+~vib:     lfo   shape=sine rate=5.2hz sync=key
+~air:     lfo   shape=rand.smooth rate=1.4hz sync=free seed=7
+
+# --- Instruments ---
+
+# Irish wooden D flute: hollow fundamental, subtle overblown octave harmonic,
+# pitch-tracked breath stream, onset tonguing chuff, and breathy vibrato.
+celtic_flute:
+vib_amt=~vib.d*~vib
+osc wave=sine pitch=$pitch detune=0.015 phase=free
+osc wave=tri  pitch=$pitch              phase=free | filter type=lp12 freq=1600 q=0.7 track=0.6
+mix balance=0.32
+# Gentle 2nd-harmonic overblow shimmer.
+osc wave=sine pitch=$pitch+12 phase=free | gain level=0.14
+add
+# Continuous breathy air stream tracked to the flute's register + onset chuff.
+osc wave=pink seed=23 | filter type=bp12 freq=1500 q=2.2 track=0.65 | gain level=0.055+~chuff*0.09
+add
+# Warm wooden bore shaping and gentle breath-pressure tremolo.
+filter type=lp12 freq=3600+~air*280 q=0.8 track=0.55
+pan pos=-0.08
+gain level=$amp*~fl.amp*(1+$vib_amt*0.06)
+
+# Soft open-fifth folk drone (D2 + A2) sitting quietly behind the flute.
+drone:
+osc wave=tri  pitch=$pitch    detune=0.03 phase=free
+osc wave=sine pitch=$pitch+7  detune=0.02 phase=free | gain level=0.55
+add
+filter type=lp12 freq=460 q=0.75
+pan pos=0.10
+gain level=$amp*~dr.amp
+
+# --- Warm wooden-room acoustics ---
+
+@hall: tail=3.5s
+diffuse size=0.9 decay=0.42 mix=0.18
+reverb decay=1.9s size=1.25 predelay=22ms damp=0.55 mod=0.2 width=0.9 mix=0.34
+eq type=highshelf freq=6200 gain=-1.5 q=0.8
+gain level=1.35
+
+@master:
+limit ceiling=-0.4 release=50ms
+
+# ============================================================================
+# Pattern 1: Slow Expressive Air (4 bars of 6/8 at 110 BPM)
+# Singing legato slides (`~slide<`), delayed vibrato, and a breath pause at end.
+# ============================================================================
+&m1:   02444542111234577542000.
+&m1.t: 000110010110000110010110
+&m1.v: mqtwutrpomoprtzzwtrqomp.
+
+: celtic_flute degree=~slide<&m1 tie=&m1.t dur=1/3b transpose=~vib.d*~vib*0.16 amp=&m1.v*0.42 >>@hall
+: drone        pitch=D2          step=8b   dur=8b                              amp=0.07       >>@hall
+
+# ============================================================================
+# Pattern 2: Lively 6/8 Jig (4 bars at 126 BPM)
+# Crisp Irish cuts (`+~cut*&m2.cut`) on strong downbeats and dancing slurs.
+# ============================================================================
+bpm=126
+
+&m2:     02475435787547987542100.
+&m2.t:   000010000100000100010010
+&m2.cut: 100000100000100000100000
+&m2.v:   zsqwtrztrwtrztwzwrtrqpn.
+
+: celtic_flute degree=~slide<&m2+~cut*&m2.cut tie=&m2.t dur=1/3b transpose=~vib.d*~vib*0.14 amp=&m2.v*0.44 >>@hall
+: drone        pitch=D2                       step=8b   dur=8b                              amp=0.08       >>@hall
+
+# ============================================================================
+# Pattern 3: High-Octave Jig Variation (4 bars at 126 BPM)
+# Bright upper-register melody cascading back to the low D4 tonic.
+# ============================================================================
+&m3:     789754578987542454210000
+&m3.t:   010010000100010010010111
+&m3.cut: 100000000000100000000000
+&m3.v:   zxzvtrtwzxzvtrpqtrqpmlkk
+
+: celtic_flute degree=~slide<&m3+~cut*&m3.cut tie=&m3.t dur=1/3b transpose=~vib.d*~vib*0.15 amp=&m3.v*0.44 >>@hall
+: drone        pitch=D2                       step=8b   dur=8b                              amp=0.08       >>@hall
+
+# ============================================================================
+# Pattern 4: Tender Closing Cadence (ritardando to 88 BPM)
+# Rising D major arpeggio slurring up to a held D5 fading into the hall.
+# ============================================================================
+bpm=88 step=1/2b
+
+&m4:   02477777
+&m4.t: 00011111
+&m4.v: mptzwtrm
+
+: celtic_flute degree=~slide<&m4 tie=&m4.t dur=1/2b transpose=~vib.d*~vib*0.18 amp=&m4.v*0.40 >>@hall
+: drone        pitch=D2          step=4b   dur=4b                              amp=0.06       >>@hall

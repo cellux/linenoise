@@ -1,0 +1,134 @@
+# Pipe organ in a stone cathedral.
+#
+# A Baroque chorale prelude in D harmonic minor resolving to a radiant D major
+# Picardy third, demonstrating additive organ stops and cathedral acoustics:
+#   - Three organ divisions built as reusable blocks:
+#       * `swell_organ` -- 8' flute + 4' octave + subtle pipe-mouth wind chiff
+#       * `great_organ` -- 8' principal + 4' octave + 2-2/3' nazard (+19 st) +
+#                          2' superoctave (+24 st) + wind chiff
+#       * `pedal_organ` -- 16' subbass (-12 st) + 8' principal + 4' choralbass
+#   - Gentle free-running wind-chest breath (`~wind` LFO) and C/C# stereo pipe
+#     chest panning (`pos=`)
+#   - Persistent `@cathedral:` mix bus (`diffuse` early reflections + 4.5 s FDN
+#     `reverb` with 38 ms pre-delay) carrying seamless tails across sections
+
+bpm=72 step=1/2b ch=2 scale=harmonic-minor root=D4
+
+# Pipe speech envelopes (soft onset, flat sustain, clean pallet release)
+~org.soft: adsr attack=48ms:exp decay=0s sustain=1 release=130ms:exp
+~org.full: adsr attack=36ms:exp decay=0s sustain=1 release=120ms:exp
+~org.ped:  adsr attack=65ms:exp decay=0s sustain=1 release=180ms:exp
+~chiff:    env  attack=4ms:lin  decay=42ms:exp
+~wind:     lfo  shape=sine rate=0.35hz sync=free
+
+# --- Organ divisions ---
+
+# Swell manual: warm 8' + 4' flute chorus with gentle pipe-mouth chiff.
+swell_organ:
+osc wave=tri  pitch=$pitch    detune=0.03 phase=free
+osc wave=sine pitch=$pitch+12             phase=free
+mix balance=0.28
+osc wave=pink seed=11 | filter type=bp12 freq=2300 q=2.0 | gain level=~chiff*0.07
+add
+filter type=lp12 freq=2600 q=0.75 track=0.35
+pan pos=${pos=0}
+gain level=$amp*~org.soft
+
+# Great manual: full Principal chorus (8' + 4' + 2-2/3' Nazard + 2' Superoctave).
+great_organ:
+osc wave=saw  pitch=$pitch    detune=0.05 phase=free | filter type=lp12 freq=1900 q=0.8 track=0.5
+osc wave=tri  pitch=$pitch+12 detune=0.04 phase=free
+mix balance=0.35
+osc wave=sine pitch=$pitch+19             phase=free | gain level=0.20
+add
+osc wave=sine pitch=$pitch+24             phase=free | gain level=0.12
+add
+osc wave=pink seed=19 | filter type=bp12 freq=2800 q=2.2 | gain level=~chiff*0.08
+add
+filter type=lp24 freq=4600 q=0.75 drive=0.06
+pan pos=${pos=0}
+gain level=$amp*~org.full
+
+# Pedalboard: 16' Subbass + 8' Principal + 4' Choralbass.
+pedal_organ:
+osc wave=sine pitch=$pitch-12             phase=free
+osc wave=tri  pitch=$pitch    detune=0.03 phase=free
+mix balance=0.45
+osc wave=saw  pitch=$pitch+12             phase=free | filter type=lp12 freq=900 q=0.7 | gain level=0.16
+add
+filter type=lp24 freq=1400 q=0.8
+pan pos=${pos=0}
+gain level=$amp*~org.ped
+
+# --- Cathedral acoustics ---
+
+@cathedral: tail=6s
+diffuse size=1.3 decay=0.48 mix=0.22
+reverb decay=4.5s size=1.85 predelay=38ms damp=0.42 mod=0.25 width=1.0 mix=0.58
+eq type=highshelf freq=5200 gain=-2.5 q=0.8
+gain level=2.2
+
+@master:
+width amount=1.05 bass.mono=110
+limit ceiling=-0.4 release=60ms
+
+# Shared legato tie templates
+&t.half: 0111011101110111
+
+# ============================================================================
+# Pattern 1: Quiet Chorale Prelude (Swell 8' + 4' + soft Pedal)
+# Harmony: Dm -> Gm -> Bb -> A (with raised C# leading tone)
+# ============================================================================
+&p1.ped: 0000333355554444
+&p1.ten: 4444555577776666
+&p1.alt: 2222333355554444
+&p1.sop: 7789aa9799758888
+&p1.st:  0100010001000111
+
+: pedal_organ root=D2 degree=&p1.ped tie=&t.half dur=1/2b transpose=~wind*0.04 amp=0.24 pos=0     >>@cathedral
+: swell_organ root=D3 degree=&p1.ten tie=&t.half dur=1/2b transpose=~wind*0.05 amp=0.15 pos=-0.30 >>@cathedral
+: swell_organ root=D4 degree=&p1.alt tie=&t.half dur=1/2b transpose=~wind*0.05 amp=0.15 pos=0.25  >>@cathedral
+: swell_organ root=D4 degree=&p1.sop tie=&p1.st  dur=1/2b transpose=~wind*0.06 amp=0.18 pos=-0.15 >>@cathedral
+
+# ============================================================================
+# Pattern 2: Principal Chorus (Great 8' + 4' + 2-2/3' + 2' + walking Pedal)
+# Harmony: Dm -> Bb -> Gm -> A7
+# ============================================================================
+&p2.ped: 0024554233534464
+&p2.pt:  0100010001000100
+&p2.ten: 4444555577776666
+&p2.alt: 2222222233334433
+&p2.at:  0111011101110101
+&p2.sop: 798799757a978868
+&p2.st:  0000010000000100
+
+: pedal_organ root=D2 degree=&p2.ped tie=&p2.pt  dur=1/2b transpose=~wind*0.04 amp=0.28 pos=0     >>@cathedral
+: great_organ root=D3 degree=&p2.ten tie=&t.half dur=1/2b transpose=~wind*0.05 amp=0.15 pos=-0.35 >>@cathedral
+: great_organ root=D4 degree=&p2.alt tie=&p2.at  dur=1/2b transpose=~wind*0.05 amp=0.15 pos=0.35  >>@cathedral
+: great_organ root=D4 degree=&p2.sop tie=&p2.st  dur=1/2b transpose=~wind*0.06 amp=0.19 pos=-0.12 >>@cathedral
+
+# ============================================================================
+# Pattern 3: Plagal Setup (Dm -> Gm, full organ)
+# ============================================================================
+&p3.t:   01110111
+&p3.ped: 00003333
+&p3.ten: 44445555
+&p3.alt: 22223333
+&p3.sop: 7798aaaa
+&p3.st:  01000111
+
+: pedal_organ root=D2 degree=&p3.ped tie=&p3.t  dur=1/2b transpose=~wind*0.04 amp=0.30 pos=0     >>@cathedral
+: great_organ root=D3 degree=&p3.ten tie=&p3.t  dur=1/2b transpose=~wind*0.05 amp=0.16 pos=-0.35 >>@cathedral
+: great_organ root=D4 degree=&p3.alt tie=&p3.t  dur=1/2b transpose=~wind*0.05 amp=0.16 pos=0.35  >>@cathedral
+: great_organ root=D4 degree=&p3.sop tie=&p3.st dur=1/2b transpose=~wind*0.06 amp=0.20 pos=-0.10 >>@cathedral
+
+# ============================================================================
+# Pattern 4: Picardy Amen (D major sustained tutti ringing into the cathedral)
+# ============================================================================
+scale=major
+
+: pedal_organ root=D2 degree=0 step=4b dur=4b transpose=~wind*0.04 amp=0.30 pos=0     >>@cathedral
+: great_organ root=D3 degree=4 step=4b dur=4b transpose=~wind*0.05 amp=0.16 pos=-0.35 >>@cathedral
+: great_organ root=D4 degree=2 step=4b dur=4b transpose=~wind*0.05 amp=0.16 pos=0.35  >>@cathedral
+: great_organ root=D4 degree=7 step=4b dur=4b transpose=~wind*0.06 amp=0.18 pos=-0.12 >>@cathedral
+: swell_organ root=D4 degree=9 step=4b dur=4b transpose=~wind*0.06 amp=0.14 pos=0.18  >>@cathedral

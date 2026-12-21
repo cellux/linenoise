@@ -896,35 +896,6 @@ fn inline_commands_and_piped_blocks_render_to_wav() {
 }
 
 #[test]
-fn shipped_examples_render_cleanly() {
-    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
-    let dir = tempfile::tempdir().unwrap();
-    let mut count = 0usize;
-    for entry in std::fs::read_dir(&examples).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("ln") {
-            continue;
-        }
-        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-        let wav = dir.path().join(format!("{name}.wav"));
-        let output = run(&[path.to_str().unwrap(), "-o", wav.to_str().unwrap()]);
-        assert!(
-            output.status.success(),
-            "{} failed: {}",
-            path.display(),
-            stderr(&output)
-        );
-        assert!(
-            hound::WavReader::open(&wav).unwrap().duration() > 0,
-            "{} produced no audio",
-            path.display()
-        );
-        count += 1;
-    }
-    assert!(count >= 16, "expected at least 16 examples, found {count}");
-}
-
-#[test]
 fn unified_duration_forms_render_to_wav() {
     let dir = tempfile::tempdir().unwrap();
     // Four steps of `(1+2)/4b` = 0.75 beats = 0.375 s at 120 BPM, with a

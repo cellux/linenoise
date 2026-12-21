@@ -1,0 +1,128 @@
+# Monumental THX-inspired "Deep Note" swarm in a cavernous concert hall.
+#
+# Thirteen layered unison voices (over 60 detuned oscillators total) emerge out
+# of darkness as a restless, wandering chromatic cluster around Eb3..Eb4, then
+# glide simultaneously across five octaves (D1 36.7 Hz to D6 1175 Hz) with
+# staggered arrivals so the sub-bass anchors first and the radiant F# major
+# thirds bloom last into a massive IMAX-scale D major chord.
+#
+# Demonstrates:
+#   - Departing `slide` glides (`~gl.*>`) on expression-computed pitches
+#     (`F3-&g*27`, `Eb4+&g*23`) across tied notes
+#   - Slot-modulated `step=(2.5+&g*8.5)b` using unified duration expressions
+#   - Decaying `rand.smooth` pitch-wander LFOs that crystallize into pure harmony
+#   - Non-linear quadratic/cubic filter and loudness swells (`~swell*~swell`)
+#   - Layered `@choir:` -> `@imax:` -> `@master:` theatrical spatial mixing
+
+bpm=60 step=1b ch=2
+
+# --- Envelopes, Swells, and Staggered Glissando Slides ---
+~fadein: adsr attack=1.4s:lin decay=0s       sustain=1 release=2.0s:exp
+~swell:  adsr attack=9.6s:lin decay=0s       sustain=1 release=2.0s:exp
+~flt:    adsr attack=9.8s:lin decay=0s       sustain=1 release=2.2s:exp
+~w.amt:  env  attack=1ms:lin  decay=8.8s:lin
+
+# Staggered departing glissandi: sub-bass locks first, shimmering 3rds last.
+~gl.sub: slide dur=5.3s:lin
+~gl.bas: slide dur=5.8s:lin
+~gl.low: slide dur=6.2s:lin
+~gl.mid: slide dur=6.6s:lin
+~gl.hi:  slide dur=6.9s:lin
+~gl.3rd: slide dur=7.2s:exp
+
+# Independent slow pitch-wander LFOs for the initial chaotic cluster.
+~w1: lfo shape=rand.smooth rate=0.42hz sync=free seed=1983
+~w2: lfo shape=rand.smooth rate=0.53hz sync=free seed=2001
+~w3: lfo shape=rand.smooth rate=0.37hz sync=free seed=1977
+~w4: lfo shape=rand.smooth rate=0.61hz sync=free seed=1993
+
+# --- Instruments ---
+
+# Subterranean D1 sub-octave foundation (pure sine + warm triangle).
+deep_sub:
+osc wave=sine pitch=$pitch             phase=free
+osc wave=tri  pitch=$pitch detune=0.03 phase=free
+mix balance=0.26
+filter type=lp24 freq=150+~flt*~flt*220 q=0.9 drive=0.18
+distort type=soft drive=0.16 cutoff=900 level=0.92
+gain level=$amp*~fadein*(0.08+0.92*~swell*~swell)
+
+# Weighty dual-saw low bass foundation (D1, D2, A2).
+deep_bass:
+osc wave=saw pitch=$pitch detune=0.05  phase=free
+osc wave=saw pitch=$pitch detune=-0.06 phase=free
+mix balance=0.5
+filter type=lp24 freq=190+~flt*~flt*3400 q=1.15 drive=0.22 track=0.35
+distort type=soft drive=0.14 cutoff=5500 level=0.90
+gain level=$amp*~fadein*(0.10+0.90*~swell*~swell)
+bus unison=2 detune=0.14 spread=0.45
+
+# Massive orchestral brass/string body (D3, A3, D4, F#4, A4).
+deep_body:
+osc wave=saw   pitch=$pitch detune=0.04          phase=free
+osc wave=pulse pitch=$pitch pw=0.44 detune=-0.05 phase=free
+mix balance=0.32
+filter type=hp12 freq=110 q=0.7
+filter type=lp24 freq=230+~flt*~flt*7400 q=1.45 drive=0.18 track=0.40
+distort type=soft drive=0.12 cutoff=9000 level=0.92
+gain level=$amp*~fadein*(0.12+0.88*~swell*~swell)
+bus unison=3 detune=0.18 spread=0.92
+
+# Radiant upper harmonic crown (D5, F#5, A5, D6) with cubic climax bloom.
+deep_crown:
+osc wave=saw pitch=$pitch detune=0.05  phase=free
+osc wave=tri pitch=$pitch detune=-0.04 phase=free
+mix balance=0.30
+filter type=hp12 freq=260 q=0.7
+filter type=lp24 freq=300+~flt*~flt*~flt*11000 q=1.25 drive=0.10 track=0.45
+gain level=$amp*~fadein*(0.05+0.95*~swell*~swell*~swell)
+bus unison=3 detune=0.22 spread=1.0
+
+# --- Lush Choir Thickening, Cavernous Hall, and IMAX Mastering ---
+
+@choir: tail=0.5s
+chorus voices=3 delay=16ms depth=0.36 rate=0.22 feedback=0.12 level=0.34
+diffuse size=0.85 decay=0.34 mix=0.20
+eq type=peak      freq=220  gain=1.5 q=0.8
+eq type=highshelf freq=6500 gain=1.8 q=0.7
+send to=@imax level=0.80
+
+@imax: tail=3.0s
+diffuse size=1.85 decay=0.60 mix=0.38
+reverb decay=5.8s size=2.0 predelay=55ms damp=0.32 mod=0.38 width=1.0 mix=0.90
+eq type=lowshelf  freq=135  gain=-3.0 q=0.7
+eq type=highshelf freq=8000 gain=-1.2 q=0.7
+gain level=2.35
+
+@master:
+dcblock freq=20
+width amount=1.24 bass.mono=110
+eq type=lowshelf freq=75 gain=2.2 q=0.75
+compress threshold=-10 ratio=2.2 knee=6 attack=25ms release=160ms sc.hpf=90 mix=0.45 level=1.10
+limit ceiling=-0.3 release=80ms
+
+# ============================================================================
+# Single Continuous 13.5 s Gesture:
+#   Step 0 (0.0 - 2.5 s):  Dark wandering chromatic cluster (Eb3..Eb4)
+#   Step 1 (2.5 - 13.5 s): Tied 5-octave glissando convergence into D major
+#                          (D1, D2, A2, D3, A3, D4, F#4, A4, D5, F#5, A5, D6)
+# ============================================================================
+&g: 01
+&t: 01
+
+# Sub-bass & bass foundation -> D1, D1, D2, A2
+: deep_sub  pitch=~gl.sub>(F3-&g*27)  tie=&t step=(2.5+&g*8.5)b dur=(2.5+&g*8.5)b transpose=~w1*~w.amt*0.55 amp=0.22 >>@master >@imax*0.14
+: deep_bass pitch=~gl.bas>(G3-&g*29)  tie=&t step=(2.5+&g*8.5)b dur=(2.5+&g*8.5)b transpose=~w2*~w.amt*0.60 amp=0.12 >>@master >@imax*0.36
+: deep_bass pitch=~gl.bas>(E3-&g*14)  tie=&t step=(2.5+&g*8.5)b dur=(2.5+&g*8.5)b transpose=~w3*~w.amt*0.60 amp=0.15 >>@master >@imax*0.42
+: deep_bass pitch=~gl.low>(Ab3-&g*11) tie=&t step=(2.5+&g*8.5)b dur=(2.5+&g*8.5)b transpose=~w4*~w.amt*0.55 amp=0.13 >>@master >@imax*0.42
+# Core orchestral brass/string swarm -> D3, A3, D4, F#4, A4
+: deep_body pitch=~gl.low>(Gb3-&g*4)  tie=&t step=(2.5+&g*8.5)b dur=(2.5+&g*8.5)b transpose=~w1*~w.amt*0.65 amp=0.21 >>@choir
+: deep_body pitch=~gl.mid>(Eb3+&g*6)  tie=&t step=(2.5+&g*8.5)b dur=(2.5+&g*8.5)b transpose=~w2*~w.amt*0.65 amp=0.20 >>@choir
+: deep_body pitch=~gl.mid>(Bb3+&g*4)  tie=&t step=(2.5+&g*8.5)b dur=(2.5+&g*8.5)b transpose=~w3*~w.amt*0.65 amp=0.22 >>@choir
+: deep_body pitch=~gl.3rd>(F3+&g*13)  tie=&t step=(2.5+&g*8.5)b dur=(2.5+&g*8.5)b transpose=~w4*~w.amt*0.70 amp=0.19 >>@choir
+: deep_body pitch=~gl.mid>(C4+&g*9)   tie=&t step=(2.5+&g*8.5)b dur=(2.5+&g*8.5)b transpose=~w1*~w.amt*0.65 amp=0.19 >>@choir
+# Celestial harmonic crown -> D5, F#5, A5, D6
+: deep_crown pitch=~gl.hi>(G#3+&g*18)  tie=&t step=(2.5+&g*8.5)b dur=(2.5+&g*8.5)b transpose=~w2*~w.amt*0.70 amp=0.20 >>@choir
+: deep_crown pitch=~gl.3rd>(B3+&g*19)  tie=&t step=(2.5+&g*8.5)b dur=(2.5+&g*8.5)b transpose=~w3*~w.amt*0.75 amp=0.17 >>@choir
+: deep_crown pitch=~gl.hi>(C#4+&g*20)  tie=&t step=(2.5+&g*8.5)b dur=(2.5+&g*8.5)b transpose=~w4*~w.amt*0.70 amp=0.17 >>@choir
+: deep_crown pitch=~gl.hi>(Eb4+&g*23)  tie=&t step=(2.5+&g*8.5)b dur=(2.5+&g*8.5)b transpose=~w1*~w.amt*0.75 amp=0.15 >>@choir

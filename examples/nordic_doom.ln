@@ -1,0 +1,265 @@
+# Norwegian atmospheric doom metal: glacial tempos, cavernous stone-hall
+# reverb, icy spectral choir pads, and crushing walls of cascaded fuzz guitars.
+#
+# A 54 BPM drop-C# minor tectonic dirge (`C#m -> G(b5) -> A -> F# -> G# -> E -> C#`):
+#   - `doom_gtr_l` & `doom_gtr_r`: double-tracked L/R drop-C# power-chord guitars
+#     (root + fifth + octave) pushed through Scandinavian HM-2 mid-grind EQ,
+#     cascaded hard/soft fuzz distortion + clipper, and a 4x12 speaker cabinet
+#     filter, hard-panned left and right with distinct voicings and pick attack
+#   - `doom_bass`: subterranean C#1/C#2 split sub-sine + fuzzed Ampeg growl
+#   - `fjord_lead`: weeping high-gain doom lead guitar with slow mournful bends
+#     (`~ld.bend<`), delayed grieving vibrato, dotted-quarter delay, and ice reverb
+#   - `nordic_mist`: freezing formant-choir + unison string haze floating over
+#     the distortion wall
+#   - `doom_kick`, `doom_snare`, `doom_crash`, `doom_hat`: monolithic half-time
+#     drums hammering inside an immense stone fjord hall (`@fjord:`)
+
+bpm=54 step=1/2b ch=2 scale=minor root=C#2
+
+# --- Envelopes, Bends, and Glacial Modulation ---
+~gt.amp:  adsr attack=4ms:lin   decay=1.6s:exp  sustain=0.68 release=380ms:exp
+~gt.pick: env  attack=1ms:lin   decay=22ms:exp
+~gt.pit:  env  attack=1ms:lin   decay=45ms:exp
+
+~bs.amp:  adsr attack=8ms:lin   decay=1.8s:exp  sustain=0.72 release=360ms:exp
+~bs.flt:  env  attack=3ms:lin   decay=280ms:exp
+
+~ld.amp:  adsr attack=35ms:exp  decay=1.4s:exp  sustain=0.74 release=750ms:exp
+~ld.bend: slide dur=320ms:exp
+~ld.venv: adsr attack=480ms:lin decay=0s        sustain=1    release=300ms:lin
+~ld.vib:  lfo  shape=sine       rate=4.6hz      sync=key
+
+~ms.amp:  adsr attack=1.6s:lin  decay=0s        sustain=1    release=2.4s:exp
+~ms.flt:  lfo  shape=sine       period=16b      sync=free
+
+~dk.amp:  env  attack=2ms:lin   decay=420ms:exp
+~dk.pit:  env  attack=1ms:lin   decay=62ms:exp
+~dk.clk:  env  attack=0ms:lin   decay=8ms:exp
+~ds.amp:  env  attack=2ms:lin   decay=310ms:exp
+~ds.body: env  attack=1ms:lin   decay=140ms:exp
+~ds.pit:  env  attack=1ms:lin   decay=45ms:exp
+~dc.amp:  env  attack=8ms:lin   decay=2.8s:exp
+~dh.amp:  env  attack=2ms:lin   decay=190ms:exp
+
+# --- Instruments ---
+
+# Double-tracked Left Chainsaw-Fuzz Rhythm Guitar (power chord + HM-2 grind +
+# cascaded fuzz/clip + 4x12 cabinet sim).
+doom_gtr_l:
+osc wave=saw   pitch=$pitch+~gt.pit*0.16    detune=0.05  phase=free
+osc wave=saw   pitch=$pitch+7+~gt.pit*0.16  detune=-0.04 phase=free
+mix balance=0.46
+osc wave=pulse pitch=$pitch+12+~gt.pit*0.16 pw=0.42 detune=0.06 phase=free
+mix balance=0.30
+osc wave=pink seed=17 | filter type=bp12 freq=2600 q=1.3 | gain level=0.42*~gt.pick
+add
+eq type=peak freq=1250 gain=4.8 q=1.1
+distort type=hard drive=0.76 cutoff=7500 level=0.95
+distort type=soft drive=0.68 cutoff=5800 level=0.92
+clip ceiling=-1.8 drive=2.1 knee=0.25
+filter type=hp12 freq=90 q=0.8
+eq type=peak freq=145 gain=3.0 q=1.0
+eq type=peak freq=780 gain=-2.6 q=0.9
+filter type=lp24 freq=3300 q=1.15
+eq type=highshelf freq=4400 gain=-6.0 q=0.7
+gain level=$amp*~gt.amp
+pan pos=-0.82
+
+# Double-tracked Right Chainsaw-Fuzz Rhythm Guitar (distinct detune, cab, seed).
+doom_gtr_r:
+osc wave=saw   pitch=$pitch+~gt.pit*0.18    detune=-0.06 phase=free
+osc wave=saw   pitch=$pitch+7+~gt.pit*0.18  detune=0.05  phase=free
+mix balance=0.44
+osc wave=pulse pitch=$pitch+12+~gt.pit*0.18 pw=0.46 detune=-0.05 phase=free
+mix balance=0.32
+osc wave=pink seed=31 | filter type=bp12 freq=2900 q=1.2 | gain level=0.40*~gt.pick
+add
+eq type=peak freq=1120 gain=4.5 q=1.1
+distort type=hard drive=0.74 cutoff=7200 level=0.95
+distort type=soft drive=0.70 cutoff=5600 level=0.92
+clip ceiling=-1.8 drive=2.0 knee=0.25
+filter type=hp12 freq=95 q=0.8
+eq type=peak freq=155 gain=2.8 q=1.0
+eq type=peak freq=860 gain=-2.4 q=0.9
+filter type=lp24 freq=3600 q=1.10
+eq type=highshelf freq=4600 gain=-5.8 q=0.7
+gain level=$amp*~gt.amp
+pan pos=0.82
+
+# Subterranean C#1/C#2 doom fuzz bass (tight sub-sine + fuzzed saw growl).
+doom_bass:
+osc wave=saw pitch=$pitch detune=0.03 phase=free
+distort type=hard drive=0.68 cutoff=2400 level=0.90
+filter type=lp24 freq=480+~bs.flt*460 q=1.2 drive=0.25
+osc wave=sine pitch=$pitch-12 phase=free | filter type=lp12 freq=130 q=0.8 | gain level=0.85
+add
+distort type=soft drive=0.24 cutoff=1600 level=0.92
+gain level=$amp*~bs.amp
+
+# Weeping high-gain Norwegian doom lead guitar with bends, vibrato, and echo.
+fjord_lead:
+osc wave=saw   pitch=$pitch detune=0.04 phase=free
+osc wave=pulse pitch=$pitch pw=0.38 detune=-0.03 phase=free
+mix balance=0.42
+eq type=peak freq=1400 gain=4.0 q=1.2
+distort type=hard drive=0.72 cutoff=6200 level=0.90
+distort type=soft drive=0.58 cutoff=4800 level=0.88
+filter type=hp12 freq=190 q=0.7
+filter type=lp24 freq=3800 q=1.25
+eq type=highshelf freq=4800 gain=-5.0 q=0.7
+gain level=$amp*~ld.amp
+bus tail=2.4s
+pan pos=0.08
+delay type=pingpong time=3/2b feedback=0.42 tone=-0.35 mix=0.38
+send to=@fjord level=0.78
+
+# Freezing spectral choir / string pad drifting over the abyss.
+nordic_mist:
+osc wave=saw pitch=$pitch    detune=0.07 phase=free
+osc wave=tri pitch=$pitch+12 detune=0.05 phase=free
+mix balance=0.34
+formant vowel=o shift=-2 q=3.2
+filter type=hp12 freq=240 q=0.7
+filter type=lp24 freq=720+(~ms.flt+1)*680 q=1.1
+gain level=$amp*~ms.amp
+bus unison=3 detune=0.20 spread=0.95 tail=0.5s
+chorus voices=3 delay=18ms depth=0.42 rate=0.24 feedback=0.14 level=0.36
+
+# Massive 24" doom kick drum.
+doom_kick:
+osc wave=sine pitch=C#1+~dk.pit*26
+osc wave=noise seed=19 | filter type=bp12 freq=2800 q=1.1 | gain level=0.45*~dk.clk
+add
+distort type=soft drive=0.32 cutoff=3400 level=0.95
+gain level=$amp*~dk.amp
+
+# Cavernous half-time anvil snare drum.
+doom_snare:
+osc wave=sine pitch=D3+~ds.pit*11 phase=free | gain level=0.65*~ds.body
+osc wave=pink seed=53 | filter type=hp12 freq=1100 q=0.7 | filter type=bp12 freq=2800 q=1.0 | gain level=0.90*~ds.amp
+add
+distort type=hard drive=0.35 cutoff=6800 level=0.92
+gain level=$amp
+pan pos=-0.04
+
+# Dark crashing wash cymbal.
+doom_crash:
+osc wave=pulse pitch=E6+0.29  pw=0.5 phase=free
+osc wave=pulse pitch=A#6-0.23 pw=0.5 phase=free
+mix balance=0.5
+osc wave=pink seed=73 | filter type=hp12 freq=3200 q=0.7 | gain level=0.85
+add
+filter type=lp12 freq=9600 q=0.8
+gain level=$amp*~dc.amp
+pan pos=0.34
+
+# Slow, heavy dark hi-hat wash.
+doom_hat:
+osc wave=pulse pitch=G6+0.19  pw=0.5 phase=free
+osc wave=pulse pitch=C#7-0.31 pw=0.5 phase=free
+mix balance=0.5
+osc wave=pink seed=41 | filter type=hp12 freq=4800 q=0.8 | gain level=0.75
+add
+filter type=lp12 freq=9200 q=0.8
+gain level=$amp*~dh.amp
+pan pos=-0.30
+
+# --- Freezing Fjord Cathedral Hall & Heavy Analog Doom Mastering ---
+
+@guitars: tail=0.4s
+eq type=lowshelf  freq=110  gain=-1.5 q=0.7
+eq type=peak      freq=2400 gain=1.6  q=1.0
+distort type=soft drive=0.14 cutoff=6500 level=0.96
+send to=@fjord level=0.34
+
+@fjord: tail=3.4s
+diffuse size=1.75 decay=0.56 mix=0.35
+reverb decay=5.4s size=1.90 predelay=48ms damp=0.44 mod=0.28 width=1.0 mix=0.86
+eq type=lowshelf  freq=180  gain=-3.2 q=0.7
+eq type=highshelf freq=5400 gain=-2.8 q=0.7
+gain level=2.15
+
+@master:
+dcblock freq=20
+eq type=lowshelf  freq=65   gain=1.5 q=0.7
+eq type=highshelf freq=7500 gain=-1.4 q=0.7
+width amount=1.14 bass.mono=125
+compress threshold=-12 ratio=2.2 knee=5 attack=22ms release=140ms sc.hpf=105 mix=0.40 level=1.02
+clip ceiling=-0.4 drive=1.02 knee=0.25
+limit ceiling=-0.3 release=70ms
+
+# ============================================================================
+# Pattern 1 (2 bars, 8 beats): Fjord Mist & Omen
+# Bar 1: freezing C#m9 spectral choir + weeping lead guitar alone in the fog.
+# Bar 2: a lone tectonic fuzz chord + crash rumbles out of the dark.
+# ============================================================================
+&p1.g:  ........00000000
+&p1.t:  0000000001111111
+&p1.l:  ..44554422221111
+&p1.lt: 0001010101110111
+&p1.c:  ........1.......
+
+: nordic_mist root=C#3 degree=0 step=8b dur=8b amp=0.14 >>@fjord
+: nordic_mist root=C#3 degree=4 step=8b dur=8b amp=0.12 >>@fjord
+: nordic_mist root=C#4 degree=1 step=8b dur=8b amp=0.10 >>@fjord
+: nordic_mist root=C#4 degree=2 step=8b dur=8b amp=0.11 >>@fjord
+: doom_gtr_l  root=C#2 degree=&p1.g tie=&p1.t dur=1/2b amp=0.14 >>@guitars
+: doom_gtr_r  root=C#2 degree=&p1.g tie=&p1.t dur=1/2b amp=0.14 >>@guitars
+: doom_bass   root=C#2 degree=&p1.g tie=&p1.t dur=1/2b amp=0.20 >>@master >@fjord*0.14
+: doom_crash  pitch=C4+&p1.c dur=4b amp=0.15 >>@master >@fjord*0.62
+: fjord_lead  root=C#4 degree=~ld.bend<&p1.l tie=&p1.lt dur=1/2b transpose=~ld.venv*~ld.vib*0.24 amp=0.18 >>@master
+
+# ============================================================================
+# Pattern 2 (4 bars, 16 beats = 32 eighth-note steps): The Avalanche
+# Crushing drop-C# riff: C#5 -> G5(tritone!) | A5 | F#5 -> G#5 | E5 -> D#5 -> C#5
+# ============================================================================
+&r2.d: 00000044555555553333334422221100
+&r2.t: 01101101011011100110110101100101
+# Tritone G2 via `transpose=&r2.tr-1` on steps 6-7 (4 - 1 semitone = G2!)
+&r2.tr: 11111100111111111111111111111111
+
+&k2:   1..1..1.1..1..1.1..1..1.1..1.1..
+&s2:   ....1.......1.......1.......1..1
+&c2:   1.......1.......1.......1.......
+&h2:   1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.
+
+# Icy choir harmonies shifting slowly across the 4 bars (C#m -> A -> F#m -> C#m)
+&m2.1: 00000000555555553333333300000000
+&m2.2: 22222222777777775555555522222222
+&m2.3: 44444444999999997777777744444444
+&m2.t: 01111111011111110111111101111111
+
+# Weeping lead enters over bars 3-4, bending through F#m -> G# -> C#m
+&l2.d: ................7777554422441100
+&l2.t: 00000000000000000111010101010101
+
+: doom_gtr_l  root=C#2 degree=&r2.d transpose=&r2.tr-1 tie=&r2.t dur=1/2b amp=0.20 >>@guitars
+: doom_gtr_r  root=C#2 degree=&r2.d transpose=&r2.tr-1 tie=&r2.t dur=1/2b amp=0.20 >>@guitars
+: doom_bass   root=C#2 degree=&r2.d transpose=&r2.tr-1 tie=&r2.t dur=1/2b amp=0.28 >>@master >@fjord*0.14
+: doom_kick   pitch=C#1+&k2 dur=1/2b amp=0.44 >>@master >@fjord*0.24
+: doom_snare  pitch=C4+&s2  dur=1/2b amp=0.38 >>@master >@fjord*0.64
+: doom_crash  pitch=C4+&c2  dur=4b   amp=0.18 >>@master >@fjord*0.56
+: doom_hat    pitch=C4+&h2  dur=1/2b amp=0.13 >>@master >@fjord*0.32
+: nordic_mist root=C#3 degree=&m2.1 tie=&m2.t dur=1/2b amp=0.13 >>@fjord
+: nordic_mist root=C#3 degree=&m2.2 tie=&m2.t dur=1/2b amp=0.12 >>@fjord
+: nordic_mist root=C#3 degree=&m2.3 tie=&m2.t dur=1/2b amp=0.11 >>@fjord
+: fjord_lead  root=C#4 degree=~ld.bend<&l2.d tie=&l2.t dur=1/2b transpose=~ld.venv*~ld.vib*0.26 amp=0.21 >>@master
+
+# ============================================================================
+# Pattern 3 (1 bar, 4 beats): Final Ringing Monolith
+# Crushing final C#5 chord + crash + weeping C#5 lead dissolving into the fjord.
+# ============================================================================
+&end.d: 00000000
+&end.t: 01111111
+&end.k: 1.......
+&end.l: 77777777
+
+: doom_gtr_l  root=C#2 degree=&end.d tie=&end.t dur=1/2b amp=0.21 >>@guitars
+: doom_gtr_r  root=C#2 degree=&end.d tie=&end.t dur=1/2b amp=0.21 >>@guitars
+: doom_bass   root=C#2 degree=&end.d tie=&end.t dur=1/2b amp=0.28 >>@master >@fjord*0.14
+: doom_kick   pitch=C#1+&end.k dur=1/2b amp=0.44 >>@master >@fjord*0.26
+: doom_crash  pitch=C4+&end.k  dur=4b   amp=0.22 >>@master >@fjord*0.65
+: nordic_mist root=C#3 degree=0 step=4b dur=4b amp=0.14 >>@fjord
+: nordic_mist root=C#3 degree=4 step=4b dur=4b amp=0.12 >>@fjord
+: nordic_mist root=C#4 degree=2 step=4b dur=4b amp=0.11 >>@fjord
+: fjord_lead  root=C#4 degree=&end.l tie=&end.t dur=1/2b transpose=~ld.venv*~ld.vib*0.28 amp=0.22 >>@master
