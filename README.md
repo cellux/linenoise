@@ -569,6 +569,32 @@ ceiling.
 WAV conversion uses signed 16-bit PCM (`-1` maps to `-32768`, `+1` maps to
 `32767`).
 
+## Emacs mode
+
+The `emacs/` directory contains `linenoise.el`, a self-contained major mode
+named `linenoise-mode` for editing `.ln` score files. It uses only Emacs's
+built-in facilities and provides grammar-based syntax highlighting: it
+classifies words by their syntactic position rather than from a fixed list of
+names, so user-defined blocks and DSP words are highlighted alike. It follows
+unescaped backslash continuations as one logical line, recognizes `#` comments
+only at the start of a physical line, and does not compile or play scores.
+
+Add the directory to `load-path` and require the feature:
+
+```elisp
+(add-to-list 'load-path "/path/to/linenoise/emacs")
+(require 'linenoise)
+```
+
+Opening any `.ln` file then selects `linenoise-mode` automatically through
+`auto-mode-alist`. The ERT test suite runs in batch mode without the Rust
+toolchain or an audio device:
+
+```sh
+emacs -Q --batch -L emacs -l emacs/linenoise-test.el \
+      -f ert-run-tests-batch-and-exit
+```
+
 ## Using the Rust library
 
 The crate also exposes the renderer:
