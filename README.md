@@ -367,15 +367,36 @@ polyphonic envelopes do not share state.
   Curves can be `lin`, `exp`, `in`, or `s`.
 - **`slide`** moves between tied-note targets. Use `~name<target` for an arriving
   slide or `~name>target` for a departing slide.
-- **`lfo`** provides sine, triangle, saw, square, `rand.step`, or `rand.smooth`
-  modulation. It can use `rate` or a typed `period`, a `phase`, a `seed`, and
-  `sync=key`, `sync=free`, or `sync=pattern`.
+- **`lfo`** provides sine, triangle, saw, pulse (with `square` as an alias),
+  `rand.step`, or `rand.smooth` modulation. It can use `rate` or a typed
+  `period`, a `phase`, a `pw` pulse width, a `seed`, and `sync=key`, `sync=free`,
+  or `sync=pattern`.
 - **`ramp`** moves once from `from` to `to` over `dur`, then holds its final value.
 
 Signals can be combined with `+`, `-`, `*`, `/`, and parentheses. Division by
 zero and non-finite results are errors. Envelopes used in an amplitude path keep
 a voice alive for their release or one-shot tail; LFOs and ramps do not extend a
 voice on their own.
+
+### Shared periodic waveforms
+
+The periodic shapes `sine`, `tri`, `saw`, and `pulse` are shared vocabulary:
+the `osc` oscillator and the `lfo` modulation source both understand them, with
+`square` accepted everywhere as an alias of `pulse`. Where a shape takes a pulse
+width (`pw`, default `0.5`) the value is clamped to `0.01..=0.99` and ignored by
+non-pulse shapes. The two words differ in domain, not in shape: `osc` renders
+band-limited audio-rate waveforms with pitch, detune, FM, hard sync, and
+amplitude controls, while `lfo` evaluates the ideal control-rate shape with a
+rate/period and `sync` control. `osc` also keeps its noise colors (`noise`,
+`pink`, `brown`) and `lfo` its random shapes (`rand.step`, `rand.smooth`); those
+are not part of the shared periodic set. Named signal-declaration LFOs use a
+static `pw`; the stateful DSP `lfo` block accepts a modulatable pulse width.
+
+By default `osc` band-limits `saw`, `tri`, and `pulse` to suppress aliasing.
+Pass `bandlimit=polyblep` explicitly for the same behavior, or
+`bandlimit=none` to render the raw, uncorrected waveform while keeping every
+other oscillator control. The setting is accepted and ignored by waveforms it
+cannot affect, such as `sine` and the noise colors.
 
 ## Instruments and pipelines
 
@@ -494,11 +515,12 @@ critical feedback limits remain strict.
 
 ### Generators and modulation
 
-- `osc`: band-limited `sine`, `tri`, `saw`, `pulse`, `noise`, `pink`, or `brown`
-  oscillator; supports MIDI `pitch`, Hz `freq`, PWM, detune, FM, hard sync,
+- `osc`: `sine`, `tri`, `saw`, `pulse`, `noise`, `pink`, or `brown` oscillator
+  with `bandlimit=polyblep|none` (default `polyblep` for the discontinuous
+  shapes); supports MIDI `pitch`, Hz `freq`, PWM, detune, FM, hard sync,
   oscillator sync, phase, seed, and amplitude.
-- `lfo`: stateful sine, triangle, saw, square, `rand.step`, or `rand.smooth` LFO
-  with a modulatable rate.
+- `lfo`: stateful sine, triangle, saw, pulse (`square` alias), `rand.step`, or
+  `rand.smooth` LFO with a modulatable rate and pulse width.
 - `sh`, `slew`, and `follow`: sample-and-hold, asymmetric smoothing, and envelope
   following.
 

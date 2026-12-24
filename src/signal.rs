@@ -296,13 +296,53 @@ impl RampRecipe {
     }
 }
 
-/// An LFO waveform. Every shape outputs a bipolar value in `[-1.0, 1.0]`.
+/// The minimum pulse width accepted by the shared pulse/square shape.
+pub(crate) const PULSE_PW_MIN: f64 = 0.01;
+/// The maximum pulse width accepted by the shared pulse/square shape.
+pub(crate) const PULSE_PW_MAX: f64 = 0.99;
+
+/// Clamp a pulse width into the shared `0.01..=0.99` range.
+#[inline]
+pub(crate) fn clamp_pw(pw: f64) -> f64 {
+    pw.clamp(PULSE_PW_MIN, PULSE_PW_MAX)
+}
+
+/// Ideal bipolar sine at normalized phase `p`.
+#[inline]
+pub(crate) fn ideal_sine(p: f64) -> f64 {
+    (std::f64::consts::TAU * p).sin()
+}
+
+/// Ideal bipolar saw at normalized phase `p`.
+#[inline]
+pub(crate) fn ideal_saw(p: f64) -> f64 {
+    2.0 * p - 1.0
+}
+
+/// Ideal bipolar pulse at normalized phase `p` and clamped width `pw`.
+#[inline]
+pub(crate) fn ideal_pulse(p: f64, pw: f64) -> f64 {
+    if p < clamp_pw(pw) {
+        1.0
+    } else {
+        -1.0
+    }
+}
+
+/// The shared ideal (non-band-limited) periodic waveform set: `sine`, `tri`,
+/// `saw`, and `pulse` (with `square` as a pulse alias).
+///
+/// Every shape outputs a bipolar value in `[-1.0, 1.0]` and uses the same phase
+/// convention: phase `0.0` is the start of the cycle and the waveform is
+/// sampled before any advancement. `osc bandlimit=none` and the stateless
+/// `lfo` recipes both evaluate through these functions, so their shared shapes
+/// agree sample-for-sample when evaluated at matching phase values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LfoShape {
     Sine,
     Tri,
     Saw,
-    Square,
+    Pulse,
     /// Piecewise-constant uniform noise, one value per integer cycle.
     RandStep,
     /// Cosine-interpolated noise between consecutive integer cycles.
@@ -310,13 +350,13 @@ pub enum LfoShape {
 }
 
 impl LfoShape {
-    /// Parse a shape name.
+    /// Parse a shape name. `square` is an alias of `pulse`.
     pub fn parse(name: &str, line: usize) -> Result<LfoShape> {
         match name {
             "sine" => Ok(LfoShape::Sine),
             "tri" => Ok(LfoShape::Tri),
             "saw" => Ok(LfoShape::Saw),
-            "square" => Ok(LfoShape::Square),
+            "pulse" | "square" => Ok(LfoShape::Pulse),
             "rand.step" => Ok(LfoShape::RandStep),
             "rand.smooth" => Ok(LfoShape::RandSmooth),
             _ => Err(Error::at(line, format!("unknown lfo shape '{}'", name))),
@@ -325,20 +365,15 @@ impl LfoShape {
 
     /// Evaluate the bipolar waveform at `total_cycles` for `seed`.
     ///
-    /// Shared by the stateless [`LfoRecipe`] and the stateful `dsp::lfo::Lfo`
-    /// block word so both use identical formulas.
-    pub fn value(self, seed: i64, total_cycles: f64) -> f64 {
+    /// `pw` is the pulse width, ignored for every non-pulse shape. Shared by
+    /// the stateless [`LfoRecipe`] and the stateful `dsp::lfo::Lfo` block word
+    /// so both use identical formulas.
+    pub fn value(self, seed: i64, total_cycles: f64, pw: f64) -> f64 {
         match self {
-            LfoShape::Sine => (std::f64::consts::TAU * crate::util::wrap_unit(total_cycles)).sin(),
+            LfoShape::Sine => ideal_sine(crate::util::wrap_unit(total_cycles)),
             LfoShape::Tri => tri(crate::util::wrap_unit(total_cycles)),
-            LfoShape::Saw => 2.0 * crate::util::wrap_unit(total_cycles) - 1.0,
-            LfoShape::Square => {
-                if crate::util::wrap_unit(total_cycles) < 0.5 {
-                    1.0
-                } else {
-                    -1.0
-                }
-            }
+            LfoShape::Saw => ideal_saw(crate::util::wrap_unit(total_cycles)),
+            LfoShape::Pulse => ideal_pulse(crate::util::wrap_unit(total_cycles), pw),
             LfoShape::RandStep => crate::util::hash_unit_bipolar(seed, total_cycles.floor() as i64),
             LfoShape::RandSmooth => {
                 let cycle = total_cycles.floor();
@@ -385,13 +420,16 @@ pub struct LfoRecipe {
     pub phase: f64,
     pub sync: LfoSync,
     pub seed: i64,
+    /// Static pulse width for `pulse`/`square`, clamped at evaluation time.
+    /// Ignored for every other shape.
+    pub pw: f64,
 }
 
 impl LfoRecipe {
     /// Evaluate the waveform at `total_cycles` (phase offset already included).
     #[inline]
     pub fn value(&self, total_cycles: f64) -> f64 {
-        self.shape.value(self.seed, total_cycles)
+        self.shape.value(self.seed, total_cycles, self.pw)
     }
 
     /// Evaluate `offset + scale * self.value(phase + (base_idx + i) * step)`
@@ -422,6 +460,12 @@ impl LfoRecipe {
             *dst = offset + scale * self.value(cycles);
         }
     }
+}
+
+/// Ideal bipolar triangle over one normalized cycle.
+#[inline]
+pub(crate) fn ideal_tri(p: f64) -> f64 {
+    tri(p)
 }
 
 /// Bipolar triangle over one normalized cycle.
@@ -559,6 +603,7 @@ mod tests {
             phase: 0.0,
             sync: LfoSync::Key,
             seed: 5,
+            pw: 0.5,
         }
     }
 
@@ -577,8 +622,18 @@ mod tests {
         approx(lfo(LfoShape::Saw).value(0.25), -0.5);
         approx(lfo(LfoShape::Saw).value(0.5), 0.0);
 
-        approx(lfo(LfoShape::Square).value(0.49), 1.0);
-        approx(lfo(LfoShape::Square).value(0.5), -1.0);
+        approx(lfo(LfoShape::Pulse).value(0.49), 1.0);
+        approx(lfo(LfoShape::Pulse).value(0.5), -1.0);
+
+        // `pulse` honors a static width and clamps it to `0.01..=0.99`.
+        let mut quarter = lfo(LfoShape::Pulse);
+        quarter.pw = 0.25;
+        approx(quarter.value(0.24), 1.0);
+        approx(quarter.value(0.25), -1.0);
+        let mut narrow = lfo(LfoShape::Pulse);
+        narrow.pw = 0.0;
+        approx(narrow.value(0.01), -1.0);
+        approx(narrow.value(0.009), 1.0);
     }
 
     #[test]
@@ -605,7 +660,7 @@ mod tests {
             LfoShape::Sine,
             LfoShape::Tri,
             LfoShape::Saw,
-            LfoShape::Square,
+            LfoShape::Pulse,
             LfoShape::RandStep,
             LfoShape::RandSmooth,
         ] {
@@ -620,6 +675,9 @@ mod tests {
             LfoShape::RandSmooth
         );
         assert_eq!(LfoShape::parse("rand.step", 1).unwrap(), LfoShape::RandStep);
+        // `pulse` is the canonical name and `square` is an accepted alias.
+        assert_eq!(LfoShape::parse("pulse", 1).unwrap(), LfoShape::Pulse);
+        assert_eq!(LfoShape::parse("square", 1).unwrap(), LfoShape::Pulse);
         assert!(LfoShape::parse("wibble", 2).unwrap_err().line == Some(2));
         assert_eq!(LfoSync::parse("free", 1).unwrap(), LfoSync::Free);
         assert_eq!(LfoSync::parse("pattern", 1).unwrap(), LfoSync::Pattern);
@@ -870,6 +928,7 @@ mod tests {
             phase: 0.17,
             sync: LfoSync::Free,
             seed: 0,
+            pw: 0.5,
         };
         let step = 2.4 / 48000.0;
         for start in [0usize, 64, 10_000, 1_000_000] {

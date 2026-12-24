@@ -1,4 +1,5 @@
-//! Stateful low-frequency oscillator whose rate can be modulated per sample.
+//! Stateful low-frequency oscillator whose rate and pulse width can be
+//! modulated per sample.
 
 use crate::dsp::{
     collect_params, mod_or_default, CompileCtx, DspProcessor, DspSpec, EnvEffect, Frame,
@@ -32,8 +33,11 @@ impl Lfo {
         }
     }
 
-    pub fn process(&mut self, rate: f64) -> f64 {
-        let value = self.shape.value(self.seed, self.cycles);
+    /// Evaluate the waveform at the current cycle count and advance by
+    /// `rate.max(0.0) / sr`. `pw` is the pulse width, ignored for non-pulse
+    /// shapes and clamped by the shared shape evaluator.
+    pub fn process(&mut self, rate: f64, pw: f64) -> f64 {
+        let value = self.shape.value(self.seed, self.cycles, pw);
         self.cycles += rate.max(0.0) / self.sr;
         value
     }
@@ -43,6 +47,7 @@ impl Lfo {
 struct LfoSpec {
     shape: LfoShape,
     rate: ModId,
+    pw: ModId,
     phase: f64,
     free: bool,
     seed: i64,
@@ -85,7 +90,8 @@ struct LfoProcessor {
 impl DspProcessor for LfoProcessor {
     fn process(&mut self, stack: &mut Vec<Frame>, ctx: &ProcessCtx) -> Result<()> {
         let rate = ctx.eval_mod(self.spec.rate, self.spec.line)?;
-        let value = self.state.process(rate);
+        let pw = ctx.eval_mod(self.spec.pw, self.spec.line)?;
+        let value = self.state.process(rate, pw);
         stack.push([value, value]);
         Ok(())
     }
@@ -96,7 +102,7 @@ pub fn compile(
     line: usize,
     ctx: &mut dyn CompileCtx,
 ) -> Result<Box<dyn DspSpec>> {
-    let map = collect_params(params, &["shape", "rate", "phase", "seed"], line)?;
+    let map = collect_params(params, &["shape", "rate", "pw", "phase", "seed"], line)?;
     let shape = match map.get("shape") {
         Some(value) => {
             let expanded = ctx.expand_plain(value, line)?;
@@ -105,6 +111,7 @@ pub fn compile(
         None => LfoShape::Sine,
     };
     let rate = mod_or_default(ctx, &map, "rate", 1.0, line, false)?;
+    let pw = mod_or_default(ctx, &map, "pw", 0.5, line, false)?;
     let (phase, free) = match map.get("phase") {
         Some(value) => {
             let expanded = ctx.expand_plain(value, line)?;
@@ -128,6 +135,7 @@ pub fn compile(
     Ok(Box::new(LfoSpec {
         shape,
         rate,
+        pw,
         phase,
         free,
         seed,
@@ -143,10 +151,10 @@ mod tests {
     #[test]
     fn lfo_starts_at_initial_phase_and_advances() {
         let mut lfo = Lfo::new(LfoShape::Sine, 48000.0, 0, 0.25);
-        assert!((lfo.process(1.0) - 1.0).abs() < 1e-12);
+        assert!((lfo.process(1.0, 0.5) - 1.0).abs() < 1e-12);
         let mut value = 0.0;
         for _ in 0..48000 {
-            value = lfo.process(1.0);
+            value = lfo.process(1.0, 0.5);
         }
         assert!((value - 1.0).abs() < 1e-9);
     }
@@ -154,8 +162,23 @@ mod tests {
     #[test]
     fn lfo_rate_is_clamped_non_negative() {
         let mut lfo = Lfo::new(LfoShape::Saw, 48000.0, 0, 0.0);
-        let first = lfo.process(-5.0);
-        let second = lfo.process(-5.0);
+        let first = lfo.process(-5.0, 0.5);
+        let second = lfo.process(-5.0, 0.5);
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn lfo_pulse_honors_width_and_clamps() {
+        let mut lfo = Lfo::new(LfoShape::Pulse, 1000.0, 0, 0.0);
+        // Width 0.25: high for the first quarter cycle, low afterwards.
+        assert_eq!(lfo.process(0.0, 0.25), 1.0);
+        // Advance to phase 0.25 (skip ahead quickly).
+        lfo = Lfo::new(LfoShape::Pulse, 1000.0, 0, 0.25);
+        assert_eq!(lfo.process(0.0, 0.25), -1.0);
+        // Width is clamped into `0.01..=0.99`.
+        let mut narrow = Lfo::new(LfoShape::Pulse, 1000.0, 0, 0.0);
+        assert_eq!(narrow.process(0.0, -3.0), 1.0);
+        let mut wide = Lfo::new(LfoShape::Pulse, 1000.0, 0, 0.5);
+        assert_eq!(wide.process(0.0, 2.0), 1.0);
     }
 }

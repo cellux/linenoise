@@ -1171,6 +1171,7 @@ pub(crate) fn parse_lfo<'a>(
     let mut phase: Option<f64> = None;
     let mut sync: Option<LfoSync> = None;
     let mut seed: Option<i64> = None;
+    let mut pw: Option<f64> = None;
     for token in tokens {
         let (name, value) = token
             .split_once('=')
@@ -1211,6 +1212,16 @@ pub(crate) fn parse_lfo<'a>(
                     return Err(Error::at(line, "duplicate lfo parameter 'seed'"));
                 }
                 seed = Some(lfo_int_value(value, line)?);
+            }
+            "pw" => {
+                if pw.is_some() {
+                    return Err(Error::at(line, "duplicate lfo parameter 'pw'"));
+                }
+                let value = lfo_scalar_value(value, line)?;
+                if !value.is_finite() {
+                    return Err(Error::at(line, "lfo pw must be a finite number"));
+                }
+                pw = Some(value);
             }
             other => {
                 return Err(Error::at(
@@ -1262,6 +1273,7 @@ pub(crate) fn parse_lfo<'a>(
         phase,
         sync: sync.unwrap_or(LfoSync::Key),
         seed: seed.unwrap_or(0),
+        pw: pw.unwrap_or(0.5),
     })
 }
 

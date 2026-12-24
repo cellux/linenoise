@@ -2221,6 +2221,133 @@ fn block_lfo_rate_is_modulated() {
 }
 
 #[test]
+fn osc_square_is_a_pulse_alias() {
+    let pulse = render_ok("bpm=120 step=1b sr=8000\n: osc wave=pulse pitch=C4 pw=0.3 amp=0.5\n");
+    let square = render_ok("bpm=120 step=1b sr=8000\n: osc wave=square pitch=C4 pw=0.3 amp=0.5\n");
+    assert_eq!(pulse.samples, square.samples);
+}
+
+#[test]
+fn lfo_square_is_a_pulse_alias_in_both_interfaces() {
+    // Named signal declaration: `shape=square` and `shape=pulse` are identical.
+    let named_pulse = render_ok(
+        "bpm=120 step=1b sr=8000\n~l: lfo shape=pulse rate=2 pw=0.3\n: osc pitch=C4 amp=0.5 transpose=~l\n",
+    );
+    let named_square = render_ok(
+        "bpm=120 step=1b sr=8000\n~l: lfo shape=square rate=2 pw=0.3\n: osc pitch=C4 amp=0.5 transpose=~l\n",
+    );
+    assert_eq!(named_pulse.samples, named_square.samples);
+
+    // Stateful DSP block word: `shape=square` and `shape=pulse` are identical.
+    let block_pulse = render(
+        "sr=8000 ch=1 bpm=120 step=1b\nblk:\nlfo shape=pulse rate=2 pw=0.3\ngain level=$amp*0.3\n\n: blk pitch=C4 amp=1\n",
+    )
+    .unwrap();
+    let block_square = render(
+        "sr=8000 ch=1 bpm=120 step=1b\nblk:\nlfo shape=square rate=2 pw=0.3\ngain level=$amp*0.3\n\n: blk pitch=C4 amp=1\n",
+    )
+    .unwrap();
+    assert_eq!(block_pulse.samples, block_square.samples);
+}
+
+#[test]
+fn named_lfo_pulse_width_defaults_and_clamps() {
+    let base = "bpm=120 step=1b sr=8000\n~l: lfo shape=pulse rate=2 pw={pw}\n: osc pitch=C4 amp=0.5 transpose=~l*2\n";
+    let render_pw = |pw: &str| render_ok(&base.replace("{pw}", pw));
+
+    // An explicit out-of-range value clamps to the shared `0.01..=0.99` range.
+    assert_eq!(render_pw("-5").samples, render_pw("0.01").samples);
+    assert_eq!(render_pw("5").samples, render_pw("0.99").samples);
+    assert_ne!(render_pw("0.25").samples, render_pw("0.75").samples);
+
+    // `pw` is ignored for non-pulse shapes.
+    let sine =
+        "bpm=120 step=1b sr=8000\n~l: lfo shape=sine rate=2 pw={pw}\n: osc pitch=C4 amp=0.5 transpose=~l*2\n";
+    assert_eq!(
+        render_ok(&sine.replace("{pw}", "0.25")).samples,
+        render_ok(&sine.replace("{pw}", "0.75")).samples
+    );
+}
+
+#[test]
+fn named_lfo_pulse_width_matches_default_when_unspecified() {
+    let unspecified =
+        render_ok("bpm=120 step=1b sr=8000\n~l: lfo shape=pulse rate=2\n: osc pitch=C4 amp=0.5 transpose=~l*2\n");
+    let explicit =
+        render_ok("bpm=120 step=1b sr=8000\n~l: lfo shape=pulse rate=2 pw=0.5\n: osc pitch=C4 amp=0.5 transpose=~l*2\n");
+    assert_eq!(unspecified.samples, explicit.samples);
+}
+
+#[test]
+fn block_lfo_pulse_width_is_modulated_per_sample() {
+    let constant = render(
+        "sr=8000 ch=1 bpm=120 step=1b\nblk:\nlfo shape=pulse rate=4 pw=0.5\ngain level=$amp*0.3\n\n: blk pitch=C4 amp=1\n",
+    )
+    .unwrap();
+    let modulated = render(
+        "sr=8000 ch=1 bpm=120 step=1b\n~e: adsr attack=0.05s decay=0.05s sustain=0.5 release=0.05s\n\nblk:\nlfo shape=pulse rate=4 pw=0.5+~e*0.4\ngain level=$amp*0.3\n\n: blk pitch=C4 amp=1\n",
+    )
+    .unwrap();
+    assert_ne!(constant.samples, modulated.samples);
+    assert!(modulated
+        .samples
+        .iter()
+        .all(|s| s.is_finite() && s.abs() <= 0.3001));
+
+    // Pulse width is a no-op on the non-pulse shapes in the block interface too.
+    let saw_a = render(
+        "sr=8000 ch=1 bpm=120 step=1b\nblk:\nlfo shape=saw rate=4 pw=0.25\ngain level=$amp*0.3\n\n: blk pitch=C4 amp=1\n",
+    )
+    .unwrap();
+    let saw_b = render(
+        "sr=8000 ch=1 bpm=120 step=1b\nblk:\nlfo shape=saw rate=4 pw=0.75\ngain level=$amp*0.3\n\n: blk pitch=C4 amp=1\n",
+    )
+    .unwrap();
+    assert_eq!(saw_a.samples, saw_b.samples);
+}
+
+#[test]
+fn osc_bandlimit_defaults_validates_and_is_a_noop_when_unaffected() {
+    // Default equals an explicit `bandlimit=polyblep`.
+    let default = render_ok("bpm=120 step=1b sr=8000\n: osc wave=saw pitch=C4 amp=0.5\n");
+    let polyblep =
+        render_ok("bpm=120 step=1b sr=8000\n: osc wave=saw pitch=C4 amp=0.5 bandlimit=polyblep\n");
+    assert_eq!(default.samples, polyblep.samples);
+
+    // `none` is accepted and changes the band-limited shapes.
+    let none =
+        render_ok("bpm=120 step=1b sr=8000\n: osc wave=saw pitch=C4 amp=0.5 bandlimit=none\n");
+    assert_ne!(default.samples, none.samples);
+
+    // Harmless for waveforms whose output the setting cannot affect.
+    for wave in ["sine", "noise", "pink", "brown"] {
+        let limited = render_ok(&format!(
+            "bpm=120 step=1b sr=8000\n: osc wave={wave} pitch=C4 amp=0.5 seed=7 bandlimit=polyblep\n"
+        ));
+        let raw = render_ok(&format!(
+            "bpm=120 step=1b sr=8000\n: osc wave={wave} pitch=C4 amp=0.5 seed=7 bandlimit=none\n"
+        ));
+        assert_eq!(limited.samples, raw.samples, "{wave}");
+    }
+
+    // Unknown values are line-aware compile errors.
+    let err =
+        render("bpm=120 step=1b sr=8000\n\n: osc wave=saw pitch=C4 bandlimit=bogus\n").unwrap_err();
+    assert!(
+        err.message.contains("unknown oscillator bandlimit"),
+        "{}",
+        err.message
+    );
+    assert_eq!(err.line, Some(3));
+
+    // `bandlimit` is an `osc` option only; `lfo` rejects it.
+    let err =
+        render("bpm=120 step=1b sr=8000\nblk:\nlfo shape=sine rate=1 bandlimit=none\ngain level=$amp\n\n: blk pitch=C4 amp=0.5\n")
+            .unwrap_err();
+    assert!(err.message.contains("unknown parameter"), "{}", err.message);
+}
+
+#[test]
 fn slew_bypasses_at_zero_and_follow_stays_bounded() {
     let bypass = render(
         "sr=8000 ch=1 bpm=120 step=1b\nblk:\nosc pitch=$pitch\nslew rise=0s fall=0s\ngain level=$amp*0.3\n\n: blk pitch=C4 amp=1\n",

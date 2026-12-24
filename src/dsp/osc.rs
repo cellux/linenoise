@@ -1,5 +1,10 @@
-//! Band-limited oscillator with split detune, thru-zero FM, hard sync, PWM,
-//! and deterministic noise.
+//! Oscillator with split detune, thru-zero FM, hard sync, PWM, selectable
+//! band-limiting (`polyblep` or `none`), and deterministic noise.
+//!
+//! `saw`, `tri`, and `pulse` (`square` is an alias) share their ideal waveform
+//! definitions with the LFO shapes in [`crate::signal`]. At matching phase
+//! values, `bandlimit=none` agrees sample-for-sample with the stateless LFO
+//! evaluator.
 
 use crate::dsp::{
     collect_params, mod_or_default, pop_frame, BlockCtx, CompileCtx, DspProcessor, DspSpec,
@@ -7,6 +12,7 @@ use crate::dsp::{
 };
 use crate::error::{Error, Result};
 use crate::params::midi_to_freq;
+use crate::signal::{ideal_pulse, ideal_saw, ideal_sine, ideal_tri};
 use crate::util::{hash_unit, seed64, splitmix64, wrap_unit};
 
 /// Oscillator waveform.
@@ -22,16 +28,46 @@ pub enum OscWave {
 }
 
 impl OscWave {
-    /// Parse a waveform name.
+    /// Parse a waveform name. `square` is an alias of `pulse`.
     pub fn parse(name: &str) -> Option<OscWave> {
         match name {
             "sine" => Some(OscWave::Sine),
             "tri" => Some(OscWave::Tri),
             "saw" => Some(OscWave::Saw),
-            "pulse" => Some(OscWave::Pulse),
+            "pulse" | "square" => Some(OscWave::Pulse),
             "noise" => Some(OscWave::Noise),
             "pink" => Some(OscWave::Pink),
             "brown" => Some(OscWave::Brown),
+            _ => None,
+        }
+    }
+
+    /// True when the waveform is one of the shared ideal periodic shapes whose
+    /// output is affected by `bandlimit`.
+    fn is_periodic(self) -> bool {
+        matches!(self, OscWave::Saw | OscWave::Pulse | OscWave::Tri)
+    }
+}
+
+/// Selectable band-limiting mode for the oscillator's discontinuous shapes.
+///
+/// Only `saw`, `tri`, and `pulse` are affected; `sine` and the noise colors
+/// ignore the setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BandLimit {
+    /// PolyBLEP step correction for saw/pulse and PolyBLAMP slope correction
+    /// for triangle (the default).
+    PolyBlep,
+    /// Raw, uncorrected waveforms.
+    None,
+}
+
+impl BandLimit {
+    /// Parse a `bandlimit` value.
+    pub fn parse(name: &str) -> Option<BandLimit> {
+        match name {
+            "polyblep" => Some(BandLimit::PolyBlep),
+            "none" => Some(BandLimit::None),
             _ => None,
         }
     }
@@ -127,6 +163,7 @@ fn naive_tri(p: f64) -> f64 {
 #[derive(Debug, Clone)]
 pub struct Osc {
     wave: OscWave,
+    bandlimit: BandLimit,
     inv_sr: f64,
     phase_hi: f64,
     phase_lo: f64,
@@ -142,10 +179,17 @@ pub struct Osc {
 
 impl Osc {
     /// Create an oscillator with initial phase in cycles and a PRNG seed state.
-    pub fn new(wave: OscWave, sr: f64, initial_phase: f64, seed: u64) -> Self {
+    pub fn new(
+        wave: OscWave,
+        bandlimit: BandLimit,
+        sr: f64,
+        initial_phase: f64,
+        seed: u64,
+    ) -> Self {
         let phase = wrap_unit(initial_phase);
         Osc {
             wave,
+            bandlimit,
             inv_sr: 1.0 / sr,
             phase_hi: phase,
             phase_lo: phase,
@@ -294,9 +338,17 @@ impl Osc {
     #[inline(always)]
     fn wave_value(&self, p: f64, dt: f64, pw: f64) -> f64 {
         match self.wave {
-            OscWave::Sine => (std::f64::consts::TAU * p).sin(),
-            OscWave::Saw => 2.0 * p - 1.0 - poly_blep(p, dt),
+            OscWave::Sine => ideal_sine(p),
+            OscWave::Saw => {
+                if self.bandlimit == BandLimit::None {
+                    return ideal_saw(p);
+                }
+                ideal_saw(p) - poly_blep(p, dt)
+            }
             OscWave::Pulse => {
+                if self.bandlimit == BandLimit::None {
+                    return ideal_pulse(p, pw);
+                }
                 // Clamp pulse width per sub-oscillator whenever PolyBLEP is
                 // active (`0 < dt < 0.5`) so the two step residuals never
                 // overlap and overshoot `[-1, 1]`.
@@ -309,6 +361,9 @@ impl Osc {
                 base + poly_blep(p, dt) - poly_blep(wrap_unit(p - pw_eff), dt)
             }
             OscWave::Tri => {
+                if self.bandlimit == BandLimit::None {
+                    return ideal_tri(p);
+                }
                 // `poly_blamp` is positive near each corner: subtract at the
                 // +1 peak (`p = 0.25`, slope change `-8`) and add at the -1
                 // trough (`p = 0.75`, slope change `+8`) to round both corners.
@@ -377,33 +432,54 @@ impl Osc {
                 }
                 OscWave::Saw => {
                     for dst in out {
-                        let v = (2.0 * p - 1.0 - poly_blep(p, dt)) * amp;
+                        let raw = if self.bandlimit == BandLimit::None {
+                            ideal_saw(p)
+                        } else {
+                            ideal_saw(p) - poly_blep(p, dt)
+                        };
+                        let v = raw * amp;
                         *dst = [v, v];
                         p = wrap_unit(p + dt);
                     }
                 }
                 OscWave::Pulse => {
-                    let pw_eff = if dt > 0.0 && dt < 0.5 {
-                        pw.clamp(dt.max(0.01), (1.0 - dt).min(0.99))
+                    let pw_eff = if self.bandlimit == BandLimit::None {
+                        None
+                    } else if dt > 0.0 && dt < 0.5 {
+                        Some(pw.clamp(dt.max(0.01), (1.0 - dt).min(0.99)))
                     } else {
-                        pw.clamp(0.01, 0.99)
+                        Some(pw.clamp(0.01, 0.99))
                     };
                     for dst in out {
-                        let base = if p < pw_eff { 1.0 } else { -1.0 };
-                        let v =
-                            (base + poly_blep(p, dt) - poly_blep(wrap_unit(p - pw_eff), dt)) * amp;
+                        let raw = match pw_eff {
+                            None => ideal_pulse(p, pw),
+                            Some(pw_eff) => {
+                                let base = if p < pw_eff { 1.0 } else { -1.0 };
+                                base + poly_blep(p, dt) - poly_blep(wrap_unit(p - pw_eff), dt)
+                            }
+                        };
+                        let v = raw * amp;
                         *dst = [v, v];
                         p = wrap_unit(p + dt);
                     }
                 }
                 OscWave::Tri => {
-                    let slope_change = 8.0 * dt;
-                    for dst in out {
-                        let raw = naive_tri(p) - poly_blamp(wrap_unit(p - 0.25), dt) * slope_change
-                            + poly_blamp(wrap_unit(p - 0.75), dt) * slope_change;
-                        let v = raw.clamp(-1.0, 1.0) * amp;
-                        *dst = [v, v];
-                        p = wrap_unit(p + dt);
+                    if self.bandlimit == BandLimit::None {
+                        for dst in out {
+                            let v = ideal_tri(p) * amp;
+                            *dst = [v, v];
+                            p = wrap_unit(p + dt);
+                        }
+                    } else {
+                        let slope_change = 8.0 * dt;
+                        for dst in out {
+                            let raw = naive_tri(p)
+                                - poly_blamp(wrap_unit(p - 0.25), dt) * slope_change
+                                + poly_blamp(wrap_unit(p - 0.75), dt) * slope_change;
+                            let v = raw.clamp(-1.0, 1.0) * amp;
+                            *dst = [v, v];
+                            p = wrap_unit(p + dt);
+                        }
                     }
                 }
                 OscWave::Noise | OscWave::Pink | OscWave::Brown => unreachable!(),
@@ -428,6 +504,25 @@ impl Osc {
         let mut p_hi = self.phase_hi;
         let mut p_lo = self.phase_lo;
         let half_amp = 0.5 * amp;
+        // Uncorrected periodic waveforms: one shared ideal evaluator per
+        // sub-oscillator, independent of the PolyBLEP/PolyBLAMP branches below.
+        if self.bandlimit == BandLimit::None && self.wave.is_periodic() {
+            let ideal = |p: f64| match self.wave {
+                OscWave::Saw => ideal_saw(p),
+                OscWave::Pulse => ideal_pulse(p, pw),
+                OscWave::Tri => ideal_tri(p),
+                _ => unreachable!(),
+            };
+            for dst in out {
+                let v = (ideal(p_hi) + ideal(p_lo)) * half_amp;
+                *dst = [v, v];
+                p_hi = wrap_unit(p_hi + dt_hi);
+                p_lo = wrap_unit(p_lo + dt_lo);
+            }
+            self.phase_hi = p_hi;
+            self.phase_lo = p_lo;
+            return;
+        }
         match self.wave {
             OscWave::Sine => {
                 let (mut s_hi, mut c_hi) = (std::f64::consts::TAU * p_hi).sin_cos();
@@ -571,6 +666,7 @@ impl Osc {
 #[derive(Debug, Clone, Copy)]
 struct OscSpec {
     wave: OscWave,
+    bandlimit: BandLimit,
     /// Voice pitch in MIDI, or `None` when `freq` supplies Hz directly.
     pitch: Option<ModId>,
     /// Direct frequency in Hz, bypassing `midi_to_freq`.
@@ -627,6 +723,7 @@ impl DspSpec for OscSpec {
         let initial = (initial + ctx.phase_offset).rem_euclid(1.0);
         let state = Osc::new(
             self.wave,
+            self.bandlimit,
             ctx.sr,
             initial,
             seed64(
@@ -906,6 +1003,7 @@ pub fn compile(
         params,
         &[
             "wave",
+            "bandlimit",
             "pitch",
             "freq",
             "pw",
@@ -931,6 +1029,15 @@ pub fn compile(
                 .ok_or_else(|| Error::at(line, format!("unknown oscillator wave '{}'", expanded)))?
         }
         None => OscWave::Sine,
+    };
+    let bandlimit = match map.get("bandlimit") {
+        Some(value) => {
+            let expanded = ctx.expand_plain(value, line)?;
+            BandLimit::parse(&expanded).ok_or_else(|| {
+                Error::at(line, format!("unknown oscillator bandlimit '{}'", expanded))
+            })?
+        }
+        None => BandLimit::PolyBlep,
     };
     if map.contains_key("freq") && map.contains_key("pitch") {
         return Err(Error::at(
@@ -1005,6 +1112,7 @@ pub fn compile(
     let node_index = ctx.node_index();
     Ok(Box::new(OscSpec {
         wave,
+        bandlimit,
         pitch,
         freq,
         pw,
@@ -1027,9 +1135,20 @@ mod tests {
     use super::*;
 
     fn render(wave: OscWave, freq: f64, sr: f64, n: usize) -> Vec<f64> {
-        let mut osc = Osc::new(wave, sr, 0.0, 1234);
+        render_bl(wave, BandLimit::PolyBlep, freq, sr, 0.5, n)
+    }
+
+    fn render_bl(
+        wave: OscWave,
+        bandlimit: BandLimit,
+        freq: f64,
+        sr: f64,
+        pw: f64,
+        n: usize,
+    ) -> Vec<f64> {
+        let mut osc = Osc::new(wave, bandlimit, sr, 0.0, 1234);
         (0..n)
-            .map(|_| osc.process(freq, 0.0, 0.5, 0.0, 0.0, false, freq))
+            .map(|_| osc.process(freq, 0.0, pw, 0.0, 0.0, false, freq))
             .collect()
     }
 
@@ -1046,11 +1165,13 @@ mod tests {
         ] {
             for &freq in &[1.0, 55.0, 440.0, 5000.0, 20000.0] {
                 for &sr in &[8.0, 8000.0, 48000.0] {
-                    for value in render(wave, freq, sr, 500) {
-                        assert!(
-                            (-1.0001..=1.0001).contains(&value),
-                            "{wave:?} freq={freq} sr={sr}: {value}"
-                        );
+                    for bandlimit in [BandLimit::PolyBlep, BandLimit::None] {
+                        for value in render_bl(wave, bandlimit, freq, sr, 0.5, 500) {
+                            assert!(
+                                (-1.0001..=1.0001).contains(&value),
+                                "{wave:?} {bandlimit:?} freq={freq} sr={sr}: {value}"
+                            );
+                        }
                     }
                 }
             }
@@ -1061,7 +1182,7 @@ mod tests {
     fn sine_matches_a_reference() {
         let sr = 48000.0;
         let freq = 1000.0;
-        let mut osc = Osc::new(OscWave::Sine, sr, 0.0, 0);
+        let mut osc = Osc::new(OscWave::Sine, BandLimit::PolyBlep, sr, 0.0, 0);
         for step in 0..200 {
             let expected = (std::f64::consts::TAU * (step as f64 * freq / sr)).sin();
             let value = osc.process(freq, 0.0, 0.5, 0.0, 0.0, false, freq);
@@ -1075,8 +1196,8 @@ mod tests {
     #[test]
     fn detune_spreads_the_two_sub_oscillators() {
         let sr = 48000.0;
-        let mut plain = Osc::new(OscWave::Saw, sr, 0.0, 0);
-        let mut spread = Osc::new(OscWave::Saw, sr, 0.0, 0);
+        let mut plain = Osc::new(OscWave::Saw, BandLimit::PolyBlep, sr, 0.0, 0);
+        let mut spread = Osc::new(OscWave::Saw, BandLimit::PolyBlep, sr, 0.0, 0);
         let mut differs = false;
         for _ in 0..5000 {
             let a = plain.process(220.0, 0.0, 0.5, 0.0, 0.0, false, 220.0);
@@ -1122,7 +1243,7 @@ mod tests {
         let a = render(OscWave::Noise, 440.0, 48000.0, 64);
         let b = render(OscWave::Noise, 440.0, 48000.0, 64);
         assert_eq!(a, b);
-        let mut other = Osc::new(OscWave::Noise, 48000.0, 0.0, 99);
+        let mut other = Osc::new(OscWave::Noise, BandLimit::PolyBlep, 48000.0, 0.0, 99);
         let c: Vec<f64> = (0..64)
             .map(|_| other.process(440.0, 0.0, 0.5, 0.0, 0.0, false, 440.0))
             .collect();
@@ -1131,7 +1252,7 @@ mod tests {
 
     #[test]
     fn fm_and_sync_produce_bounded_output() {
-        let mut osc = Osc::new(OscWave::Saw, 48000.0, 0.0, 7);
+        let mut osc = Osc::new(OscWave::Saw, BandLimit::PolyBlep, 48000.0, 0.0, 7);
         for step in 0..2000 {
             let mod_mono = (step as f64 * 0.01).sin();
             let value = osc.process(440.0, 0.5, 0.5, 3.0, mod_mono, true, 660.0);
@@ -1141,11 +1262,11 @@ mod tests {
 
     #[test]
     fn tri_polyblamp_rounds_corners_instead_of_clipping() {
-        let mut osc = Osc::new(OscWave::Tri, 100.0, 0.25, 0);
+        let mut osc = Osc::new(OscWave::Tri, BandLimit::PolyBlep, 100.0, 0.25, 0);
         let peak = osc.process(5.0, 0.0, 0.5, 0.0, 0.0, false, 5.0);
         let expected = 1.0 - (8.0 / 3.0) * 0.05;
         assert!((peak - expected).abs() < 1e-9, "{peak} vs {expected}");
-        let mut osc = Osc::new(OscWave::Tri, 100.0, 0.75, 0);
+        let mut osc = Osc::new(OscWave::Tri, BandLimit::PolyBlep, 100.0, 0.75, 0);
         let trough = osc.process(5.0, 0.0, 0.5, 0.0, 0.0, false, 5.0);
         assert!(
             (trough + expected).abs() < 1e-9,
@@ -1155,10 +1276,155 @@ mod tests {
     }
 
     #[test]
+    fn square_is_a_pulse_alias_and_bandlimit_parses() {
+        assert_eq!(OscWave::parse("pulse"), Some(OscWave::Pulse));
+        assert_eq!(OscWave::parse("square"), Some(OscWave::Pulse));
+        assert_eq!(OscWave::parse("bogus"), None);
+        assert_eq!(BandLimit::parse("polyblep"), Some(BandLimit::PolyBlep));
+        assert_eq!(BandLimit::parse("none"), Some(BandLimit::None));
+        assert_eq!(BandLimit::parse("oversample"), None);
+    }
+
+    #[test]
+    fn bandlimit_is_a_noop_for_unaffected_waves() {
+        for wave in [OscWave::Sine, OscWave::Noise, OscWave::Pink, OscWave::Brown] {
+            let limited = render_bl(wave, BandLimit::PolyBlep, 440.0, 48000.0, 0.5, 256);
+            let raw = render_bl(wave, BandLimit::None, 440.0, 48000.0, 0.5, 256);
+            assert_eq!(limited, raw, "{wave:?}");
+        }
+    }
+
+    #[test]
+    fn ideal_shapes_match_the_shared_lfo_evaluator() {
+        use crate::dsp::lfo::Lfo;
+        use crate::signal::LfoShape;
+        // A low frequency over a short span keeps total phase below one cycle,
+        // so the two accumulators never straddle a wrap or pulse edge and can be
+        // compared directly. `pw` is chosen so no sample lands exactly on it.
+        let (sr, freq, pw, n) = (48000.0, 100.0, 0.31, 200);
+        for (wave, shape) in [
+            (OscWave::Sine, LfoShape::Sine),
+            (OscWave::Tri, LfoShape::Tri),
+            (OscWave::Saw, LfoShape::Saw),
+            (OscWave::Pulse, LfoShape::Pulse),
+        ] {
+            let mut osc = Osc::new(wave, BandLimit::None, sr, 0.0, 0);
+            let mut lfo = Lfo::new(shape, sr, 0, 0.0);
+            for step in 0..n {
+                let a = osc.process(freq, 0.0, pw, 0.0, 0.0, false, freq);
+                let b = lfo.process(freq, pw);
+                assert!(
+                    (a - b).abs() < 1e-9,
+                    "{wave:?} step={step}: osc={a} lfo={b}"
+                );
+            }
+        }
+    }
+
+    /// Naive DFT power for bins `0..=len/2` of `samples`; every requested bin
+    /// lands coherently when `f0 * len / sr` is an integer, so a rectangular
+    /// window produces exact line spectra with no inter-bin leakage.
+    fn dft_power_spectrum(samples: &[f64]) -> Vec<f64> {
+        let n = samples.len();
+        let mut out = vec![0.0; n / 2 + 1];
+        for (k, dst) in out.iter_mut().enumerate() {
+            let w = std::f64::consts::TAU * k as f64 / n as f64;
+            let (mut re, mut im) = (0.0, 0.0);
+            for (i, &x) in samples.iter().enumerate() {
+                let a = w * i as f64;
+                re += x * a.cos();
+                im -= x * a.sin();
+            }
+            *dst = (re * re + im * im) / (n as f64 * n as f64);
+        }
+        out
+    }
+
+    /// Total power in bins that are not within one bin of a true `k * f0`
+    /// harmonic (i.e. alias energy) for a coherently-windowed render.
+    fn alias_energy(samples: &[f64], f0: f64, sr: f64) -> f64 {
+        let n = samples.len();
+        let bin_hz = sr / n as f64;
+        let power = dft_power_spectrum(samples);
+        let nyquist_bin = n / 2;
+        let mut harmonic = vec![false; power.len()];
+        let mut k = 1.0;
+        while k * f0 < sr / 2.0 {
+            let bin = (k * f0 / bin_hz).round() as usize;
+            if bin <= nyquist_bin {
+                harmonic[bin] = true;
+                if bin > 0 {
+                    harmonic[bin - 1] = true;
+                }
+                if bin < nyquist_bin {
+                    harmonic[bin + 1] = true;
+                }
+            }
+            k += 1.0;
+        }
+        power
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i > 0 && *i <= nyquist_bin && !harmonic[*i])
+            .map(|(_, &v)| v)
+            .sum()
+    }
+
+    #[test]
+    fn bandlimit_reduces_alias_energy() {
+        // 5000 Hz at 48 kHz: `n = 2400` samples covers exactly 250 cycles, so
+        // every harmonic and every folded image lands on a DFT bin with no
+        // leakage. `saw` and `pulse` follow a 1/k envelope and alias heavily;
+        // `tri` rolls off as 1/k^2, so it has far less alias energy to begin
+        // with and its 2-point PolyBLAMP correction removes it more modestly.
+        let (sr, freq, n) = (48000.0, 5000.0, 2400);
+        for wave in [OscWave::Saw, OscWave::Tri, OscWave::Pulse] {
+            let raw = render_bl(wave, BandLimit::None, freq, sr, 0.5, n);
+            let limited = render_bl(wave, BandLimit::PolyBlep, freq, sr, 0.5, n);
+            let raw_energy = alias_energy(&raw, freq, sr);
+            let limited_energy = alias_energy(&limited, freq, sr);
+            assert!(
+                raw_energy > 1e-7,
+                "{wave:?}: no alias energy to reduce ({raw_energy})"
+            );
+            // Saw and pulse should lose almost all alias energy; triangle, whose
+            // alias content is already small, must at least halve.
+            let (bound, name) = match wave {
+                OscWave::Tri => (0.5, "halve"),
+                _ => (0.1, "reduce by 10x"),
+            };
+            assert!(
+                limited_energy < bound * raw_energy,
+                "{wave:?}: alias energy should {name} \
+                 ({limited_energy} vs {raw_energy})"
+            );
+        }
+    }
+
+    #[test]
+    fn raw_detuned_static_block_matches_sample_path() {
+        for wave in [OscWave::Saw, OscWave::Tri, OscWave::Pulse] {
+            for &freq in &[5000.0, 8100.0, 20000.0] {
+                let mut block = Osc::new(wave, BandLimit::None, 8000.0, 0.125, 9);
+                let mut scalar = block.clone();
+                let mut out = [[0.0; 2]; 64];
+                block.process_static_block(&mut out, freq, 24.0, 0.25, 1.0);
+                for (i, frame) in out.iter().enumerate() {
+                    let expected = scalar.process(freq, 24.0, 0.25, 0.0, 0.0, false, 0.0);
+                    assert!(
+                        (frame[0] - expected).abs() < 1e-12 && frame[1] == frame[0],
+                        "{wave:?} freq={freq} sample={i}: frame={frame:?}, expected={expected}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn pulse_pw_clamp_stays_in_range_near_nyquist() {
         let sr = 1000.0;
         for &freq in &[450.0, 492.0, 498.0, 500.0] {
-            let mut osc = Osc::new(OscWave::Pulse, sr, 0.0, 0);
+            let mut osc = Osc::new(OscWave::Pulse, BandLimit::PolyBlep, sr, 0.0, 0);
             for _ in 0..200 {
                 let v = osc.process(freq, 0.5, 0.01, 0.0, 0.0, false, freq);
                 assert!(
