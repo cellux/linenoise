@@ -1,0 +1,270 @@
+# Honky-tonk piano  /  Last Nickel
+#
+# Copy either piano and the envelopes directly above it. For the room sound,
+# copy both buses and append >>@saloon to the part.
+#   : honky_tonk_piano_simple pitch=G2,D3 dur=0.6b amp=0.22 vel=0.75
+#   : honky_tonk_piano pitch=B4,D5 dur=1b amp=0.19 tack=0.82 detune=0.16
+#
+# Control    Range   Default   Both pianos
+# vel        0..1      0.76    Stroke weight, from silence to a hard accent
+# tone       0..1      0.60    Warm to bright, including the ringing wire
+# tack       0..1      0.64    Metal tip against the string and key clatter
+# detune     0..0.3    0.14    Distance below the main string in semitones
+# pan       -1..1      0       Stereo placement
+#                              Full piano only
+# body       0..1      0.58    Depth of the bass and wooden knock
+# width      0..1      0.72    Separation of the strings and keyboard spread
+#
+# The second course in 003 Honky-Tonk sits 14 cents below the first.
+# Keep that interval but bring the lead string back up to concert pitch.
+# Short gates for choked chords, overlapping gates for the pedal.
+
+sr=48000 ch=2 bpm=132 step=1/2b root=G4 scale=major
+
+# Sketch piano ------------------------------------------------------------
+
+~hts.low:  adsr attack=15ms hold=16ms decay=3.85s:exp sustain=0 release=330ms:exp
+~hts.high: adsr attack=5ms hold=9ms decay=1.65s:exp sustain=0 release=235ms:exp
+~hts.top:  adsr attack=3ms hold=4ms decay=340ms:exp sustain=0 release=185ms:exp
+~hts.tip:  env attack=2ms hold=6ms decay=220ms:exp
+~hts.key:  env attack=1ms decay=38ms:exp
+
+honky_tonk_piano_simple:
+v=(${vel=0.76})
+d=(${detune=0.14})
+t=(${tack=0.64})
+bright=(0.22+0.62*${tone=0.60}+0.69*$v*$v)
+x=(($pitch-34)/20)
+bass=(1/(1+$x*$x*$x*$x))
+y=(($pitch-40)/43)
+ring=(1/(1+$y*$y*$y*$y*$y*$y*$y*$y))
+# Let the octave beat twice as fast as the root. A little of the main
+# string carries through the dips when the two strings go out of phase.
+osc pitch=$pitch phase=0.19 amp=0.86
+osc pitch=$pitch-$d phase=0.14 amp=0.39
+add | gain level=1-0.75*$bass
+osc pitch=$pitch+12.016-0.5*$d detune=$d phase=0.66 amp=0.11+0.33*$ring+0.81*$bass+0.43/(1+($pitch-60)*($pitch-60)/33)
+add
+osc pitch=$pitch+19.05 phase=0.83 amp=(0.038+0.81*$bass*$bass)*$bright
+add
+osc wave=pulse pitch=$pitch+0.08 pw=0.11 phase=0.32
+filter type=hp12 freq=1190 track=1 q=0.92
+gain level=(0.10*$ring+1.06*$bass)*$bright*(0.62+1.6*$t*~hts.tip)
+add
+filter type=hp12 freq=83 q=0.82
+filter type=lp12 freq=(1910+2900*~hts.tip)*$bright track=0.38 q=0.74
+~hts.top
+~hts.high
+mix balance=$ring
+~hts.low
+mix balance=$bass
+mul
+gain level=1+(0.68-0.52*$ring)*~hts.tip
+osc wave=noise seed=29 | filter type=bp12 freq=2780*$bright q=1.5
+gain level=$t*(0.45+$v)*~hts.key
+add
+gain level=$amp*$v*(0.11+0.54*$v)*(1-0.34*$bass)
+pan pos=${pan=0}
+
+# Full piano --------------------------------------------------------------
+
+~ht.bass:   adsr attack=23ms:s hold=28ms decay=7.6s:exp sustain=0 release=460ms:exp
+~ht.middle: adsr attack=28ms:s hold=15ms decay=3.25s:exp sustain=0 release=385ms:exp
+~ht.high:   adsr attack=6ms hold=9ms decay=1.55s:exp sustain=0 release=320ms:exp
+~ht.top:    adsr attack=3ms hold=3ms decay=285ms:exp sustain=0 release=205ms:exp
+~ht.wire:   env attack=4ms hold=12ms decay=1.25s:exp
+~ht.flash:  env attack=2ms hold=5ms decay=275ms:exp
+~ht.metal:  env attack=1ms decay=34ms:exp
+~ht.wood:   env attack=2ms decay=145ms:exp
+
+honky_tonk_piano:
+v=(${vel=0.76})
+d=(${detune=0.14})
+t=(${tack=0.64})
+board=(${body=0.58})
+space=(${width=0.72})
+force=($v*$v)
+light=(0.16+0.57*${tone=0.60}+0.87*$force)
+edge=($light*(0.26+0.53*$t+0.69*$force))
+# The wound strings project through modes 3-8. Around middle C the
+# octave takes the lead, then recedes under the treble fundamental.
+x=(($pitch-30)/15)
+bass=(1/(1+$x*$x*$x*$x))
+deep=(1/(1+($pitch-22)*($pitch-22)/43))
+y=(($pitch-40)/15)
+low=(1/(1+$y*$y*$y*$y))
+octave=(1/(1+($pitch-60)*($pitch-60)/19))
+z=(($pitch-47)/30)
+middle=(1/(1+$z*$z*$z*$z*$z*$z))
+r=(($pitch-39)/42)
+stiff=(0.0015+0.018*$r*$r*$r*$r)
+key=($pitch+0.028*$r*$r*$r)
+two=($key+12+3*$stiff)
+three=($key+19.01955+8*$stiff)
+# A quieter flat string and a slightly sharp one flank the lead.
+# Reverse the stereo positions at the octave to keep the attack centred.
+osc pitch=$key phase=0.16 amp=0.78
+osc pitch=$key-$d phase=0.12 amp=0.82
+osc pitch=$key+0.21*$d phase=0.28 amp=0.45
+lr.merge | add
+gain level=(1-0.97*$bass)*(1-(0.26+0.42*$force)*$octave-0.17*$low)
+osc pitch=$two phase=0.61 amp=0.73
+osc pitch=$two+0.26*$d phase=0.76 amp=0.51
+osc pitch=$two-$d phase=0.58 amp=0.86
+lr.merge | add
+gain level=(0.059+0.44*$middle+0.52*$low+0.45*$octave-0.26*$deep)*(0.58+0.42*$light)
+gain level=0.72+0.28*~ht.wire
+add
+osc pitch=$three phase=0.87
+osc pitch=$three-$d phase=0.74 amp=0.45
+add | gain level=(0.012+0.076*$middle+0.10*$low+0.93*$bass-0.53*$deep-0.086*$octave)*(0.65+0.35*$light)
+add
+# Stretched wire modes. Leave a notch at the ninth harmonic where
+# the hammer strikes, then bring back the bright band just above it.
+osc pitch=$key+24+15*$stiff phase=0.37 amp=0.006+0.043*$middle+0.044*$low+0.56*$bass-0.040*$octave
+osc pitch=$key+27.863+24*$stiff phase=0.02 detune=$d amp=0.018+0.062*$middle+0.24*$bass+0.74*$deep
+add
+osc pitch=$key+31.02+35*$stiff phase=0.55 amp=0.047*$middle+0.24*$bass+0.28*$deep
+add
+osc pitch=$key+33.688+48*$stiff phase=0.87 detune=0.79*$d amp=0.040*$middle+0.095*$low+0.61*$deep
+add
+osc pitch=$key+36+63*$stiff phase=0.47 amp=0.024*$middle+0.14*$bass+0.29*$deep
+add | gain level=$light*(0.42+0.35*~ht.wire+0.36*$t*~ht.flash)
+add
+# Bright upper modes on the winding, still audible on soft low notes.
+osc pitch=$key+39.863+99*$stiff phase=0.93 amp=0.25
+osc pitch=$key+41.513+120*$stiff phase=0.38 detune=$d amp=0.29
+add
+osc pitch=$key+43.02+143*$stiff phase=0.65 amp=0.31
+add | gain level=$bass*$bass*$light*(0.82+0.38*~ht.wire)
+add
+osc wave=pulse pitch=$key+0.26 pw=0.109 phase=0.17
+osc wave=pulse pitch=$key+0.26-$d pw=0.113 phase=0.21
+lr.merge | filter type=hp12 freq=2670 track=1 q=0.91
+filter type=ap12 freq=1620 track=0.47 q=1.15
+filter type=lp12 freq=3080*$light q=0.72
+gain level=(0.12*$middle+0.36*$low+1.67*$bass)*$edge*(0.55+0.50*~ht.wire+0.85*~ht.flash)
+add
+filter type=hp12 freq=116-56*$board q=0.78
+eq type=peak freq=148 q=1.5 gain=0.92+0.48*$board
+filter type=lp12 freq=(2740+2330*~ht.flash)*(0.38+0.62*$light) track=0.29 q=0.75
+# The short treble strings lose their initial energy very quickly.
+a=(($pitch-42)/40)
+ring=(1/(1+$a*$a*$a*$a*$a*$a*$a*$a))
+~ht.top
+~ht.high
+mix balance=$ring
+~ht.middle
+mix balance=$middle
+~ht.bass
+mix balance=$bass*(0.93-0.32*$force)
+mul
+gain level=1+(0.06+0.10*$edge+0.88*(1-$middle))*~ht.flash
+# Two contacts. The metal tip sets off a brief pitched rattle while
+# the wooden action gives a lower, nearly fixed knock.
+osc wave=noise seed=19
+osc wave=noise seed=71
+lr.merge | filter type=bp12 freq=3150*$light track=0.24 q=1.6
+gain level=~ht.metal
+comb pitch=$key+0.32 max=40ms feedback=0.76 damp=0.23
+gain level=3.40*$middle*$edge*$t*$v*~ht.flash
+osc wave=noise seed=31 | filter type=bp12 freq=470 track=0.18 q=2.2
+gain level=(0.26+0.62*$board)*~ht.wood
+add | filter type=lp12 freq=5900 q=0.76
+add
+width amount=1.54*$space
+balance=((1-0.12*$low-0.30*$bass-0.23*$deep)/(1+0.32*$edge*$bass))
+gain level=$amp*$v*(0.095+0.49*$v)*$balance
+pan pos=${pan=0}+$space*($pitch-60)*0.007
+
+# Optional saloon acoustics -----------------------------------------------
+
+@saloon: tail=2s
+diffuse size=0.25 decay=0.25 mix=0.12
+reverb type=dattorro decay=1.08s predelay=12ms size=0.78 damp=0.57 width=0.91 mix=0.15
+
+@master:
+dcblock freq=22
+width amount=1 bass.mono=115
+gain level=7.3db
+limit ceiling=-1db release=62ms
+
+# Last Nickel — a four-bar dare, an answer and a twelve-bar blues in G.
+# The bass stays on the beat. Swing the treble and lean on the short notes.
+&shuffle: [0.62b 0.38b]
+&touch: [0.49b 0.27b 0.38b 0.32b 0.74b 0.26b 0.51b 0.31b]
+&stride: [0.69b 0.31b 0.65b 0.34b]
+&weight: [0.79 0.64 0.73 0.66]
+
+# Call. Scoop up from the blue third and leave a beat for the reply.
+&call: [D5 . . Bb4 B4 . G4 D4 | E4 G4 . A4 Bb4 B4 D5 . | \
+        E5 . D5 B4 . G4 A4 Bb4 | A4 . D4 . F#4 . . .]
+&hit: [0.88 0 0 0.63 0.84 0 0.76 0.59 | 0.74 0.68 0 0.62 0.73 0.66 0.88 0 | \
+       0.91 0 0.77 0.67 0 0.62 0.75 0.67 | 0.84 0 0.62 0 0.72 0 0 0]
+&oom: [G2 B3,D4 D3 B3,E4 | C3 Bb3,E4 G2 Bb3,E4 | G2 B3,E4 E2 G#3,D4 | A2 G3,C#4 D3 C4,F#4]
+: honky_tonk_piano_simple pitch=&oom step=1b dur=&stride amp=0.24 vel=&weight tone=0.48 pan=-0.19 >>@saloon
+: honky_tonk_piano_simple pitch=&call step=&shuffle dur=&touch amp=0.34 vel=&hit pan=-0.12 >>@saloon
+
+# Answer. Repeat the first bar, then widen the tune into sixths.
+&answer: [D5 . . Bb4 B4 . G4 D4 | E4 G4 . A4 C5 D5 E5 G5 | \
+          B4,G5 . A4,F#5 . G4,E5 . F4,D5 . | E4,C5 A4 F#4 D4 . D5 C5 A4]
+&hit: [0.88 0 0 0.63 0.84 0 0.76 0.59 | 0.74 0.68 0 0.62 0.73 0.71 0.82 0.76 | \
+       0.82 0 0.72 0 0.78 0 0.72 0 | 0.79 0.72 0.65 0.63 0 0.87 0.76 0.71]
+&oom: [G2 B3,D4 D3 B3,E4 | C3 Bb3,E4 G2 Bb3,E4 | G2 B3,D4 E2 G#3,D4 | A2 C#4,G4 D2 F#3,C4]
+: honky_tonk_piano pitch=&oom step=1b dur=&stride amp=0.26 vel=&weight tone=0.48 pan=0.07 >>@saloon
+: honky_tonk_piano pitch=&answer step=&shuffle dur=&touch amp=0.35 vel=&hit pan=0.12 >>@saloon
+
+# Duet, bars 1–4. A walking shuffle underneath the split hook.
+bpm=135
+&walk: [G2 D3 E3 F3 | C3 G2 A2 Bb2 | B2 D3 E3 D3 | G2 A2 Bb2 B2]
+&chop: [. B3,D4 . B3,E4 . B3,F4 . B3,E4 | . Bb3,E4 . A3,E4 . Bb3,E4 . C4,E4 | \
+        . B3,D4 . B3,E4 . B3,D4 . A3,C4 | . G3,B3 . A3,C4 . Bb3,Db4 . B3,D4]
+&lead: [G4 . . Bb4 B4 . D5 . | . C5 E5 . G5 . . . | \
+        D5 . . Bb4 B4 . G4 D4 | F4 G4 A4 Bb4 B4 D5 F5 .]
+&hit: [0.83 0 0 0.67 0.83 0 0.86 0 | 0 0.68 0.78 0 0.94 0 0 0 | \
+       0.92 0 0 0.71 0.85 0 0.75 0.61 | 0.69 0.63 0.74 0.67 0.78 0.76 0.92 0]
+: honky_tonk_piano_simple pitch=&walk step=1b dur=0.86b amp=0.27 vel=&weight tone=0.51 pan=-0.24 >>@saloon
+: honky_tonk_piano_simple pitch=&chop step=&shuffle dur=0.24b amp=0.20 vel=0.66 tack=0.77 pan=-0.32 >>@saloon
+: honky_tonk_piano pitch=&lead step=&shuffle dur=&touch amp=0.36 vel=&hit tack=0.76 detune=0.17 pan=0.15 >>@saloon
+
+# Bars 5–8. Drop the dynamics. The low piano takes the tune through
+# C7, C# diminished, G over D and E7. The high one answers in the gaps.
+bpm=131
+&low: [C2 Bb3,E4 G2 Bb3,E4 | C#2 Bb3,E4 G2 E3,Bb3 | D2 G3,B3 A2 G3,B3 | E2 G#3,D4 B2 G#3,D4]
+&line: [E4 G4 Bb4 . . . G4 E4 | G4 Bb4 C#5 . . . Bb4 G4 | \
+        B4 . . A4 G4 . D4 . | E4 G4 G#4 B4 D5 . . .]
+&reply: [. . . . G5 E5 . . | . . . . Bb5 G5 . . | \
+         . D5 B4 . . . . . | . . . . . E5 D5 B4]
+&hit: [0.69 0.63 0.78 0 0 0 0.65 0.57 | 0.71 0.65 0.80 0 0 0 0.64 0.57 | \
+       0.77 0 0 0.64 0.71 0 0.59 0 | 0.68 0.60 0.78 0.67 0.83 0 0 0]
+: honky_tonk_piano pitch=&low step=1b dur=&stride amp=0.24 vel=&weight tone=0.41 body=0.76 pan=0.04 >>@saloon
+: honky_tonk_piano pitch=&line step=&shuffle dur=0.61b amp=0.31 vel=&hit tack=0.38 detune=0.11 pan=0.14 >>@saloon
+: honky_tonk_piano_simple pitch=&reply step=&shuffle dur=0.3b amp=0.32 vel=0.73 tone=0.71 pan=-0.29 >>@saloon
+
+# Bars 9–12. Pass a triplet run across the keyboards in the turnaround.
+bpm=138 step=1/3b
+&climb: [A3 C4 C#4 E4 G4 A4 . . . . . . | D4 F4 F#4 A4 C5 D5 . . . . . . | \
+         G3 B3 D4 E4 G4 B4 . . . . . . | A3 C#4 E4 G4 A4 C#5 . . . . . .]
+&fall: [. . . . . . C#5 E5 G5 E5 C#5 A4 | . . . . . . F#5 A5 C6 A5 F#5 D5 | \
+        . . . . . . D6 B5 G5 E5 D5 B4 | . . . . . . D5 F#5 A5 C6 A5 F#5]
+&push: [0.83 0.65 0.69 0.78 0.72 0.81 0 0 0 0 0 0]
+&pull: [0 0 0 0 0 0 0.86 0.78 0.97 0.85 0.77 0.72]
+&bass: [A1,A2 . E2 G2 | D2,D3 . A2 C3 | G1,G2 . E2 B2 | A1,A2 . D2 .]
+: honky_tonk_piano pitch=&bass step=1b dur=0.85b amp=0.23 vel=0.82 body=0.72 pan=0.04 >>@saloon
+: honky_tonk_piano_simple pitch=&climb dur=0.42b amp=0.32 vel=&push tone=0.69 pan=-0.26 >>@saloon
+: honky_tonk_piano pitch=&fall dur=0.44b amp=0.35 vel=&pull tone=0.72 tack=0.83 width=0.82 pan=0.12 >>@saloon
+
+# Tag. Stop on the downbeats, trade the blue third one last time, then
+# let both pianos ring out on G6.
+bpm=132 step=1/2b
+&stop: [G2,B3,F4 . . . . . . . | C2,Bb3,E4 . . . . . . . | \
+        G2,B3,D4 . E2,G#3,D4 . A2,G3,C#4 . D2,F#3,C4 .]
+&one: [D5 . . Bb4 B4 . G4 D4 | . . . . . . . . | B4 . . . C#5 . . .]
+&two: [. . . . . . . . | G5 . . Eb5 E5 . C5 G4 | . . D5 . . . D5 F#5]
+: honky_tonk_piano pitch=&stop dur=0.36b amp=0.23 vel=0.80 pan=0.06 >>@saloon
+: honky_tonk_piano_simple pitch=&one step=&shuffle dur=&touch amp=0.32 vel=0.80 pan=-0.24 >>@saloon
+: honky_tonk_piano pitch=&two step=&shuffle dur=&touch amp=0.34 vel=0.82 pan=0.16 >>@saloon
+
+bpm=114
+: honky_tonk_piano_simple pitch=G3,B3,E4 dur=2.2b amp=0.22 vel=0.76 pan=-0.24 >>@saloon
+: honky_tonk_piano pitch=G1,G2,D5,G5 dur=3b amp=0.24 vel=0.84 tone=0.58 pan=0.12 >>@saloon
