@@ -1,0 +1,255 @@
+# Bright Clavinet  /  Pocket Change
+#
+# Copy either instrument and the signals immediately above it. For the
+# small stage amp copy @amp too and append >>@amp to a part.
+#   : clavinet_simple pitch=E2 dur=0.33b amp=0.25 vel=0.83
+#   : clavinet pitch=G#3,D4,F#4 dur=0.18b amp=0.15 vel=0.74 pickup=0.76
+#
+# Control    Range   Default   Both instruments
+# vel        0..1      0.74    Touch, from silence through the bright layer
+# tone       0..1      0.58    Warm to bright, opens the top of the pluck
+# pickup     0..1      0.55    Round neck sound to wiry bridge bite
+# snap       0..1      0.60    Tangent striking the string
+# mute       0..1      1       Open release to a tight stop at key-up
+# pan       -1..1      0       Stereo placement
+#                              Full instrument only
+# drive      0..1      0.36    Pickup saturation on hard strokes
+#
+# Set mute=0 for the long release of 007_Brite Clav. For funk, leave
+# mute up and vary dur from clipped sixteenths to ringing accents.
+
+sr=48000 ch=2 bpm=102 step=1/4b root=E3 scale=mixolydian
+
+# Sketch Clavinet --------------------------------------------------------
+
+~cvs.low:  adsr attack=3ms hold=36ms decay=6.36s:exp sustain=0 release=990ms:exp
+~cvs.high: adsr attack=5ms hold=78ms decay=1.45s:exp sustain=0 release=925ms:exp
+~cvs.top:  adsr attack=7ms hold=92ms decay=745ms:exp sustain=0 release=880ms:exp
+~cvs.buzz: adsr attack=2ms hold=34ms decay=2.56s:exp sustain=0 release=470ms:exp
+~cvs.stop: adsr attack=0ms decay=0ms sustain=1 release=64ms:exp
+
+clavinet_simple:
+v=(${vel=0.74})
+p=(${pickup=0.55})
+s=(${snap=0.60})
+m=(${mute=1})
+light=(0.39+0.78*${tone=0.58}+0.21*$v)
+x=(($pitch-36)/27)
+low=(1/(1+$x*$x*$x*$x*$x*$x))
+# The octave and third speak louder than the fundamental.
+osc pitch=$pitch phase=0.02 amp=0.90-0.49*$low-0.28*$p
+osc pitch=$pitch+12 phase=0.44
+add
+osc pitch=$pitch+19.02 phase=0.08 amp=0.41+0.47*$low+0.21*$p
+add
+osc pitch=$pitch+24 phase=0.64 amp=0.10+0.64*$low
+add
+# Widen the gap between the strong bands of the long strings.
+bass=(1/(1+($pitch-38)*($pitch-38)/124))
+osc wave=pulse pitch=$pitch+0.02 pw=0.166-0.063*$bass phase=0.36
+filter type=hp24 freq=1590+1350*$bass track=0.91 q=0.83
+filter type=lp12 freq=(2300+5100*$v)*$light q=0.78
+gain level=$light*(0.52+1.09*$p+1.14*$bass)*(0.19+0.56*$bass+(0.69+1.24*$s)*~cvs.buzz)
+add
+distort type=soft drive=0.009*$bass cutoff=11700
+dup | gain level=~cvs.low
+over | gain level=~cvs.high
+mix balance=($pitch-66)/24+0.27*(1-$v)*(1-$bass)
+swap | gain level=~cvs.top
+mix balance=($pitch-86)/12
+gain level=$amp*$v*$v*(0.88-0.26*$low)*(1-$m+$m*~cvs.stop)
+pan pos=${pan=0}
+
+# Full Clavinet ----------------------------------------------------------
+
+~cv.long:   adsr attack=3ms hold=46ms decay=7.6s:exp sustain=0 release=990ms:exp
+~cv.short:  adsr attack=5ms hold=51ms decay=4.18s:exp sustain=0 release=960ms:exp
+~cv.top:    adsr attack=8ms hold=172ms decay=1.52s:exp sustain=0 release=905ms:exp
+~cv.tip:    adsr attack=9ms hold=105ms decay=697ms:exp sustain=0 release=880ms:exp
+~cv.ring:   adsr attack=2ms hold=32ms decay=4.25s:exp sustain=0 release=710ms:exp
+~cv.wire:   adsr attack=2ms hold=48ms decay=1.95s:exp sustain=0 release=490ms:exp
+~cv.shine:  adsr attack=1ms hold=111ms decay=1.36s:exp sustain=0 release=430ms:exp
+~cv.bloom:  env attack=92ms:s decay=580ms:exp
+~cv.snap:   env attack=1ms hold=3ms decay=95ms:exp
+~cv.stop:   adsr attack=0ms decay=0ms sustain=1 release=67ms:exp
+~cv.lift:   adsr attack=0ms decay=0ms sustain=1 release=9ms:exp
+
+clavinet:
+v=(${vel=0.74})
+p=(${pickup=0.55})
+s=(${snap=0.60})
+m=(${mute=1})
+d=(${drive=0.36})
+light=(0.42+0.84*${tone=0.58}+0.15*$v)
+# Crossfade the two velocity layers around MIDI 64. On a soft stroke
+# the string starts a few cents sharp and settles against the tangent.
+r=($v/0.50)
+u=($r*$r*$r*$r)
+hard=($u*$u*$u/(1+$u*$u*$u))
+key=($pitch+0.004+(0.012+0.069*(1-$hard))*~cv.wire)
+x=(($pitch-34)/17)
+bass=(1/(1+$x*$x*$x*$x*$x*$x*$x*$x))
+y=(($pitch-41)/22)
+mid=(1/(1+$y*$y*$y*$y*$y*$y*$y*$y*$y*$y))
+z=(($pitch-44)/32)
+ring=(1/(1+$z*$z*$z*$z*$z*$z*$z*$z*$z*$z))
+deep=(1/(1+($pitch-34)*($pitch-34)/29))
+# First five modes. Keep the low fundamentals light and let the fourth
+# drop away above middle C. The upper modes fade first.
+osc pitch=$key amp=(0.75-0.16*$mid-0.32*$bass-0.14*$deep)*(1.36-0.64*$p)
+osc pitch=$key+12 phase=0.43 amp=(0.98-0.12*$bass)*($ring+(1-$ring)*~cv.shine)
+add
+osc pitch=$key+19.01955 phase=0.025 amp=0.53+0.39*$mid+0.08*$bass
+osc pitch=$key+24 phase=0.61 amp=0.081+0.44*$mid+0.17*$bass+0.31*$deep
+add
+osc pitch=$key+27.863 phase=0.28 amp=0.21-0.13*$mid+0.27*$bass+0.13*$deep
+add | gain level=(0.66+0.59*$p)*$light
+gain level=0.83+0.20*~cv.ring
+gain level=$ring+(1-$ring)*~cv.shine
+add
+# Moving the pickup shifts the cancellations between the lower group
+# and the narrow band around harmonics eight through fourteen.
+osc wave=pulse pitch=$key+0.009 pw=0.17-0.063*$bass+0.027*(0.55-$p) phase=0.35
+filter type=hp24 freq=1650+1210*$bass track=1 q=0.93
+filter type=ap12 freq=1830 track=0.63 q=1.31
+filter type=lp12 freq=(1530+1480*$bass+(2640+3140*$hard)*~cv.ring)*$light track=0.22 q=0.84
+gain level=(0.52+0.91*$p+0.45*$mid+0.76*$bass)*$light
+gain level=0.11+(0.92*$bass+0.39*$hard)*~cv.ring+(0.50+0.52*$s)*~cv.wire
+add
+# A thinner second band brings out the hard layer's high metallic edge.
+osc wave=pulse pitch=$key+0.047 pw=0.039 phase=0.69
+filter type=hp24 freq=4030 track=0.48 q=0.85
+filter type=lp12 freq=7780*$light q=0.81
+filter type=ap12 freq=3870 q=1.53
+gain level=(0.37+1.38*$hard)*$p*(0.42*$bass*~cv.ring+(0.70+0.88*$mid)*~cv.wire)*$light
+add
+# The tangent excites a brief rattle tuned to the speaking string.
+osc wave=noise seed=57
+osc wave=noise seed=82
+lr.merge | width amount=0.43
+filter type=bp12 freq=2410*$light q=1.17
+gain level=~cv.snap
+comb pitch=$pitch+0.06 max=40ms feedback=0.81 damp=0.18
+gain level=1.94*$s*(0.45+0.77*$v)
+add
+distort type=soft drive=0.034*$d*$v cutoff=9900*$light
+# The last two octaves lose sustain rapidly. Blend into shorter
+# envelopes and damp the top keys sooner on a soft stroke.
+dup | gain level=~cv.long
+over | gain level=~cv.short
+mix balance=0.38*(1-$hard)
+over | gain level=~cv.short
+mix balance=($pitch-65)/13
+over | gain level=~cv.top
+mix balance=0.93*($pitch-77)/8
+swap | gain level=~cv.tip
+mix balance=($pitch-85+5*(1-$hard))/12
+# A little of the fundamental outlasts the bright attack on the top keys.
+osc pitch=$key amp=0.068*$hard*(1-$ring)
+gain level=~cv.short
+add
+gain level=1+(1-$ring)*(0.12+0.27*$hard*~cv.bloom)
+gain level=1-$m+$m*~cv.stop
+# The two envelopes agree until note-off. Their difference gives a
+# soft key-up knock, even when the previous note lasted several beats.
+osc wave=noise seed=37 | filter type=bp12 freq=690 q=1.48
+gain level=0.85*$s*$m*(~cv.stop-~cv.lift)
+add
+gain level=$amp*$v*$v*0.67/(0.68+0.18*$p+0.15*$mid+0.23*$bass)
+pan pos=${pan=0}
+
+# Optional stage amp -----------------------------------------------------
+
+@amp: tail=1.8s
+eq type=peak freq=268 gain=1.19 q=0.86
+distort type=soft drive=0.052 cutoff=5950 level=0.83
+reverb type=dattorro decay=0.88s size=0.68 predelay=13ms damp=0.61 mix=0.12 width=0.88
+
+@master:
+dcblock freq=24
+width amount=1 bass.mono=105
+gain level=6db
+limit ceiling=-1db release=56ms
+
+# Pocket Change — sit just behind the beat on the second and fourth
+# sixteenths. The quiet repeated notes are the ghost strokes.
+&lean: [0.27b 0.23b]
+&cut: [0.39b 0.12b 0.16b 0.19b  0.21b 0.14b 0.32b 0.14b]
+&touch: [0.85 0.47 0.42 0.72  0.78 0.52 0.74 0.59  0.81 0.49 0.40 0.73  0.76 0.53 0.72 0.62]
+&chops: [. . . . G#3,D4 . . .  . . . . G#3,D4 . . . | \
+         . . . . G3,C#4 . . .  . . G3,B3 . G3,C#4 . . . | \
+         . . . . G#3,D4 . . .  . . . . G#3,D4 . . . | \
+         . . . . A3,D#4 . . .  . . . . . . . .]
+
+# Call. Brush the blue third on the way from low E to the octave.
+&call: [E2 . E2 G2 . . B2 .  E3 . E3 D3 . . B2 . | \
+        A2 . A2 C3 . . E3 .  G3 . . E3 . . C#3 . | \
+        E2 . E2 G2 . . B2 .  E3 . E3 D3 . . B2 D3 | \
+        B2 . . F#3 . . D#3 .  B2 . . . . . . .]
+: clavinet_simple pitch=&call step=&lean dur=&cut vel=&touch amp=0.27 pickup=0.43 pan=-0.08 >>@amp
+: clavinet_simple pitch=&chops step=&lean dur=0.16b vel=0.70 amp=0.19 tone=0.64 pan=-0.12 >>@amp
+
+# Answer. Repeat the first bar, then climb through the stabs and
+# turn the low B into a pickup to the duet.
+&answer: [E2 . E2 G2 . . B2 .  E3 . E3 D3 . . B2 . | \
+          A2 . A2 C3 . . E3 .  A3 G3 . E3 . . C#3 D3 | \
+          E3 . E3 G3 . . B3 .  E4 . E4 D4 . . B3 D4 | \
+          B3 . . F#3 . . D#3 .  B2 . B2 D3 E3 . D3 B2]
+: clavinet pitch=&answer step=&lean dur=&cut vel=&touch amp=0.28 pickup=0.54 snap=0.72 pan=0.08 >>@amp
+: clavinet pitch=&chops step=&lean dur=0.16b vel=0.70 amp=0.19 tone=0.64 pan=0.12 >>@amp
+
+# Duet. The sketch Clavinet keeps the downbeats. Let the higher
+# player hang over the gaps, then cut off both hands on beat four.
+&floor: [E2 . . B2 . . D3 .  E3 . . . . . B2 . | \
+         G2 . . D3 . . F3 .  G3 . . . . . D3 . | \
+         A2 . . E3 . . G3 .  A3 . . . . . E3 . | \
+         B2 . . F#3 . . A3 .  B3 . . B2 . . . .]
+&rhythm: [. . . . G#3,D4 . . B3  . . D4 E4 . G4 G#4 . | \
+          . . . . B3,F4 . . D4  . . F4 G4 . A4 G4 . | \
+          . . . . C#4,G4 . . E4  . . G4 A4 . C5 A4 . | \
+          . . . . D#4,A4 . . F#4  . . A4 F#4 . . . .]
+&up: [0 0 0 0 0.69 0 0 0.59  0 0 0.67 0.78 0 0.56 0.76 0]
+&hang: [0.14b 0.14b 0.17b 0.41b  0.33b 0.17b 0.43b 0.19b]
+: clavinet_simple pitch=&floor step=&lean dur=&cut vel=&touch amp=0.25 tone=0.49 snap=0.49 pan=-0.25 >>@amp
+: clavinet pitch=&rhythm step=&lean dur=&hang vel=&up amp=0.29 tone=0.62 pickup=0.68 mute=0.79 pan=0.29 >>@amp
+
+# Switch hands and straighten the sixteenths. Push the bridge pickup
+# on the octave pops while the left player climbs in sixths.
+bpm=105
+&pop: [C#2 . C#2 G#2 . . B2 .  C#3 . . B2 . . G#2 B2 | \
+       B1 . B1 F#2 . . A2 .  B2 . . A2 . . F#2 A2 | \
+       A1 . A1 E2 . . G2 .  A2 . . G2 . . E2 G2 | \
+       B1 . B1 F#2 . . A2 .  B2 . . D3 D#3 . F#3 .]
+&reach: [. . . . E4,C#5 . . .  . . D#4,B4 . C#4,A4 . . . | \
+         . . . . D#4,B4 . . .  . . C#4,A4 . B3,G#4 . . . | \
+         . . . . C#4,A4 . . .  . . E4,C#5 . F#4,D5 . . . | \
+         . . . . F#4,D#5 . . .  A4 . . F#4 . D#4 B3 D4]
+&bridge: [0.37 0.44 0.44 0.54 0.51 0.47 0.62 0.57  0.83 0.60 0.51 0.57 0.48 0.46 0.55 0.53]
+: clavinet pitch=&pop dur=&cut amp=0.26 vel=&touch pickup=&bridge drive=0.67 snap=0.83 pan=0.18 >>@amp
+: clavinet_simple pitch=&reach dur=0.31b amp=0.22 vel=0.75 tone=0.65 pickup=0.68 pan=-0.30 >>@amp
+
+# Break. Open the dampers on two answering ninth chords. The last
+# bar of the break brings back the little ghost strokes.
+bpm=102
+&break: [E2 . . . . . B2 .  . . . . . . . . | \
+         A2 . . . . . E3 .  . . A2 C3 . . C#3 D3]
+&air: [. . . . . . . . G#3,D4,F#4 . . . . . . . | \
+       . . . . . . . . G3,C#4,B4 . . . . . . .]
+: clavinet_simple pitch=&break step=&lean dur=&cut vel=&touch amp=0.28 pan=-0.20 >>@amp
+: clavinet pitch=&air step=&lean dur=0.54b vel=0.72 amp=0.19 mute=0.08 tone=0.48 pan=0.21 >>@amp
+
+# Return. The octave belongs to the right hand now. Both players
+# leave a gap before the last E9.
+&left: [E2 . E2 G2 . . B2 .  . . . . . . B2 . | \
+        A2 . A2 C3 . . E3 .  . . . . . . C#3 . | \
+        E2 . E2 G2 . . B2 .  . . . . . . B2 D3 | \
+        B2 . . F#3 . . D#3 .  B2 . D3 . D#3 . . .]
+&right: [. . . . G#3,D4 . . .  E4 . E4 D4 . . . . | \
+         . . . . G3,C#4 . . .  A4 . A4 G4 . . . . | \
+         . . . . G#3,D4 . . .  B4 . B4 A4 G4 G#4 . . | \
+         . . . . A3,D#4 . . .  B4 . A4 . F#4 . . .]
+: clavinet_simple pitch=&left step=&lean dur=&cut vel=&touch amp=0.27 pan=-0.24 >>@amp
+: clavinet pitch=&right step=&lean dur=&cut vel=&touch amp=0.26 drive=0.52 pan=0.23 >>@amp
+
+: clavinet_simple pitch=E2,B2 dur=0.66b step=1b vel=0.78 amp=0.20 pan=-0.15 >>@amp
+: clavinet pitch=G#3,D4,F#4 dur=0.68b step=1b vel=0.78 amp=0.17 mute=0.87 pan=0.16 >>@amp

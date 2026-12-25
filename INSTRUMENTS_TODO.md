@@ -47,8 +47,9 @@ Each file should define:
 - [x] `examples/instruments/harpsichord.ln` — Harpsichord (bright plectrum pluck transient, buzzy rich overtones, abrupt key-release damping)
   - Ref: `~/audio/sf2/top500/piano_keys/006 Harpsichord.sf2`
   - Built both variants with adjustable quill attack, a four-foot stop and quick release damping. The full harpsichord adds stretched partials, stereo pluck positions and a tuned comb resonator. Verified all 88 keys in both variants. The duet “The Clockmaker” peaks at −1.00 dBFS.
-- [ ] `examples/instruments/clavinet.ln` — Bright Clavinet (tight funk pluck, narrow pulse/comb-like bite, crisp mute release)
+- [x] `examples/instruments/clavinet.ln` — Bright Clavinet (tight funk pluck, narrow pulse/comb-like bite, crisp mute release)
   - Ref: `~/audio/sf2/top500/piano_keys/007_Brite Clav.sf2`
+  - Built both variants with narrow pulses, adjustable pickup tone and a quick mute. The full Clavinet adds a velocity-sensitive metallic attack, a tuned comb resonator and a soft key-up knock. Verified all 88 keys in both variants. The “Pocket Change” duet peaks at −1.00 dBFS.
 
 ## 2. Organ & Free-Reed (`organ`)
 
