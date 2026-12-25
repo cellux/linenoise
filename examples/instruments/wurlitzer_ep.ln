@@ -1,0 +1,205 @@
+# Wurlitzer reed piano  /  Side Street
+#
+# Copy either block with the signals just above it. For the cabinet and room,
+# copy @amp too and append >>@amp to the part.
+#   : wurlitzer_ep_simple pitch=A2,E3,G3 dur=1.5b amp=0.16 vel=0.64
+#   : wurlitzer_ep pitch=C4 dur=0.8b amp=0.24 vel=0.93 bark=0.76 trem=0.42
+#
+# Control    Range   Default   Both instruments
+# vel        0..1      0.72    Key velocity, from silence to a hard strike
+# tone       0..1      0.53    Dark to bright pickup response
+# bark       0..1      0.56    Reed buzz and overdrive on accents
+# trem       0..1      0.26    Tremolo depth, shared pulse across the keyboard
+# pan       -1..1      0       Stereo placement
+#                              Full instrument only
+# hammer     0..1      0.48    Felt knock and the click of the action
+#
+# Play at concert pitch. The VL wurlitzer VS preset sounds one octave
+# below its MIDI input, so use C3 here to match its middle C.
+
+sr=48000 ch=2 bpm=98 step=1/2b root=A3 scale=dorian
+
+# Sketch piano ------------------------------------------------------------
+
+~wus.note:  adsr attack=6ms:s hold=405ms decay=6.7s:exp sustain=0 release=115ms:exp
+~wus.reed:  env attack=4ms hold=43ms decay=1.74s:exp
+~wus.hit:   env attack=3ms hold=12ms decay=170ms:exp
+~wus.high:  adsr attack=4ms hold=30ms decay=4.2s:exp sustain=0 release=94ms:exp
+~wus.pulse: lfo shape=sine rate=5.3 sync=free
+
+wurlitzer_ep_simple:
+v=(${vel=0.72})
+b=(${bark=0.56})
+light=(0.45+0.80*${tone=0.53}+0.21*$v)
+x=(($pitch-30)/21)
+low=(1/(1+$x*$x*$x*$x))
+push=($b*$v*$v)
+# The octave recedes first, leaving the hollow third in the bass.
+osc pitch=$pitch
+osc pitch=$pitch+12 phase=0.08 amp=0.065+(0.10+0.66*$low+0.82*$push)*~wus.reed*~wus.reed
+osc pitch=$pitch+19.02 phase=0.76 amp=(0.22+0.79*$low+0.27*$push)*~wus.reed
+add | gain level=$light
+add
+distort type=soft drive=(0.081+0.092*$low)*$push*~wus.reed cutoff=3100*$light
+dup | gain level=~wus.note
+swap | gain level=~wus.high
+mix balance=($pitch-60)/14
+gain level=$amp*$v*(0.14+0.57*$v)*(1+0.27*~wus.hit)*(0.90+0.05*$low)
+gain level=(1+0.50*${trem=0.26}*~wus.pulse)
+pan pos=${pan=0}
+
+# Full piano --------------------------------------------------------------
+
+~wu.low:   adsr attack=11ms:s hold=490ms decay=6.7s:exp sustain=0 release=138ms:exp
+~wu.mid:   adsr attack=5ms:s hold=490ms decay=6.25s:exp sustain=0 release=110ms:exp
+~wu.high:  adsr attack=4ms:s hold=90ms decay=4.45s:exp sustain=0 release=96ms:exp
+~wu.oct:   env attack=4ms hold=35ms decay=1.02s:exp
+~wu.reed:  env attack=4ms hold=41ms decay=1.88s:exp
+~wu.hit:   env attack=4ms hold=10ms decay=177ms:exp
+~wu.knock: env attack=1ms decay=61ms:exp
+~wu.pulse: lfo shape=sine rate=5.3 sync=free
+
+wurlitzer_ep:
+v=(${vel=0.72})
+b=(${bark=0.56})
+h=(${hammer=0.48})
+light=(0.46+0.78*${tone=0.53}+0.18*$v)
+# Blend in the bright layer around MIDI velocity 75.
+p=($v/0.59)
+power=($p*$p*$p*$p)
+accent=($power*$power/(1+$power*$power))
+push=($accent*(0.16+1.50*$b))
+x=(($pitch-30)/15)
+bass=(1/(1+$x*$x*$x*$x))
+y=(($pitch-36)/19)
+mid=(1/(1+$y*$y*$y*$y*$y*$y*$y*$y))
+z=(($pitch-71)/5)
+bell=(1/(1+$z*$z*$z*$z))
+# Reed and capacitive pickup. The upper register has a second bright
+# patch around C5, then thins out to almost pure sine.
+osc pitch=$pitch amp=1-0.13*$bass
+# Widen the pickup near C5. Shorten the delay above it to keep
+# the fundamental strong when the two channels are summed.
+r=(($pitch-60)/28)
+haas time=((0.18+0.32*$bell*$accent)/(1+$r*$r*$r*$r*$r*$r))ms mix=1
+octave=(0.08+0.59*$mid+0.19*$bass+0.58*$bell*$accent)
+osc pitch=$pitch+12 phase=0.09 amp=0.078+0.09*$bell+$octave*(0.64+0.50*$push)*~wu.oct
+third=(0.13+0.44*$mid+0.32*$bass+0.11*$bell)
+osc pitch=$pitch+19.02 phase=0.77 amp=0.023+0.055*$bass+($third+0.11*$push)*~wu.reed
+add
+osc pitch=$pitch+24 phase=0.19 amp=(0.058+(0.10+0.07*$mid+0.32*$bell)*$push)*~wu.reed
+add
+osc pitch=$pitch+27.863 phase=0.76 amp=(0.034+0.13*$mid+0.26*$bass+0.26*$bell*$accent)*~wu.oct
+add | gain level=$light
+add
+# A narrow pulse through a moving band of resonances supplies the
+# dense upper harmonics of the hard stroke.
+osc wave=pulse pw=0.032 pitch=$pitch phase=0.17
+filter type=hp24 freq=690 q=0.72
+filter type=lp24 freq=(790+1470*~wu.reed)*$light q=0.76
+gain level=(0.10+1.30*$push)*~wu.reed
+add
+distort type=asym drive=0.030*$push*~wu.reed cutoff=4100*$light
+# A short wooden knock with a lighter tick on top.
+osc wave=noise seed=83 | filter type=bp12 freq=386 q=2.1
+osc wave=noise seed=32 | filter type=bp12 freq=2150 q=1.1
+gain level=0.30*$v
+add | gain level=1.38*$h*~wu.knock
+add
+dup | gain level=~wu.high
+over | gain level=~wu.mid
+mix balance=(73-$pitch)/15
+swap | gain level=~wu.low
+mix balance=$bass
+gain level=(1+0.33*~wu.hit)*(1-0.24*$bell*$accent)
+gain level=$amp*$v*(0.14+0.46*$v)*(1+0.50*${trem=0.26}*~wu.pulse)
+pan pos=${pan=0}
+
+# Optional cabinet and room ----------------------------------------------
+
+@amp: tail=2.4s
+eq type=peak freq=425 gain=1.35 q=0.93
+distort type=soft drive=0.041 cutoff=5400 level=0.86
+reverb type=dattorro decay=1.32s predelay=17ms size=0.78 damp=0.59 mix=0.16 width=0.93
+
+@master:
+dcblock freq=21
+width amount=1 bass.mono=110
+gain level=5db
+limit ceiling=-1db release=82ms
+
+# Side Street — give the offbeats a little space.
+&skip: [0.54b 0.46b]
+&gate: [0.88b 0.33b 0.38b 0.77b 0.45b 0.32b 0.71b 0.34b]
+&bass: [A2 . . E3 . G2 . . | D2 . . A2 . C3 . . | \
+        A2 . . E3 . G2 . . | E2 . . B2 . . . .]
+&heel: [0.78 0 0 0.60 0 0.68 0 0]
+&chop: [. . G3,C4 . . . G3,B3 . | . . F#3,C4 . . . F#3,B3 . | \
+        . . G3,C4 . . . G3,B3 . | . . G#3,D4 . . . . .]
+
+# Call. Lean on E, jump to A and come back down in two short steps.
+&call: [E4 . G4 A4 . G4 E4 . | D4 . E4 F#4 . . A4 . | \
+        E4 . G4 A4 . C5 B4 . | B4 . D5 B4 . . . .]
+&touch: [0.80 0 0.64 0.83 0 0.67 0.72 0 | 0.72 0 0.61 0.78 0 0 0.67 0 | \
+         0.76 0 0.66 0.82 0 0.78 0.69 0 | 0.70 0 0.77 0.69 0 0 0 0]
+: wurlitzer_ep_simple pitch=&bass step=&skip dur=0.96b vel=&heel amp=0.22 tone=0.46 trem=0.12 pan=-0.06 >>@amp
+: wurlitzer_ep_simple pitch=&chop step=&skip dur=0.37b vel=0.58 amp=0.19 pan=-0.12 >>@amp
+: wurlitzer_ep_simple pitch=&call step=&skip dur=&gate vel=&touch amp=0.33 pan=-0.09 >>@amp
+
+# Answer. Repeat the first bar, then climb past it. Let the low reeds
+# answer the last descending run.
+&answer: [E4 . G4 A4 . G4 E4 . | D4 . F#4 A4 . B4 C5 . | \
+          E5 . D5 C5 . B4 A4 . | G#4 . E4 D4 . B3 G#3 A3]
+&touch: [0.80 0 0.64 0.83 0 0.67 0.72 0 | 0.75 0 0.65 0.79 0 0.70 0.83 0 | \
+         0.88 0 0.67 0.78 0 0.64 0.75 0 | 0.71 0 0.64 0.73 0 0.61 0.69 0.76]
+: wurlitzer_ep pitch=&bass step=&skip dur=0.96b vel=&heel amp=0.23 tone=0.46 trem=0.12 pan=0.05 >>@amp
+: wurlitzer_ep pitch=&chop step=&skip dur=0.37b vel=0.58 amp=0.19 pan=0.12 >>@amp
+: wurlitzer_ep pitch=&answer step=&skip dur=&gate vel=&touch amp=0.34 bark=0.64 trem=0.36 pan=0.09 >>@amp
+
+# Duet. Pass a two-beat figure up to the sketch piano. The bass moves
+# under the held notes, through B minor, C major and back to E7.
+&walk: [B2 . F#2 A2 | C3 . G2 B2 | B2 . F#2 A2 | E2 . B2 D3]
+&low: [D4 . F#4 A4 . . . . | E4 . G4 B4 . . . . | \
+       D4 . F#4 A4 . . . . | G#3 B3 D4 E4 . . . .]
+&high: [. . . . C#5 . B4 A4 | . . . . D5 . C5 B4 | \
+        . . . . E5 . D5 C#5 | . . . . B4,D5 . . G#4]
+&lift: [0.76 0.63 0.66 0.74 0.81 0 0.70 0.63]
+&stepweight: [0.78 0 0.68 0.58]
+: wurlitzer_ep_simple pitch=&walk step=1b dur=0.87b vel=&stepweight amp=0.22 trem=0.17 pan=-0.13 >>@amp
+: wurlitzer_ep pitch=&low step=&skip dur=0.57b vel=&lift amp=0.32 pan=0.26 bark=0.68 >>@amp
+: wurlitzer_ep_simple pitch=&high step=&skip dur=&gate vel=&lift amp=0.30 pan=-0.28 trem=0.49 >>@amp
+
+# Push into straight eighths. The full piano takes the bass riff and
+# the sketch piano answers with sixths above the backbeat.
+bpm=102
+&riff: [A2 . E3 G2 . A2 . C3 | D3 . A2 C3 . D3 . F#2 | \
+        G2 . D3 F#2 . G2 . B2 | E2 . B2 D3 . E3 . G#2]
+&stabs: [. . G3,C4 . . . G3,C4 . | . . F#3,C4 . . . F#3,C4 . | \
+         . . B3,D4 . . . B3,D4 . | . . G#3,D4 . . . G#3,D4 .]
+&sixths: [G4,E5 . F#4,D5 E4,C5 . B4 A4 . | A4 . B4 C5 . D5 F#5 . | \
+          B4,G5 . A4,F#5 G4,E5 . D5 B4 . | B4 . D5 E5 . D5 B4 G#4]
+&lead: [0.80 0 0.67 0.74 0 0.69 0.76 0.63]
+&dig: [0.87 0 0.62 0.71 0 0.80 0 0.64]
+: wurlitzer_ep pitch=&riff dur=0.48b vel=&dig amp=0.22 bark=0.83 hammer=0.64 trem=0.11 pan=0.14 >>@amp
+: wurlitzer_ep pitch=&stabs dur=0.28b vel=0.63 amp=0.18 tone=0.62 pan=0.26 >>@amp
+: wurlitzer_ep_simple pitch=&sixths dur=&gate vel=&lead amp=0.27 tone=0.66 bark=0.66 pan=-0.24 >>@amp
+
+# Return. Split the call between the two players and slow into Am9.
+bpm=98
+&left: [E4 . G4 A4 . . . . | . . . . . . A4 . | E4 . G4 A4 . . . .]
+&right: [. . . . . G4 E4 . | D4 . E4 F#4 . . . . | . . . . . B4 C5 B4]
+&ground: [A2 . E3 . | D2 . A2 . | B2 . E2 .]
+&back: [. . G3,C4 . . . . . | . . F#3,C4 . . . . . | . . D3,A3 . . . G#3,D4 .]
+: wurlitzer_ep_simple pitch=&ground step=1b dur=1.36b vel=0.68 amp=0.22 trem=0.14 pan=-0.11 >>@amp
+: wurlitzer_ep pitch=&back step=&skip dur=0.69b vel=0.58 amp=0.21 tone=0.44 pan=0.13 >>@amp
+: wurlitzer_ep_simple pitch=&left step=&skip dur=&gate vel=0.72 amp=0.31 pan=-0.25 >>@amp
+: wurlitzer_ep pitch=&right step=&skip dur=&gate vel=0.72 amp=0.34 trem=0.54 pan=0.23 >>@amp
+
+bpm=82
+&close: [A4 . G4 E4 . . . .]
+&linger: [0.91b 0.4b 0.42b 2.64b]
+&fade: [0.74 0 0.61 0.63]
+: wurlitzer_ep_simple pitch=A2,E3 step=4b dur=4b vel=0.70 amp=0.20 trem=0.20 pan=-0.12 >>@amp
+: wurlitzer_ep_simple pitch=G3,B3 step=4b dur=3.9b vel=0.59 amp=0.17 trem=0.58 pan=-0.20 >>@amp
+: wurlitzer_ep pitch=C4 step=4b dur=4.1b vel=0.62 amp=0.21 tone=0.41 pan=0.12 >>@amp
+: wurlitzer_ep pitch=&close dur=&linger vel=&fade amp=0.32 bark=0.34 trem=0.66 pan=0.18 >>@amp

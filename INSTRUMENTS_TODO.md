@@ -41,8 +41,9 @@ Each file should define:
 - [x] `examples/instruments/dx7_ep.ln` — FM electric piano (DX7 crystal bell transient, smooth sine body, gentle stereo chorus)
   - Ref: `~/audio/sf2/top500/piano_keys/005 Electric Piano 2.sf2`, `synth_pad/Yamaha DX7.sf2`
   - Built both variants with a 19:1 FM bell attack and stereo chorus. The full piano uses three operator pairs with velocity-sensitive modulation and adjustable detuning. Verified all 88 keys in both variants. The “Prism” duet peaks at −1.52 dBFS.
-- [ ] `examples/instruments/wurlitzer_ep.ln` — Wurlitzer reed electric piano (woody hollow mid-range, reed bark overdrive, tremolo)
+- [x] `examples/instruments/wurlitzer_ep.ln` — Wurlitzer reed electric piano (woody hollow mid-range, reed bark overdrive, tremolo)
   - Ref: `~/audio/sf2/top500/piano_keys/Yamaha VL_1_wurlitzer_VS.sf2`
+  - Built both variants with separately decaying reed harmonics, velocity-sensitive overdrive and shared tremolo. The full piano adds a filtered pulse for extra bark, a felt hammer knock and a stereo pickup. Verified all 88 keys in both variants. The “Side Street” duet peaks at −1.00 dBFS.
 - [ ] `examples/instruments/harpsichord.ln` — Harpsichord (bright plectrum pluck transient, buzzy rich overtones, abrupt key-release damping)
   - Ref: `~/audio/sf2/top500/piano_keys/006 Harpsichord.sf2`
 - [ ] `examples/instruments/clavinet.ln` — Bright Clavinet (tight funk pluck, narrow pulse/comb-like bite, crisp mute release)
