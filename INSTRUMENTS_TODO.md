@@ -34,8 +34,10 @@ Each file should define:
   - Built both variants with soft felt strikes and a prominent sixth harmonic around middle C. The full upright adds gently detuned stereo strings and wooden cabinet resonances. Verified all 88 keys in both variants. The “Spare Key” duet peaks at −1.00 dBFS.
 - [x] `examples/instruments/electric_grand_cp80.ln` — Electric grand (CP-80 style: crisp metallic attack, shorter sustain, subtle chorus)
   - Ref: `~/audio/sf2/top500/piano_keys/002 Electric Grand.sf2`
-- [ ] `examples/instruments/rhodes_ep.ln` — Rhodes 73 electric piano (bell-like tine attack, warm fundamental body, bark on accents, stereo tremolo)
+  - Built both variants with a velocity-sensitive metallic attack, quick damping and adjustable stereo chorus. The full piano adds stretched string partials and pickup saturation. Verified all 88 keys in both variants. The “Night Train” duet peaks at −1.00 dBFS.
+- [x] `examples/instruments/rhodes_ep.ln` — Rhodes 73 electric piano (bell-like tine attack, warm fundamental body, bark on accents, stereo tremolo)
   - Ref: `~/audio/sf2/top500/piano_keys/Rhodes_73.sf2`, `004 Electric Piano 1.sf2`
+  - Built both variants with a bell-like tine strike, velocity-sensitive pickup harmonics and stereo tremolo that preserves the mono signal. Verified all 73 keys in both variants. The “Blue Hour” duet peaks at −1.00 dBFS.
 - [ ] `examples/instruments/dx7_ep.ln` — FM electric piano (DX7 crystal bell transient, smooth sine body, gentle stereo chorus)
   - Ref: `~/audio/sf2/top500/piano_keys/005 Electric Piano 2.sf2`, `synth_pad/Yamaha DX7.sf2`
 - [ ] `examples/instruments/wurlitzer_ep.ln` — Wurlitzer reed electric piano (woody hollow mid-range, reed bark overdrive, tremolo)

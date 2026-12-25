@@ -1,0 +1,257 @@
+# Rhodes 73 electric piano  /  Blue Hour
+#
+# Copy either piano and the signals directly above it. For the stage sound,
+# copy @amp too and append >>@amp to a part.
+#   : rhodes_ep_simple pitch=Eb3,Bb3,G4 dur=1.5b amp=0.19 vel=0.64
+#   : rhodes_ep pitch=F4 dur=0.75b amp=0.28 vel=0.89 bark=0.72 trem=0.48
+#
+# Control    Range   Default   Both instruments
+# vel        0..1      0.70    Stroke weight, from silence to a hard accent
+# tone       0..1      0.52    Warm to bright pickup response
+# tine       0..1      0.58    Bell at the start of the note
+# bark       0..1      0.55    Extra pickup harmonics on strong strokes
+# trem       0..1      0.34    Depth of the alternating stereo tremolo
+# pan       -1..1      0       Stereo placement
+#                              Full instrument only
+# hammer     0..1      0.45    Rubber tip and key noise under the bell
+#
+# The 73 keys run from E1 to E7. Set trem=0 and pan=0 for a mono pickup.
+# The two tremolos share the score clock so chords pulse together.
+
+sr=48000 ch=2 bpm=86 step=1/2b root=Eb4 scale=major
+
+# Sketch piano ------------------------------------------------------------
+
+~res.low:  adsr attack=12ms:s hold=18ms decay=17s:exp sustain=0 release=195ms:exp
+~res.high: adsr attack=6ms:s hold=8ms decay=4.2s:exp sustain=0 release=145ms:exp
+~res.tip:  adsr attack=4ms hold=6ms decay=1.8s:exp sustain=0 release=120ms:exp
+~res.ring: env attack=5ms hold=26ms decay=2.65s:exp
+~res.ping: env attack=2ms hold=8ms decay=270ms:exp
+~res.pan:  lfo shape=sine rate=4.35 sync=free
+
+rhodes_ep_simple:
+v=(${vel=0.70})
+t=(${tine=0.58})
+b=(${bark=0.55})
+depth=(0.68*${trem=0.34})
+p=($v*$v)
+light=(0.45+0.70*${tone=0.52}+0.37*$p)
+x=(($pitch-34)/18)
+low=(1/(1+$x*$x*$x*$x))
+y=(($pitch-41)/25)
+mid=(1/(1+$y*$y*$y*$y*$y*$y*$y*$y))
+z=(($pitch-46)/38)
+ring=(1/(1+$z*$z*$z*$z*$z*$z*$z*$z))
+# The octave takes over on the low keys. On the high ones only a
+# trace of it remains behind the first bright ping.
+osc pitch=$pitch phase=0.16 amp=1-0.64*$low*$v
+osc pitch=$pitch+12 phase=0.62 amp=(0.06+0.25*$low+0.91*$p)*(0.13+0.87*$mid)
+osc pitch=$pitch+19.02 phase=0.21 amp=(0.021+0.58*$p)*(0.15+0.85*$mid)
+add | gain level=$light
+~res.ring*(0.60-0.47*$low)+0.49+0.48*$low+0.26*$t*~res.ping
+mul
+add
+osc pitch=$pitch+24 phase=0.45 amp=1.04*$low+0.21*$p
+osc pitch=$pitch+27.86 phase=0.72 amp=0.32+0.38*$low
+add | gain level=$mid*$p*$p*$b*$light
+~res.ring*(1.05-0.78*$low)+0.70+0.68*$low
+mul
+add
+osc pitch=$pitch+31.55 phase=0.43 amp=0.27*$t*$v*$light*$ring*~res.ping
+add
+filter type=lp12 freq=3250*$light q=0.71 track=0.48
+dup | gain level=~res.tip
+over | gain level=~res.high
+mix balance=$ring
+swap | gain level=~res.low
+mix balance=$mid
+balance=((1+0.55*(1-$mid))/(0.93+0.38*$p+0.49*$low*$p))
+gain level=$amp*$v*(0.073+0.55*$v)*$balance
+dup | gain level=1+$depth*~res.pan
+swap | gain level=1-$depth*~res.pan
+lr.merge | pan pos=${pan=0}
+
+# Full piano --------------------------------------------------------------
+
+~re.low:   adsr attack=16ms:s hold=30ms decay=22s:exp sustain=0 release=225ms:exp
+~re.body:  adsr attack=10ms:s hold=18ms decay=14.9s:exp sustain=0 release=192ms:exp
+~re.high:  adsr attack=7ms:s hold=11ms decay=5.8s:exp sustain=0 release=162ms:exp
+~re.tip:   adsr attack=4ms hold=5ms decay=1.96s:exp sustain=0 release=135ms:exp
+~re.bloom: env attack=6ms hold=44ms decay=3.45s:exp
+~re.bite:  env attack=5ms hold=36ms decay=1.62s:exp
+~re.bell:  env attack=3ms hold=12ms decay=336ms:exp
+~re.tap:   env attack=2ms decay=58ms:exp
+~re.pan:   lfo shape=sine rate=4.35 sync=free
+
+rhodes_ep:
+v=(${vel=0.70})
+t=(${tine=0.58})
+b=(${bark=0.55})
+h=(${hammer=0.45})
+depth=(0.68*${trem=0.34})
+p=($v*$v)
+light=(0.43+0.68*${tone=0.52}+0.42*$p)
+# Smooth the overlapping velocity zones of Rhodes 73. The fifth and
+# seventh break through late in the stroke, especially around middle C.
+push=($p*$p*(0.12+1.65*$b))
+x=(($pitch-34)/18)
+low=(1/(1+$x*$x*$x*$x*$x*$x))
+deep=(1/(1+($pitch-30)*($pitch-30)/42))
+y=(($pitch-40)/26)
+mid=(1/(1+$y*$y*$y*$y*$y*$y*$y*$y*$y*$y))
+z=(($pitch-44)/37)
+ring=(1/(1+$z*$z*$z*$z*$z*$z*$z*$z*$z*$z))
+r=(($pitch-55)/41)
+key=($pitch+0.019-0.038*$low+0.023*$r*$r*$r)
+# Fundamental and tone bar. A faint neighbour beats against the body,
+# as in Electric Piano 1 around middle C. The low end blooms more slowly.
+osc pitch=$key phase=0.15
+osc pitch=$key-0.33 phase=0.39 amp=0.082*$mid*(1-$low)
+~re.bloom
+mul
+add | gain level=1-0.26*$deep-0.62*$low*$p-0.17*$push*$mid*(1-$low)
+# Separate the octave and third from the fast-decaying bell. Reduce
+# their weight above C5 where both references become almost sinusoidal.
+octave=((0.054+0.65*$p+0.36*$push)*(0.10+0.90*$mid)+$low*(0.08+0.73*$v)+0.20*$deep)
+osc pitch=$key+12 phase=0.61 amp=$octave
+osc pitch=$key+19.02 phase=0.23 amp=(0.014+0.45*$p+0.29*$push)*(0.13+0.87*$mid)+0.39*$deep+0.11*$low
+add | gain level=$light
+~re.bloom*(0.68-0.55*$low)+0.38+0.58*$low+0.18*$t*~re.bell
+mul
+add
+# Even harmonics dominate the bass bark. In the middle the fourth
+# recedes below the fifth and the top of the spectrum falls away quickly.
+osc pitch=$key+24 phase=0.39 amp=$low*(0.20*$p+0.55*$push)+0.16*$push*$p
+osc pitch=$key+27.863 phase=0.67 amp=0.12*$low*$v+0.33*$push+0.32*$deep
+add
+osc pitch=$key+31.02 phase=0.31 amp=(0.024+0.46*$low)*$push
+add
+osc pitch=$key+33.688 phase=0.76 amp=0.19*$deep+(0.11+0.27*$low)*$push
+add
+osc pitch=$key+36 phase=0.24 amp=(0.052+0.23*$low)*$push
+add
+osc pitch=$key+38.039 phase=0.32 amp=0.22*$low*$push+0.17*$deep
+add | gain level=$mid*$light
+~re.bloom*(0.94-0.56*$low)+0.16+0.92*$low+0.23*~re.bite
+mul
+add
+# The inharmonic ping is brief. Match the upper ring near 6.2 times
+# the fundamental and the much quieter 5.1 kHz component on middle C.
+osc pitch=$key+31.57 phase=0.08 amp=0.11+0.17*$mid+0.12*$low
+osc pitch=$key+34.89 phase=0.32 amp=0.14*$p*$mid*$mid
+add
+osc pitch=$key+51.43 phase=0.64 amp=0.024*$mid
+add | gain level=$t*$v*$light*$ring*~re.bell
+add
+filter type=lp12 freq=(2480+1720*$t*~re.bell)*$light track=0.51 q=0.73
+# The rubber tip makes a low thud with a short, brighter tick on top.
+osc wave=noise seed=76 | filter type=bp12 freq=416 track=0.2 q=2.4
+osc wave=noise seed=41 | filter type=bp12 freq=2260 q=1.2
+gain level=0.24*$p
+add | gain level=0.87*$h*~re.tap
+add
+dup | gain level=~re.tip
+over | gain level=~re.high
+mix balance=$ring
+over | gain level=~re.body
+mix balance=$mid
+swap | gain level=~re.low
+mix balance=$low
+balance=((1+0.62*(1-$mid))/(0.90+0.27*$p+0.69*$push*$mid+1.26*$low*$p+0.20*$deep))
+gain level=$amp*$v*(0.042+0.61*$v)*$balance
+# Complementary gains keep the level steady when summed to mono.
+dup | gain level=1+$depth*~re.pan
+swap | gain level=1-$depth*~re.pan
+lr.merge | pan pos=${pan=0}
+
+# Optional amp ------------------------------------------------------------
+
+@amp: tail=2.6s
+eq type=peak freq=310 gain=0.90 q=0.86
+distort type=soft drive=0.037 cutoff=6750 level=0.92
+reverb type=dattorro decay=1.54s predelay=21ms size=0.83 damp=0.62 mix=0.17 width=0.92
+
+@master:
+dcblock freq=21
+width amount=1 bass.mono=105
+gain level=6.5db
+limit ceiling=-1db release=76ms
+
+# Blue Hour — a slow shuffle in E-flat. Keep the chords behind the tune.
+&swing: [0.59b 0.41b]
+&phrase: [1.32b 0.35b 0.44b 0.34b 0.79b 0.35b 0.49b 0.32b]
+&roots: [Eb2 . Bb2 . | C2 . G2 . | F2 . C3 . | Bb1 . F2 .]
+&shells: [. G3,D4 . . . G3,C4 . . | . Eb3,Bb3 . . . G3,Bb3 . . | \
+          . Ab3,Eb4 . . . Ab3,C4 . . | . Ab3,D4 . . . G3,D4 . .]
+&foot: [0.73 0 0.62 0]
+
+# Call. Hold the ninth, then flick down to the third. Leave the last
+# half of bar four open for the second piano.
+&call: [F5 . . Eb5 Bb4 . G4 . | D5 . . C5 G4 . . Eb4 | \
+        G4 . Ab4 C5 Eb5 . C5 Ab4 | G4 . F4 D4 . . . .]
+&touch: [0.79 0 0 0.67 0.74 0 0.58 0 | 0.76 0 0 0.66 0.69 0 0 0.53 | \
+         0.68 0 0.62 0.73 0.82 0 0.65 0.58 | 0.70 0 0.61 0.56 0 0 0 0]
+: rhodes_ep_simple pitch=&roots step=1b dur=1.46b vel=&foot amp=0.25 tone=0.44 trem=0.15 pan=-0.08 >>@amp
+: rhodes_ep_simple pitch=&shells step=&swing dur=0.84b vel=0.59 amp=0.18 pan=-0.15 >>@amp
+: rhodes_ep_simple pitch=&call step=&swing dur=&phrase vel=&touch amp=0.37 pan=-0.07 >>@amp
+
+# Answer. Echo the opening, turn the falling line into a climb and
+# let the pickup growl on the turnaround.
+&answer: [F5 . . Eb5 Bb4 . G4 . | D5 . . C5 G4 Bb4 C5 D5 | \
+          Eb5 . C5 Ab4 G4 . F4 Eb4 | D4 F4 Ab4 Bb4 D5 . C5 Bb4]
+&touch: [0.79 0 0 0.67 0.74 0 0.58 0 | 0.76 0 0 0.66 0.69 0.63 0.73 0.67 | \
+         0.84 0 0.70 0.64 0.71 0 0.62 0.56 | 0.74 0.64 0.77 0.69 0.86 0 0.71 0.62]
+: rhodes_ep pitch=&roots step=1b dur=1.46b vel=&foot amp=0.22 tone=0.44 trem=0.15 pan=0.04 >>@amp
+: rhodes_ep pitch=&shells step=&swing dur=0.84b vel=0.59 amp=0.18 pan=0.12 >>@amp
+: rhodes_ep pitch=&answer step=&swing dur=&phrase vel=&touch amp=0.28 tine=0.72 trem=0.47 pan=0.09 >>@amp
+
+# Duet. Trade two-beat phrases over a descending bass. Let the low
+# player finish the line in bar four while the high one holds a sixth.
+bpm=89
+&walk: [Ab2 . Eb3 . | G2 . D3 . | F2 . C3 . | Eb2 . G2 .]
+&low: [C4 Eb4 G4 Bb4 . . . . | Bb3 D4 F4 A4 . . . . | \
+       Ab3 C4 Eb4 G4 . . . . | G3 Bb3 D4 F4 Eb4 . Bb3 G3]
+&high: [. . . . C5 . Bb4 G4 | . . . . Bb4 . A4 F4 | \
+        . . . . Ab4 . G4 Eb4 | . . . . G4,Eb5 - - -]
+&lift: [0.76 0.61 0.72 0.65 0.77 0 0.62 0.56]
+&reply: [0 0 0 0 0.77 0 0.68 0.61 | 0 0 0 0 0.77 0 0.68 0.61 | \
+         0 0 0 0 0.77 0 0.68 0.61 | 0 0 0 0 0.75 - - -]
+&hold: [0.48b 0.33b 0.48b 0.35b 0.86b 0.4b 0.53b 0.37b]
+: rhodes_ep_simple pitch=&walk step=1b dur=1.33b amp=0.25 vel=&foot trem=0.17 pan=-0.15 >>@amp
+: rhodes_ep pitch=&low step=&swing dur=0.56b amp=0.29 vel=&lift bark=0.68 trem=0.32 pan=0.24 >>@amp
+: rhodes_ep_simple pitch=&high step=&swing dur=&hold amp=0.30 vel=&reply tone=0.61 trem=0.52 pan=-0.27 >>@amp
+
+# Bridge. Straighten the pulse. Push the bass on the last eighth,
+# then let the upper line break away to the high G.
+bpm=92
+&kick: [C2 . . G2 . C3 . B1 | Bb1 . . F2 . Bb2 . G2 | \
+        Ab1 . . Eb2 . Ab2 . A1 | Bb1 . . F2 . Bb2 . D3]
+&weight: [0.91 0 0 0.69 0 0.83 0 0.65]
+&stabs: [. Eb3,Bb3 . . G3,D4 . . . | . D3,Ab3 . . F3,D4 . . . | \
+         . C3,G3 . . Eb3,Bb3 . . . | . D3,Ab3 . . Ab3,C4 . G3,D4 .]
+&solo: [G4 . Bb4 C5 D5 Eb5 . G5 | F5 . . D5 Bb4 Ab4 F4 . | \
+        G4 Bb4 C5 Eb5 G5 . F5 Eb5 | D5 . Bb4 Ab4 G4 . . .]
+&hit: [0.77 0 0.68 0.78 0.71 0.83 0 0.88 | 0.82 0 0 0.73 0.79 0.63 0.68 0 | \
+       0.74 0.66 0.78 0.73 0.89 0 0.77 0.67 | 0.80 0 0.69 0.64 0.73 0 0 0]
+: rhodes_ep pitch=&kick dur=0.68b amp=0.22 vel=&weight bark=0.81 hammer=0.62 trem=0.14 pan=0.12 >>@amp
+: rhodes_ep_simple pitch=&stabs dur=0.39b amp=0.20 vel=0.73 tone=0.57 pan=-0.24 >>@amp
+: rhodes_ep_simple pitch=&solo dur=0.62b amp=0.31 vel=&hit tone=0.64 tine=0.77 trem=0.43 pan=-0.18 >>@amp
+
+# Return to the shuffle. Split the call between the pianos, then let
+# the last chord hang in the room with the tremolo turned up.
+bpm=84
+&floor: [Eb2 . Bb2 . | C2 . G2 . | F2 . Bb1 .]
+&left: [F5 . . Eb5 . . . . | . . . . G4 . . Eb4 | G4 . Ab4 C5 . . . .]
+&right: [. . . . Bb4 . G4 . | D5 . . C5 . . . . | . . . . D5 . C5 Ab4]
+&pads: [. G3,D4 . . . . . . | . Eb3,Bb3 . . . . . . | . Ab3,Eb4 . . . Ab3,D4 . .]
+: rhodes_ep_simple pitch=&floor step=1b dur=1.43b vel=&foot amp=0.24 tone=0.42 trem=0.20 pan=-0.12 >>@amp
+: rhodes_ep pitch=&pads step=&swing dur=1.21b vel=0.57 amp=0.19 trem=0.52 pan=0.10 >>@amp
+: rhodes_ep_simple pitch=&left step=&swing dur=&phrase vel=0.70 amp=0.32 pan=-0.26 >>@amp
+: rhodes_ep pitch=&right step=&swing dur=&phrase vel=0.72 amp=0.32 tine=0.69 pan=0.23 >>@amp
+
+bpm=72
+&settle: [G4 . F4 . Eb4 . . .]
+&fade: [0.69 0 0.60 0 0.55 0 0 0]
+: rhodes_ep_simple pitch=Eb2,Bb2 dur=4.2b step=4b vel=0.64 amp=0.22 trem=0.20 pan=-0.16 >>@amp
+: rhodes_ep_simple pitch=G3,C4 dur=4.4b step=4b vel=0.57 amp=0.19 trem=0.57 pan=-0.22 >>@amp
+: rhodes_ep pitch=&settle dur=1.9b vel=&fade amp=0.31 trem=0.68 tine=0.40 pan=0.17 >>@amp
