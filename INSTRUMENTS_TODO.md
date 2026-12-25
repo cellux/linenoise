@@ -29,8 +29,9 @@ Each file should define:
 - [x] `examples/instruments/honky_tonk_piano.ln` — Honky-tonk / tack piano (detuned unison strings, bright percussive attack)
   - Ref: `~/audio/sf2/top500/piano_keys/003 Honky-Tonk.sf2`
   - Built both variants with a 14-cent unison split. The full piano adds stretched stereo strings and a resonant tack strike. Verified all 88 keys in both variants. The “Last Nickel” duet peaks at −1.00 dBFS.
-- [ ] `examples/instruments/upright_piano.ln` — Old upright piano (woody boxed resonance, soft intimate felt tone, slight tuning imperfections)
+- [x] `examples/instruments/upright_piano.ln` — Old upright piano (woody boxed resonance, soft intimate felt tone, slight tuning imperfections)
   - Ref: `~/audio/sf2/top500/piano_keys/Old Upright Piano.sf2`
+  - Built both variants with soft felt strikes and a prominent sixth harmonic around middle C. The full upright adds gently detuned stereo strings and wooden cabinet resonances. Verified all 88 keys in both variants. The “Spare Key” duet peaks at −1.00 dBFS.
 - [ ] `examples/instruments/electric_grand_cp80.ln` — Electric grand (CP-80 style: crisp metallic attack, shorter sustain, subtle chorus)
   - Ref: `~/audio/sf2/top500/piano_keys/002 Electric Grand.sf2`
 - [ ] `examples/instruments/rhodes_ep.ln` — Rhodes 73 electric piano (bell-like tine attack, warm fundamental body, bark on accents, stereo tremolo)
