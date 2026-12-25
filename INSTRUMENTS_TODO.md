@@ -32,7 +32,7 @@ Each file should define:
 - [x] `examples/instruments/upright_piano.ln` — Old upright piano (woody boxed resonance, soft intimate felt tone, slight tuning imperfections)
   - Ref: `~/audio/sf2/top500/piano_keys/Old Upright Piano.sf2`
   - Built both variants with soft felt strikes and a prominent sixth harmonic around middle C. The full upright adds gently detuned stereo strings and wooden cabinet resonances. Verified all 88 keys in both variants. The “Spare Key” duet peaks at −1.00 dBFS.
-- [ ] `examples/instruments/electric_grand_cp80.ln` — Electric grand (CP-80 style: crisp metallic attack, shorter sustain, subtle chorus)
+- [x] `examples/instruments/electric_grand_cp80.ln` — Electric grand (CP-80 style: crisp metallic attack, shorter sustain, subtle chorus)
   - Ref: `~/audio/sf2/top500/piano_keys/002 Electric Grand.sf2`
 - [ ] `examples/instruments/rhodes_ep.ln` — Rhodes 73 electric piano (bell-like tine attack, warm fundamental body, bark on accents, stereo tremolo)
   - Ref: `~/audio/sf2/top500/piano_keys/Rhodes_73.sf2`, `004 Electric Piano 1.sf2`

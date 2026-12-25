@@ -1,0 +1,268 @@
+# Electric grand (CP-80 style)  /  Night Train
+#
+# Copy either piano and the envelopes immediately above it. For the stage
+# sound, copy @amp too and append >>@amp to a part.
+#   : electric_grand_cp80_simple pitch=E2,B2 dur=0.6b amp=0.21 vel=0.75
+#   : electric_grand_cp80 pitch=G#4,B4,F#5 dur=1.5b amp=0.19 hammer=0.75
+#
+# Control   Range    Default   Both instruments
+# vel       0..1       0.74    Stroke strength, from silence to a hard accent
+# tone      0..1       0.56    Warm to bright pickup response
+# hammer    0..1       0.58    Hardness of the strike and metallic click
+# chorus    0..1       0.32    Depth and level of the stereo chorus
+# pan      -1..1       0       Stereo placement
+#                              Full instrument only
+# detune    0..0.06    0.014   Separation of paired strings in semitones
+# drive     0..1       0.26    Pickup saturation on hard strokes
+#
+# Use amp for part balance. For a direct mono pickup set chorus=0 and
+# pan=0. Short gates give tight chops, overlapping gates let the wire sing.
+
+sr=48000 ch=2 bpm=118 step=1/2b root=E4 scale=major
+
+# Sketch piano ------------------------------------------------------------
+
+~cps.low:  adsr attack=9ms hold=12ms decay=9.8s:exp sustain=0 release=475ms:exp
+~cps.high: adsr attack=4ms hold=7ms decay=2.7s:exp sustain=0 release=385ms:exp
+~cps.tip:  adsr attack=2ms hold=3ms decay=0.74s:exp sustain=0 release=245ms:exp
+~cps.wire: env attack=3ms hold=15ms decay=560ms:exp
+~cps.tick: env attack=1ms decay=53ms:exp
+
+electric_grand_cp80_simple:
+v=(${vel=0.74})
+h=(${hammer=0.58})
+c=(${chorus=0.32})
+light=(0.18+0.58*${tone=0.56}+0.88*$v*$v)
+x=(($pitch-30)/18)
+bass=(1/(1+$x*$x*$x*$x))
+y=(($pitch-44)/24)
+mid=(1/(1+$y*$y*$y*$y*$y*$y))
+z=(($pitch-48)/41)
+ring=(1/(1+$z*$z*$z*$z*$z*$z*$z*$z))
+# A round sustain with a bright octave and a short spray of upper modes.
+osc pitch=$pitch phase=0.24 amp=1-0.59*$bass
+osc pitch=$pitch+12.02 phase=0.68 amp=(0.055+0.28*$ring+0.62*$bass)*(0.72+0.28*$light)
+add
+osc pitch=$pitch+19.06 phase=0.04 amp=(0.14*$ring+0.77*$bass)*(0.76+0.24*$light)
+add
+osc wave=pulse pw=0.123 pitch=$pitch+0.14 phase=0.39
+filter type=hp12 freq=1050 track=1 q=0.96
+gain level=$ring*(0.57+1.19*$bass)*$light*(0.52+(0.6+$h)*~cps.wire)
+add
+filter type=lp12 freq=(2300+2650*~cps.wire)*$light track=0.38 q=0.77
+dup | gain level=~cps.tip
+over | gain level=~cps.high
+mix balance=$ring
+swap | gain level=~cps.low
+mix balance=$mid
+osc wave=noise seed=32 | filter type=bp12 freq=3150*$light q=1.45
+gain level=(0.70+2.42*$bass)*$h*$light*$v*~cps.tick
+add
+gain level=$amp*$v*(0.05+0.38*$v)*(1-0.53*$bass+0.66*(1-$ring))
+chorus delay=11ms voices=2 depth=0.48*$c rate=0.61 level=0.65*$c
+pan pos=${pan=0}
+
+# Full piano --------------------------------------------------------------
+
+~cp.bass:   adsr attack=13ms:s hold=16ms decay=9.9s:exp sustain=0 release=490ms:exp
+~cp.body:   adsr attack=8ms:s hold=12ms decay=12.4s:exp sustain=0 release=480ms:exp
+~cp.high:   adsr attack=4ms hold=9ms decay=3.35s:exp sustain=0 release=415ms:exp
+~cp.tip:    adsr attack=2ms hold=3ms decay=0.55s:exp sustain=0 release=310ms:exp
+~cp.ring:   env attack=3ms hold=24ms decay=1.65s:exp
+~cp.edge:   env attack=2ms hold=8ms decay=485ms:exp
+~cp.click:  env attack=1ms hold=2ms decay=46ms:exp
+~cp.return: env attack=7ms hold=6ms decay=188ms:exp
+
+electric_grand_cp80:
+v=(${vel=0.74})
+h=(${hammer=0.58})
+c=(${chorus=0.32})
+d=(${detune=0.014})
+pre=(${drive=0.26})
+force=($v*$v)
+light=(0.20+0.67*${tone=0.56}+0.78*$force)
+edge=($light*$force*(0.49+1.16*$h))
+# Model the six main velocity layers continuously. Hard strokes excite
+# an extra band above the eighth partial and die away a little sooner.
+accent=($force*$force*$force)
+x=(($pitch-29)/16)
+bass=(1/(1+$x*$x*$x*$x))
+deep=(1/(1+($pitch-22)*($pitch-22)/38))
+y=(($pitch-43)/25)
+mid=(1/(1+$y*$y*$y*$y*$y*$y*$y*$y))
+z=(($pitch-46)/41)
+ring=(1/(1+$z*$z*$z*$z*$z*$z*$z*$z*$z*$z))
+tenor=(1/(1+($pitch-48)*($pitch-48)/39))
+bell=(1/(1+($pitch-72)*($pitch-72)/45))
+# The short bass strings are stiff. Their third to fifth modes carry
+# the pitch. The stretch falls away in the tenor and rises in the treble.
+r=(($pitch-50)/48)
+key=($pitch-0.015+0.055*$force-0.14*$bass-0.23*$deep+0.089*$r*$r*$r*$r*$r)
+stiff=(0.0018+0.002*$bass+0.010*$deep+0.067*$r*$r*$r*$r)
+two=($key+12+3*$stiff)
+three=($key+19.01955+8*$stiff)
+# A quieter second string keeps the fundamental present between beats.
+osc pitch=$key phase=0.20 amp=0.91
+osc pitch=$key-$d phase=0.24 amp=0.09
+add | gain level=1-0.57*$bass-0.29*$deep
+osc pitch=$two phase=0.71 amp=0.77
+osc pitch=$two+0.83*$d phase=0.68 amp=0.23
+add | gain level=(0.028+0.18*$ring+0.56*$bass+0.40*$tenor-0.27*$deep+0.087*$bell+0.20/(1+($pitch-81)*($pitch-81)/26))*(0.69+0.31*$light)
+add
+osc pitch=$three phase=0.12 amp=0.009+0.059*$ring+0.77*$bass+0.05*$tenor+0.27*$bell
+osc pitch=$key+24+15*$stiff phase=0.56 amp=0.097*$mid+0.38*$bass+0.39*$deep+0.25*$bell
+add
+osc pitch=$key+27.863+24*$stiff phase=0.32 detune=$d amp=0.13*$mid+0.15*$bass+0.62*$deep+0.19*$bell
+add | gain level=(0.52+0.48*$light)*(0.81+0.26*~cp.ring)
+add
+# A notch at the eighth mode, then the narrow metallic ring heard on
+# middle C. The two sides of the notch have different decay rates.
+osc pitch=$key+31.02+35*$stiff phase=0.95 amp=0.098+0.07*$bass+0.42*$deep
+osc pitch=$key+33.688+48*$stiff phase=0.37 detune=$d amp=0.19-0.065*$bass+0.17*$deep
+add
+osc pitch=$key+36+63*$stiff phase=0.58 amp=0.010+0.058*$tenor+0.12*$bell*$edge
+add | gain level=$ring*$light*(0.52+0.54*~cp.ring+0.26*$h*~cp.edge)
+add
+osc pitch=$key+38.039+80*$stiff phase=0.77 amp=0.006+0.31*$force*$h*(1-$bass)
+osc pitch=$key+39.863+99*$stiff phase=0.41 amp=0.014+0.16*$tenor+0.10*$bass
+add
+osc pitch=$key+41.513+120*$stiff phase=0.02 amp=0.058+0.08*$bass+0.06*$tenor
+add
+osc pitch=$key+43.02+143*$stiff phase=0.83 amp=0.034+0.10*$bass+0.20*$deep
+add | gain level=$mid*$light*(0.18+0.78*~cp.ring+0.15*~cp.edge)
+add
+# Pickup bite. Spread the high modes in time and let them collapse
+# quickly into the low strings. Keep the hammer itself much shorter.
+osc wave=pulse pitch=$key+0.64 pw=0.031 phase=0.25
+filter type=hp12 freq=1960 q=0.94
+filter type=ap12 freq=2400 q=1.7
+filter type=lp12 freq=4450*$light q=0.81
+gain level=(0.12*$ring+3.18*$bass+0.25*$tenor)*(0.32*$bass+$edge)*(0.29*~cp.ring+1.97*~cp.edge)
+add
+eq type=peak freq=2180 q=2.1 gain=0.90+0.32*$light
+filter type=lp12 freq=(2870+3400*~cp.edge)*(0.44+0.56*$light) track=0.26 q=0.76
+# A quick damper at key-up, even when the lower notes are still ringing.
+dup | gain level=~cp.tip
+over | gain level=~cp.high
+mix balance=$ring
+over | gain level=~cp.body
+mix balance=$mid*(1-0.31*$accent)
+swap | gain level=~cp.bass
+mix balance=$bass
+gain level=1+0.11*$edge*~cp.edge
+osc wave=noise seed=42 | filter type=bp12 freq=3060*$light q=1.2
+gain level=~cp.click
+comb pitch=$key max=40ms feedback=0.74 damp=0.25
+gain level=(1.13+1.21*$bass)*$h*$edge*~cp.edge
+osc wave=noise seed=67 | filter type=bp12 freq=375 track=0.12 q=2.4
+gain level=(0.22+0.34*$h)*~cp.return
+add | filter type=lp12 freq=6100 q=0.72
+add
+balance=((1-0.45*$bass-0.19*$tenor-0.13*$bell+0.36*(1-$ring))/(0.87+0.26*$edge))
+gain level=0.56*$balance
+distort type=asym drive=0.23*$pre*$force cutoff=12500 level=1.7
+gain level=$amp*$v*(0.026+0.58*$v)
+chorus delay=13ms voices=3 depth=0.55*$c rate=0.51 level=0.73*$c
+pan pos=${pan=0}
+
+# Optional amp ------------------------------------------------------------
+
+@amp: tail=2.85s
+eq type=peak freq=340 q=0.9 gain=0.88
+delay type=pingpong time=3/4b feedback=0.19 tone=-0.26 mix=0.087
+reverb type=dattorro decay=1.18s size=0.86 predelay=17ms damp=0.52 width=0.88 mix=0.13
+
+@master:
+dcblock freq=22
+width amount=1.28 bass.mono=110
+gain level=7db
+limit ceiling=-1db release=68ms
+
+# Night Train — 4/4. The bass marks two groups of three eighths and
+# one of two. Play the top line just across that rhythm.
+&rail: [0.83 0 0 0.69 0 0 0.76 0]
+&gate: [0.77b 0.38b 0.33b 0.46b 0.64b 0.37b 0.52b 0.38b]
+&feet: [E2 . . B2 . . E3 . | C#2 . . G#2 . . B2 . | \
+        A1 . . E2 . . A2 . | B1 . . F#2 . . B2 .]
+
+# Call. A rising whole step and a drop to the third, then a short rest.
+&call: [B4 . C#5 G#4 . . E4 F#4 | G#4 . . E4 B4 . G#4 . | \
+        C#5 . E5 B4 . A4 G#4 E4 | F#4 . . D#4 F#4 . . .]
+&hit: [0.84 0 0.73 0.86 0 0 0.64 0.69 | 0.79 0 0 0.67 0.83 0 0.71 0 | \
+       0.85 0 0.89 0.75 0 0.72 0.68 0.61 | 0.78 0 0 0.62 0.79 0 0 0]
+: electric_grand_cp80_simple pitch=&feet dur=0.65b vel=&rail amp=0.335 tone=0.44 pan=-0.12 >>@amp
+: electric_grand_cp80_simple pitch=&call dur=&gate vel=&hit amp=0.38 pan=-0.08 >>@amp
+
+# Answer. Keep the first bar, fill in the gap and turn the last two
+# notes into an ascending pickup.
+&answer: [B4 . C#5 G#4 . . E4 F#4 | G#4 . E4 G#4 B4 C#5 E5 . | \
+          C#5 . E5 F#5 . E5 B4 A4 | G#4 F#4 . D#4 F#4 G#4 B4 D#5]
+&hit: [0.84 0 0.73 0.86 0 0 0.64 0.69 | 0.79 0 0.62 0.72 0.77 0.71 0.89 0 | \
+       0.85 0 0.78 0.91 0 0.74 0.68 0.60 | 0.73 0.67 0 0.59 0.72 0.66 0.79 0.84]
+: electric_grand_cp80 pitch=&feet dur=0.65b vel=&rail amp=0.26 tone=0.44 pan=0.04 >>@amp
+: electric_grand_cp80 pitch=&answer dur=&gate vel=&hit amp=0.29 chorus=0.48 pan=0.10 >>@amp
+
+# Duet. Chords on the offbeats under a high answer in sixths.
+bpm=121
+&chop: [. G#3,D#4 . . . F#3,B3 . . | . E3,B3 . . . E3,G#3 . . | \
+        . C#3,G#3 . . . E3,B3 . . | . D#3,A3 . . . F#3,C#4 . .]
+&lead: [G#4,E5 . . F#4,D#5 . E4,C#5 B4 . | G#4 . B4 C#5 . . E5 G#5 | \
+        A5 . G#5 E5 C#5 . B4 A4 | F#4,D#5 . . E4,C#5 . D#4,B4 . .]
+&hit: [0.81 0 0 0.73 0 0.69 0.73 0 | 0.78 0 0.70 0.84 0 0 0.73 0.80 | \
+       0.91 0 0.78 0.83 0.73 0 0.69 0.61 | 0.80 0 0 0.72 0 0.68 0 0]
+: electric_grand_cp80_simple pitch=&feet dur=0.58b amp=0.29 vel=&rail tone=0.51 pan=-0.18 >>@amp
+: electric_grand_cp80_simple pitch=&chop dur=0.26b amp=0.20 vel=0.71 hammer=0.71 pan=-0.29 >>@amp
+: electric_grand_cp80 pitch=&lead dur=&gate amp=0.29 vel=&hit tone=0.61 chorus=0.57 pan=0.19 >>@amp
+
+# Bridge. Change seats. Leave space between the low melody and its echo.
+bpm=116
+&pedal: [C#2,G#2 . B1,F#2 . | A1,E2 . G#1,D#2 .]
+&low: [E4 . F#4 G#4 . . . . | D#4 . F#4 B3 . . . . | \
+       C#4 . E4 A3 . . . . | B3 . C#4 D#4 . . . .]
+&echo: [. . . . E5 . F#5 G#5 | . . . . D#5 . F#5 B4 | \
+        . . . . C#5 . E5 A4 | . . . . B4 C#5 D#5 F#5]
+&ask: [0.78 0 0.67 0.76 0 0 0 0]
+&reply: [0 0 0 0 0.69 0 0.61 0.67 | 0 0 0 0 0.70 0 0.62 0.59 | \
+         0 0 0 0 0.72 0 0.67 0.62 | 0 0 0 0 0.68 0.66 0.71 0.76]
+: electric_grand_cp80 pitch=&pedal step=2b dur=2.7b amp=0.19 vel=0.66 hammer=0.35 pan=0.08 >>@amp
+: electric_grand_cp80 pitch=&low dur=0.87b amp=0.30 vel=&ask tone=0.41 detune=0.022 pan=0.21 >>@amp
+: electric_grand_cp80_simple pitch=&echo dur=0.39b amp=0.31 vel=&reply chorus=0.67 pan=-0.25 >>@amp
+
+# Climb. Exchange sixteenth-note runs across the bar, then lean into B7.
+bpm=123 step=1/4b
+&climb: [C#4 E4 G#4 B4 C#5 . B4 G#4 . . . . . . . . | \
+         A3 C#4 E4 G#4 A4 . G#4 E4 . . . . . . . . | \
+         F#3 A3 C#4 E4 F#4 . A4 C#5 . . . . . . . . | \
+         B3 D#4 F#4 A4 B4 . C#5 D#5 . . . . . . . .]
+&fall: [. . . . . . . . E5 . C#5 B4 G#4 E4 G#4 B4 | \
+        . . . . . . . . C#5 . B4 A4 G#4 E4 A4 C#5 | \
+        . . . . . . . . E5 . C#5 A4 F#4 A4 C#5 E5 | \
+        . . . . . . . . F#5 . A5 G#5 F#5 D#5 B4 .]
+&rise: [0.84 0.64 0.69 0.75 0.88 0 0.70 0.67 0 0 0 0 0 0 0 0]
+&drop: [0 0 0 0 0 0 0 0 0.91 0 0.80 0.70 0.79 0.71 0.76 0.82]
+&bass: [C#2 . G#2 B2 | A1 . E2 A2 | F#1 . C#2 F#2 | B1 B2 A2 F#2]
+: electric_grand_cp80 pitch=&bass step=1b dur=0.76b amp=0.22 vel=0.81 tone=0.49 pan=0.08 >>@amp
+: electric_grand_cp80_simple pitch=&climb dur=0.33b amp=0.28 vel=&rise tone=0.66 pan=-0.26 >>@amp
+: electric_grand_cp80 pitch=&fall dur=0.36b amp=0.26 vel=&drop drive=0.43 hammer=0.72 pan=0.21 >>@amp
+
+# Reprise. Trade the opening hook over a descending bass, then let
+# the added ninth ring through the last chord.
+bpm=118 step=1/2b
+&base: [E2 . . B2 . . E3 . | D#2 . . F#2 . . B2 . | C#2 . . G#2 . . B2 .]
+&one: [B4 . C#5 G#4 . . E4 F#4 | . . . . . . . . | E4 . F#4 G#4 . . . .]
+&two: [. . . . . . . . | B4 . C#5 F#4 . . D#4 F#4 | . . . . B4 C#5 E5 .]
+: electric_grand_cp80_simple pitch=&base dur=0.72b vel=&rail amp=0.31 tone=0.42 pan=-0.14 >>@amp
+: electric_grand_cp80_simple pitch=&one dur=&gate vel=0.76 amp=0.35 pan=-0.25 >>@amp
+: electric_grand_cp80 pitch=&two dur=&gate vel=0.80 amp=0.31 chorus=0.51 pan=0.20 >>@amp
+
+bpm=108
+&steps: [A1,E2 . . . B1,F#2 . . .]
+&chords: [C#4,E4 . . . D#4,A4 . . .]
+&line: [C#5 . B4 A4 F#4 . D#4 F#4]
+: electric_grand_cp80 pitch=&steps dur=1.52b amp=0.19 vel=0.76 pan=0.06 >>@amp
+: electric_grand_cp80_simple pitch=&chords dur=1.36b amp=0.20 vel=0.69 pan=-0.24 >>@amp
+: electric_grand_cp80 pitch=&line dur=&gate amp=0.28 vel=0.75 pan=0.17 >>@amp
+
+bpm=96
+: electric_grand_cp80_simple pitch=E2,B2,E3 dur=3.3b amp=0.19 vel=0.69 tone=0.45 pan=-0.16 >>@amp
+: electric_grand_cp80 pitch=G#3,B3,F#4,E5 dur=3.6b amp=0.21 vel=0.74 chorus=0.65 pan=0.14 >>@amp
