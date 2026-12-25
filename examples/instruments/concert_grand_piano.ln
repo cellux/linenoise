@@ -1,214 +1,265 @@
-# Concert Grand Piano — Simple & Complex Variants
+# Concert grand piano  /  After the Rain
 #
-# Synthesized recreation inspired by:
-#   - ~/audio/sf2/top500/piano_keys/000_Concert Grand.sf2
-#   - ~/audio/sf2/top500/piano_keys/Piano Steinway B Perfect 2.0.sf2
-#   - ~/audio/sf2/top500/piano_keys/BOSENDORFER.sf2
+# Copy either block with the envelopes immediately above it. Both play dry.
+# For the recital sound, also copy the two buses and append >>@soundboard.
+#   : concert_grand_simple pitch=D3,A3,F4 dur=2b amp=0.16 vel=0.62
+#   : concert_grand pitch=A4 dur=3b amp=0.28 vel=0.8 body=0.7
 #
-# Two copy-pasteable variants are defined below, each with its own grouped
-# `~` envelopes so you can drop either block straight into your own score
-# (works great dry straight into master, or routed into `@soundboard:`):
+# Set amp for mix level and vel for the weight of each stroke. For a velocity
+# sequence use decimal values in brackets, as in the score below. Use dur for
+# the time until the damper falls. Overlap notes to hold a harmony together.
 #
-#   1. `concert_grand_simple` -- lightweight, fast-rendering grand piano
-#      (1:1 FM string core + stretched 2.01x partial + felt knock + LP12)
-#   2. `concert_grand`        -- full 9-foot concert grand acoustic model
-#      (coherent-phase 3-string unison, stretched stiff-string partials
-#      2.01x/3.015x/4.02x, register-scaled bass/treble decay & wound-copper
-#      overtones, velocity felt hammer + brush, spruce soundboard resonances)
+# Control   Range    Default    Both pianos
+# vel       0..1       0.78     Force of the blow, from silence to fortissimo
+# tone      0..1       0.55     Dark, rounded sound to bright upper strings
+# hammer    0..1       0.55     Felt and key noise
+# pan      -1..1       0        Position of the instrument
 #
-# Macro Parameters (Surge-XT-style high-level musical controls):
-#   Parameter | Range     | Default | Musical effect
-#   --------- | --------- | ------- | ------------------------------------------
-#   vel       | 0.0 .. 1  | 0.78    | Strike intensity: FM bloom, filter, hammer
-#   tone      | 0.0 .. 1  | 0.55    | Dark closed-lid warmth -> open-lid sparkle
-#   hammer    | 0.0 .. 1  | 0.55    | Cushioned felt -> articulate wooden strike
-#   body      | 0.0 .. 1  | 0.60    | [complex] Soundboard resonance & bass depth
-#   width     | 0.0 .. 1  | 0.78    | [complex] Stereo 3-string unison spread
-#   detune    | 0 .. 0.05 | 0.014   | [complex] 3-string unison tuning spread (st)
-#   pan       | -1 .. +1  | 0.0     | Stereo position (complex adds key-spread)
+#                              Full piano only
+# body      0..1       0.60     Depth of the bass and soundboard response
+# width     0..1       0.78     Stereo string image and keyboard spread
+# detune    0..0.05    0.014    Unison tuning in semitones
 #
-# Quick copy-paste usage:
-#   : concert_grand_simple pitch=C4 dur=2b amp=0.28 vel=0.7 tone=0.5
-#   : concert_grand        pitch=D3:m9 dur=3b amp=0.18 vel=0.65 tone=0.6 body=0.7
-#
-# Showcase score: "Conversation for Two Grands" (Call -> Answer -> Duet)
-#   1. Call   (Simple solo, left)   -- lean grand states the D-minor motif
-#   2. Answer (Complex solo, right) -- concert grand answers with full depth
-#   3. Duet I (Counterpoint)        -- mellow simple arpeggios + soaring complex
-#   4. Duet II (Bravura climax)     -- high-velocity trading across full range
-#   5. Duet III (Picardy cadence)   -- soft ritardando resolution into Dmaj9
+# Voiced against 000_Concert Grand, Steinway B Perfect 2.0 and BOSENDORFER.
+# All sound is synthesized at render time.
 
-sr=48000 ch=2 bpm=80 step=1/2b scale=minor root=D4
+sr=48000 ch=2 bpm=76 step=1/2b scale=minor root=D4
 
-# ============================================================================
-# Variant 1: SIMPLE — Copy from here through `concert_grand_simple:`
-# ============================================================================
+# Sketch piano ------------------------------------------------------------
 
-~cgs.amp: adsr attack=10ms:lin hold=14ms decay=2.8s:exp sustain=0.02 release=220ms:exp
-~cgs.fm:  env  attack=4ms:lin  decay=720ms:exp
-~cgs.flt: env  attack=4ms:lin  decay=420ms:exp
-~cgs.hit: env  attack=2ms:lin  decay=22ms:exp
+~cgs.ring: adsr attack=12ms:s hold=18ms decay=8.6s:exp sustain=0 release=310ms:exp
+~cgs.top:  adsr attack=5ms:lin decay=1.35s:exp sustain=0 release=210ms:exp
+~cgs.edge: env attack=3ms decay=680ms:exp
+~cgs.felt: env attack=2ms decay=76ms:exp
 
 concert_grand_simple:
-vel=${vel=0.75}
-tone=${tone=0.55}
-hammer=${hammer=0.50}
-pan_pos=${pan=0}
-# Tonal warmth-to-brilliance curve from `tone` (0..1) and `vel` (0..1).
-brt=(0.55+0.95*$tone)
-# Warm 1:1 FM string core + stretched 2nd partial (+12.08 st = 2.01x).
-osc wave=sine pitch=$pitch
-osc wave=sine pitch=$pitch fm=(0.14+0.55*$vel*$brt)*~cgs.fm
-osc wave=sine pitch=$pitch+12.08 | gain level=(0.24+0.30*$vel*$brt)*(0.45+0.55*~cgs.fm)
+v=(${vel=0.78})
+light=(0.22+0.65*${tone=0.55}+0.54*$v)
+x=(($pitch-37)/26)
+low=(1/(1+$x*$x*$x*$x))
+# A narrow pulse fills in the higher modes, with a dip near harmonic eight.
+osc wave=pulse pitch=$pitch+0.025 pw=0.124 phase=0.06
+filter type=hp12 freq=800 track=0.94 q=0.7
+gain level=$light*(0.14+0.96*$low)*(0.55+~cgs.edge)
+osc pitch=$pitch phase=0.23 amp=(1.12-0.48*$low)
 add
-# Soft felt hammer knock.
-osc wave=brown seed=11 | filter type=bp12 freq=360 q=1.2 | gain level=$hammer*(0.05+0.12*$vel)*~cgs.hit
+osc pitch=$pitch+12.012 phase=0.62 detune=0.024 amp=(0.12+0.76*$low)*(0.75+0.25*$light)
 add
-# Acoustic rolloff with velocity & tone macro control.
-filter type=hp12 freq=90 q=0.70
-filter type=lp12 freq=(520+$vel*1100+~cgs.flt*(480+$vel*2200))*$brt q=0.78 track=0.45
-gain level=$amp*0.72*~cgs.amp
-pan pos=$pan_pos
+osc pitch=$pitch+19.05 phase=0.57 amp=(0.05+0.34*$low)*$light
+add
+filter type=hp12 freq=72 q=0.72
+filter type=lp12 freq=(1380+1940*~cgs.edge)*$light track=0.52 q=0.7
+~cgs.top
+~cgs.ring
+mix balance=$low
+mul
+osc wave=noise seed=38 | filter type=bp12 freq=610 q=1.4
+gain level=${hammer=0.55}*(0.6+$v)*~cgs.felt
+add
+gain level=$amp*$v*(0.24+0.79*$v)*(1-0.31*$low)
+pan pos=${pan=0}
 
-# ============================================================================
-# Variant 2: COMPLEX — Copy from here through `concert_grand:`
-# ============================================================================
+# Concert piano -----------------------------------------------------------
 
-# Register-blended amplitude envelopes: long bass sustain + crisp treble decay.
-~cg.low:   adsr attack=12ms:lin hold=18ms decay=4.6s:exp  sustain=0.03  release=320ms:exp
-~cg.hi:    adsr attack=5ms:lin  hold=6ms  decay=0.55s:exp sustain=0.002 release=180ms:exp
-
-# Partial & filter brightness envelopes (upper harmonics decay faster than f0).
-~cg.fm:    env  attack=4ms:lin  decay=900ms:exp
-~cg.h2:    env  attack=5ms:lin  decay=2.8s:exp
-~cg.h34:   env  attack=4ms:lin  decay=1.6s:exp
-~cg.flt:   env  attack=4ms:lin  decay=480ms:exp
-
-# Felt hammer mechanical transients (wooden soundboard knock + felt brush).
-~cg.thump: env  attack=2ms:lin  decay=26ms:exp
-~cg.felt:  env  attack=2ms:lin  decay=16ms:exp
+~cg.bass:   adsr attack=33ms:s hold=28ms decay=16s:exp sustain=0 release=480ms:exp
+~cg.mid:    adsr attack=17ms:s hold=18ms decay=3.45s:exp sustain=0 release=300ms:exp
+~cg.high:   adsr attack=9ms:s hold=12ms decay=1.06s:exp sustain=0 release=270ms:exp
+~cg.tip:    adsr attack=4ms:s decay=290ms:exp sustain=0 release=210ms:exp
+~cg.wire:   adsr attack=6ms decay=2.2s:exp sustain=0 release=195ms:exp
+~cg.glint:  env attack=3ms decay=410ms:exp
+~cg.knock:  env attack=3ms decay=210ms:exp
+~cg.felt:   env attack=1ms decay=43ms:exp
 
 concert_grand:
-vel=${vel=0.80}
-tone=${tone=0.55}
-hammer=${hammer=0.55}
-body=${body=0.60}
-u_width=${width=0.78}
-u_det=${detune=0.014}
-pan_bias=${pan=0}
-# Parenthesized register weights across C1 (24) .. C7 (96) + macro curves.
-hi=(($pitch-24)/72)
-lo=(1-$hi)
-brt=(0.50+0.95*$tone)
-hmr=(0.25+1.35*$hammer)
-bdy=(0.45+0.95*$body)
-# 1. Warm harmonic FM core (1:1 carrier/modulator avoids foldback beating).
-osc wave=sine pitch=$pitch
-osc wave=sine pitch=$pitch fm=(0.16+0.62*$vel*$brt+0.50*$lo*$vel)*~cg.fm
-# 2. Pure treble fundamental reinforcement so upper octaves sing clearly over H2.
-osc wave=sine pitch=$pitch | gain level=0.45*$hi
+v=(${vel=0.78})
+lid=(${tone=0.55})
+board=(${body=0.60})
+spread=(${width=0.78})
+beat=(${detune=0.014})
+light=(0.23+0.56*$lid+0.74*$v*$v)
+# Smooth register crossfades over A0..C8. The wound strings give way to
+# plain wire before the long decay disappears entirely.
+x=(($pitch-30)/22)
+wound=(1/(1+$x*$x*$x*$x))
+y=(($pitch-41)/23)
+dark=(1/(1+$y*$y*$y*$y))
+z=(($pitch-46)/25)
+middle=(1/(1+$z*$z*$z*$z))
+t=(($pitch-39)/45)
+top=(1/(1+$t*$t*$t*$t*$t*$t))
+# Stretch in semitones. Mode n lies (n*n-1) stiffness units above n*f0.
+# Shorter, stiffer treble strings depart further from the harmonic series.
+r=(($pitch-40)/40)
+stiff=(0.00095+0.019*$r*$r*$r*$r)
+key=($pitch+0.036*$r*$r*$r)
+second=($key+12+3*$stiff)
+third=($key+19.01955+8*$stiff)
+# One central string and two quieter strings with different tunings.
+# Give their octaves different starting phases and rates of beating.
+osc pitch=$key phase=0.12 amp=(0.80-0.18*$dark)
+osc pitch=$key-0.84*$beat phase=0.98
+osc pitch=$key+1.16*$beat phase=0.26
+lr.merge | gain level=0.33+0.27*$dark
+add | gain level=(1.31-0.82*$dark)
+osc pitch=$second phase=0.52 amp=0.62
+osc pitch=$second+0.76*$beat phase=0.35
+osc pitch=$second-1.28*$beat phase=0.69
+lr.merge | gain level=0.51
+add | gain level=(0.184+0.83*$dark)*(0.68+0.32*$light)
 add
-# 3. Stiff-string stretched 2nd partial (+12.08 st = 2.01x).
-osc wave=sine pitch=$pitch+12.08 | gain level=(0.14+0.14*$vel*$brt+$lo*(0.36+0.42*$vel))*(0.45+0.55*~cg.h2)
+osc pitch=$third phase=0.82 detune=1.6*$beat amp=(0.085+0.325*$dark)*(0.52+0.48*$light)
 add
-# 4. Stretched 3rd (+19.10 st = 3.015x) & 4th (+24.16 st = 4.02x) partials.
-osc wave=sine pitch=$pitch+19.10 | gain level=(0.06+0.14*$vel*$brt+$lo*(0.22+0.32*$vel))*(0.35+0.65*~cg.h34)
+# A less regular series above the third. The strike point leaves a hollow
+# around the eighth and ninth modes, then a second band of coppery sound.
+osc pitch=$key+24+15*$stiff phase=0.33 detune=1.23*$beat amp=(0.05+0.21*$dark+0.26*$wound)
+osc pitch=$key+27.863+24*$stiff phase=0.69 amp=(0.03+0.10*$dark+0.27*$wound)
 add
-osc wave=sine pitch=$pitch+24.16 | gain level=(0.05+0.16*$vel*$brt+$lo*(0.15+0.25*$vel))*(0.30+0.70*~cg.h34)
+osc pitch=$key+31.02+35*$stiff phase=0.18 detune=2.1*$beat amp=(0.21*$dark+0.21*$wound)
+add | gain level=$light*(0.63+0.37*~cg.wire)
 add
-# 5. Wound-copper bass overtone layer (driven by `$body` and `$lo`, vanishes in treble).
-osc wave=saw pitch=$pitch detune=0.006 | filter type=lp12 freq=2400 q=0.72 | gain level=$lo*$lo*$bdy*(0.50+0.90*$vel)*(0.45+0.55*~cg.fm)
+osc pitch=$key+33.688+48*$stiff phase=0.92 amp=0.24
+osc pitch=$key+36+63*$stiff phase=0.24 amp=0.14
 add
-# 6. Cushioned felt hammer strike (soundboard knock + soft felt wire brush).
-osc wave=brown seed=19 | filter type=bp12 freq=340 q=1.2 | gain level=$hmr*(0.04+0.12*$vel)*~cg.thump
+osc pitch=$key+39.863+99*$stiff phase=0.37 detune=$beat amp=0.36
 add
-osc wave=pink  seed=43 | filter type=bp12 freq=2300 q=1.3 track=0.35 | gain level=$hmr*(0.02+0.08*$vel)*~cg.felt
+osc pitch=$key+41.513+120*$stiff phase=0.78 amp=0.43
 add
-# 7. Spruce soundboard shaping & velocity/tone-responsive low-pass rolloff.
-filter type=hp12 freq=122 q=0.72
-filter type=lp12 freq=(760+$vel*1750+~cg.flt*(780+$vel*3400))*$brt q=0.78 drive=0.04 track=0.42
-eq type=peak freq=265 gain=1.4db q=1.1
-eq type=peak freq=1060 gain=2.0db q=1.3
-eq type=highshelf freq=4800 gain=-2.0db q=0.7
-# 8. Register-blended two-stage amplitude envelope + keyboard-aware stereo pan.
-gain level=$amp*($lo*~cg.low+$hi*~cg.hi)
-pan pos=$pan_bias+($pitch-60)*0.011
-# 3-string unison starting in phase on hammer impact, blooming into stereo warmth.
-bus unison=3 detune=$u_det spread=$u_width phase=0 tail=3.5s
+osc pitch=$key+43.02+143*$stiff phase=0.12 amp=0.28
+add
+osc pitch=$key+44.405+168*$stiff phase=0.59 detune=1.8*$beat amp=0.21
+add
+osc pitch=$key+46.882+224*$stiff phase=0.94 amp=0.14
+add | gain level=$wound*$light
+gain level=0.46+0.66*~cg.wire+0.25*~cg.glint
+add
+# High modes of the winding. A pair of narrow, stretched pulse trains
+# above the additive bank catches the rasp on a hard bass strike.
+osc wave=pulse pw=0.113 pitch=$key+0.42 phase=0.17
+osc wave=pulse pw=0.121 pitch=$key+0.68 phase=0.73
+lr.merge | filter type=hp12 freq=3900 track=1 q=0.78
+filter type=lp12 freq=2550*$light q=0.72
+gain level=$wound*$wound*$light
+gain level=1.1+2.0*~cg.wire+0.95*~cg.glint
+add
+# The bridge radiates very little of the lowest fundamental. Keep the
+# second and third modes strong and let the belly colour nearby notes.
+filter type=hp12 freq=92-32*$board q=0.73
+eq type=peak freq=117 q=3.2 gain=0.9+0.55*$board
+eq type=peak freq=267 q=2.6 gain=1.20
+eq type=peak freq=435 q=3.4 gain=0.84
+filter type=lp12 freq=(2480+1400*~cg.glint)*(0.48+0.56*$light) track=0.31 q=0.72
+# Two slopes to the decay. Leave a quiet, slowly dying aftersound under
+# the fast vibration, with much less of it at the very top of the keyboard.
+slow=(0.81*$top*$top/(1+($pitch-30)*($pitch-30)/295))
+~cg.tip
+~cg.high
+mix balance=$top
+~cg.mid
+mix balance=$middle
+~cg.bass
+mix balance=$slow
+mul
+# Short stereo burst through a tuned delay for the hammer against the wire.
+# A separate low, hollow knock stays near the soundboard modes on every key.
+osc wave=noise seed=17
+osc wave=noise seed=29
+lr.merge | filter type=bp12 freq=1550*$light track=0.20 q=1.05
+gain level=~cg.felt*$light
+comb pitch=$key+0.05 max=40ms feedback=0.78 damp=0.32
+gain level=0.24*~cg.glint
+osc wave=noise seed=41 | filter type=bp12 freq=310 track=0.12 q=2.6
+gain level=(0.50+$board)*~cg.knock
+osc wave=pink seed=59 | filter type=bp12 freq=148 q=5.5
+gain level=0.32*$board*~cg.knock
+add
+add | gain level=${hammer=0.55}*(0.63+0.84*$v)
+add
+filter type=lp12 freq=4900+2500*$lid track=0.17 q=0.70
+width amount=$spread*1.23
+gain level=$amp*$v*(0.24+0.79*$v)*(1-0.29*$dark-0.21*$wound)
+pan pos=${pan=0}+$spread*($pitch-60)*0.009
 
-# ============================================================================
-# Optional Concert Hall Acoustics & Mastering
-# ============================================================================
+# Shared room -------------------------------------------------------------
 
-@soundboard: tail=4.2s
-haas time=6.0ms mix=0.28
-diffuse size=0.70 decay=0.36 mix=0.18
-reverb type=dattorro decay=2.3s size=1.40 predelay=24ms damp=0.66 mod=0.16 width=0.96 mix=0.26 level=1.15
-eq type=highshelf freq=3200 gain=-2.2db q=0.7
+@soundboard: tail=4s
+diffuse size=0.52 decay=0.32 mix=0.15
+reverb type=dattorro decay=2.25s size=1.24 predelay=21ms damp=0.6 mod=0.12 width=0.95 mix=0.22 level=1.15
 
 @master:
-dcblock freq=20
-width amount=1.10 bass.mono=115
-gain level=1.5db
-limit ceiling=-0.4db release=60ms
+dcblock freq=18
+width amount=1.04 bass.mono=100
+gain level=3.6db
+limit ceiling=-0.8db release=85ms
 
-# ============================================================================
-# 1. CALL — Simple Variant Solo (left, intimate clear statement of the theme)
-# ============================================================================
-&call.arp: [D2 A2 D3 F3 A3 F3 D3 A2 | Bb1 F2 Bb2 D3 F3 D3 Bb2 F2 | G1 D2 G2 Bb2 D3 Bb2 G2 D2 | A1 E2 A2 C#3 E3 C#3 A2 E2]
-&call.mel: [. . A4 . Bb4 . A4 G4 | F4 . . . D4 . F4 G4 | A4 . G4 . F4 . E4 D4 | E4 . . . . . . .]
-&call.mv:  [. . 0.72 . 0.78 . 0.70 0.62 | 0.68 . . . 0.58 . 0.64 0.70 | 0.76 . 0.68 . 0.64 . 0.60 0.56 | 0.68 . . . . . . .]
+# After the Rain  /  two pianos in 3/4 -----------------------------------
+# Let the downbeats linger slightly. The melody hangs back a little on
+# beats two and three, then meets the bass again on the next downbeat.
+&pulse: [0.54b 0.47b 0.51b 0.46b 0.48b 0.54b]
+&sing:  [0.54b 0.49b 0.50b 0.49b 0.45b 0.53b]
+&pedal: [2.91b 2.40b 1.94b 1.44b 0.94b 0.48b]
+&touch: [0.64 0.52 0.56 0.49 0.53 0.45]
 
-: concert_grand_simple pitch=&call.arp dur=2.0b amp=0.20          vel=0.55 tone=0.50 hammer=0.45 pan=-0.30 >>@soundboard
-: concert_grand_simple pitch=&call.mel dur=1.6b amp=&call.mv*0.32 vel=0.68 tone=0.58 hammer=0.55 pan=-0.22 >>@soundboard
+# Call. Leave the first A exposed. The left hand enters under the leap.
+&call: [A4 . D5 E5 F5 . | C5 . . A4 . G4 | Bb4 . A4 G4 E4 . | F4 . . . . .]
+&v:    [0.63 0 0.72 0.61 0.76 0 | 0.65 0 0 0.54 0 0.48 | 0.66 0 0.60 0.53 0.50 0 | 0.54 0 0 0 0 0]
+&lh:   [. . D3 A3 F4 . | C3 G3 D4 E4 . . | Bb2 F3 D4 . C4 . | A2 E3 A3 C4 . .]
+: concert_grand_simple pitch=&lh step=&pulse dur=&pedal vel=&touch amp=0.23 tone=0.42 pan=-0.26 >>@soundboard
+: concert_grand_simple pitch=&call step=&sing dur=1.07b vel=&v amp=0.33 pan=-0.13 >>@soundboard
 
-# ============================================================================
-# 2. ANSWER — Complex Variant Solo (right, deep orchestral response)
-# ============================================================================
-&ans.bas: [D2,D3 . . . . . . . | Bb1,Bb2 . . . . . . . | G1,G2 . . . . . . . | A1,A2 . . . . . . .]
-&ans.chd: [. A2 D3,F3 A3 F3,A3 D3 A2 F3 | . F2 Bb2,D3 F3 D3,F3 Bb2 F2 D3 | . D2 G2,Bb2 D3 Bb2,D3 G2 D2 Bb2 | . E2 A2,C#3 E3 C#3,E3 A2 G2 E2]
-&ans.mel: [A4 . D5 . E5 . F5 E5 | D5 . . . C5 . Bb4 A4 | Bb4 . C5 . D5 . C5 Bb4 | A4 . . . G4 . A4 C#5]
-&ans.mv:  [0.74 . 0.84 . 0.88 . 0.94 0.82 | 0.80 . . . 0.74 . 0.70 0.68 | 0.76 . 0.80 . 0.86 . 0.78 0.72 | 0.78 . . . 0.70 . 0.76 0.86]
+# Answer. Repeat the first four notes with the concert piano, then climb.
+&answer: [A4 . D5 E5 F5 . | G5 . . F5 . E5 | D5 . Bb4 A4 G4 . | A4 . . . E4 C#4]
+&v:      [0.63 0 0.72 0.61 0.76 0 | 0.80 0 0 0.71 0 0.61 | 0.69 0 0.62 0.56 0.53 0 | 0.65 0 0 0 0.49 0.44]
+&lh:     [. . D2 A2 F3,A3 . | C2 G2 D3 E3,Bb3 . . | G2 D3 F3 Bb3 . D4 | A1 E2 A2 C#3,G3 . .]
+: concert_grand pitch=&lh step=&pulse dur=&pedal vel=&touch amp=0.32 body=0.74 pan=0.08 >>@soundboard
+: concert_grand pitch=&answer step=&sing dur=1.07b vel=&v amp=0.33 pan=0.09 >>@soundboard
 
-: concert_grand pitch=&ans.bas dur=3.6b amp=0.22         vel=0.80 tone=0.58 body=0.75 pan=0.18 >>@soundboard
-: concert_grand pitch=&ans.chd dur=1.8b amp=0.12         vel=0.62 tone=0.52 body=0.65 pan=0.20 >>@soundboard
-: concert_grand pitch=&ans.mel dur=1.8b amp=&ans.mv*0.28 vel=0.82 tone=0.66 body=0.68 pan=0.24 >>@soundboard
+# Duet. The inner voice takes the leap while the full piano outlines the
+# bass and answers two octaves higher on the upbeat.
+bpm=82
+&inner: [A3 . D4 E4 F4 . | . . . C4 . A3 | Bb3 . E4 F4 G4 . | . . . D4 C4 Bb3]
+&v:     [0.68 0 0.73 0.59 0.77 0 | 0 0 0 0.59 0 0.51 | 0.65 0 0.74 0.64 0.78 0 | 0 0 0 0.64 0.57 0.51]
+&bass:  [D2 . A2 . . . | C2 . G2 . . . | Bb1 . F2 . . . | G1 . D2 . . .]
+&echo:  [. . . . . A5 | G5 . E5 F5 E5 . | . . . . . Bb5 | A5 . F5 G5 F5 .]
+&reply: [0 0 0 0 0 0.57 | 0.78 0 0.66 0.73 0.56 0 | 0 0 0 0 0 0.62 | 0.82 0 0.73 0.78 0.66 0]
+: concert_grand_simple pitch=&inner step=&pulse dur=1.03b amp=0.29 vel=&v pan=-0.28 >>@soundboard
+: concert_grand pitch=&bass step=&pulse dur=&pedal amp=0.31 vel=0.68 body=0.76 pan=0.10 >>@soundboard
+: concert_grand pitch=&echo step=&sing dur=1.21b amp=0.33 vel=&reply tone=0.63 pan=0.10 >>@soundboard
 
-# ============================================================================
-# 3. DUET I — Counterpoint Conversation (Simple left + Complex right)
-# ============================================================================
-&d1.s_arp: [D3 F3 A3 D4 F4 D4 A3 F3 | Bb2 D3 F3 Bb3 D4 Bb3 F3 D3 | G2 Bb2 D3 G3 Bb3 G3 D3 Bb2 | A2 C#3 E3 A3 C#4 A3 E3 C#3]
-&d1.s_ans: [. . . . F4 . E4 D4 | . . . . D4 . C4 Bb3 | . . . . Bb3 . A3 G3 | . . . . A3 . G3 E3]
-&d1.c_bas: [D1,D2 . . . . . . . | Bb1,Bb2 . . . . . . . | G1,G2 . . . . . . . | A1,A2 . . . . . . .]
-&d1.c_mel: [A4 . D5 . F5 . . . | F5 . G5 . A5 . . . | G5 . F5 . E5 . D5 . | E5 . C#5 . A4 . . .]
-&d1.c_mv:  [0.78 . 0.84 . 0.90 . . . | 0.82 . 0.88 . 0.94 . . . | 0.86 . 0.80 . 0.76 . 0.72 . | 0.80 . 0.74 . 0.70 . . .]
+# Keep one line moving through the rests in the other. The harmony turns
+# towards F major, then an E half-diminished chord leads back to A7.
+bpm=86
+&rise: [F2 C3 A3 C4 F4 A4 | E2 C3 G3 C4 E4 G4 | E2 Bb2 G3 Bb3 D4 G4 | A1 E2 G3 C#4 E4 A4]
+&arc:  [0.71 0.59 0.62 0.54 0.60 0.66]
+&song: [A4 . C5 . . . | Bb4 . . A4 G4 . | D5 . . . C5 Bb4 | A4 . C#5 E5 F5 E5]
+&v:    [0.80 0 0.85 0 0 0 | 0.78 0 0 0.67 0.62 0 | 0.86 0 0 0 0.75 0.69 | 0.76 0 0.82 0.86 0.91 0.78]
+: concert_grand_simple pitch=&rise step=&pulse dur=&pedal amp=0.24 vel=&arc tone=0.49 pan=-0.26 >>@soundboard
+: concert_grand pitch=&song step=&sing dur=1.22b amp=0.34 vel=&v hammer=0.65 pan=0.11 >>@soundboard
 
-: concert_grand_simple pitch=&d1.s_arp dur=1.6b amp=0.16           vel=0.52 tone=0.44 hammer=0.40 pan=-0.38 >>@soundboard
-: concert_grand_simple pitch=&d1.s_ans dur=1.4b amp=0.24           vel=0.64 tone=0.54 hammer=0.50 pan=-0.28 >>@soundboard
-: concert_grand        pitch=&d1.c_bas dur=3.8b amp=0.21           vel=0.84 tone=0.56 body=0.82   pan=0.12  >>@soundboard
-: concert_grand        pitch=&d1.c_mel dur=2.0b amp=&d1.c_mv*0.26  vel=0.84 tone=0.68 body=0.70   pan=0.28  >>@soundboard
+# Climax. Hand each sixteenth-note run across the two keyboards.
+bpm=90 step=1/4b
+&run: [D3 A3 D4 F4 A4 D5 . . . . . . | Bb2 F3 Bb3 D4 F4 A4 . . . . . . | \
+       G2 D3 G3 A3 Bb3 D4 . . . . . . | A2 E3 A3 C#4 E4 G4 . . . . . .]
+&crest: [. . . . . . F5 A5 D6 C6 A5 F5 | . . . . . . D5 F5 A5 G5 F5 D5 | \
+         . . . . . . G4 Bb4 D5 F5 A5 Bb5 | . . . . . . A4 C#5 E5 G5 A5 C#6]
+&up:   [0.76 0.63 0.68 0.71 0.75 0.81 0 0 0 0 0 0]
+&down: [0 0 0 0 0 0 0.83 0.89 0.97 0.87 0.82 0.74 | 0 0 0 0 0 0 0.80 0.84 0.91 0.80 0.76 0.69 | \
+        0 0 0 0 0 0 0.74 0.78 0.81 0.86 0.90 0.93 | 0 0 0 0 0 0 0.73 0.79 0.84 0.88 0.94 0.98]
+&roots: [D1,D2 Bb1,F2 G1,D2 A1,E2]
+: concert_grand_simple pitch=&run dur=1.14b amp=0.25 vel=&up pan=-0.29 tone=0.68 >>@soundboard
+: concert_grand pitch=&crest dur=0.81b amp=0.32 vel=&down tone=0.72 hammer=0.70 pan=0.09 >>@soundboard
+: concert_grand pitch=&roots step=3b dur=2.86b amp=0.22 vel=0.82 body=0.83 pan=0.15 >>@soundboard
 
-# ============================================================================
-# 4. DUET II — Bravura Dialogue & Climax (Full-range 16th-note interplay)
-# ============================================================================
-step=1/4b
-&d2.s_run: [. . A3 D4 F4 A4 D5 . . . A4 F4 D4 . A3 . | . . C4 F4 A4 C5 F5 . . . C5 A4 F4 . C4 . | . . D4 G4 Bb4 D5 G5 . . . D5 Bb4 G4 . D4 . | . . E4 A4 C#5 E5 A5 . . . E5 C#5 A4 . E4 .]
-&d2.c_bas: [D1,D2 . . . . . . . . . . . . . . . | F1,F2 . . . . . . . . . . . . . . . | G1,G2 . . . . . . . . . . . . . . . | A1,A2 . . . . . . . . . . . . . . .]
-&d2.c_top: [D5 . . . . . . F5 A5 D6 C6 A5 . . F5 . | C6 . . . . . . A5 C6 Bb5 A5 G5 . . A5 . | Bb5 . . . . . . G5 Bb5 A5 G5 F5 . . G5 . | A5 . . . . . . E5 G5 A5 C#6 A5 . . . .]
-&d2.c_tv:  [0.92 . . . . . . 0.82 0.88 1.00 0.90 0.84 . . 0.80 . | 0.96 . . . . . . 0.84 0.94 0.88 0.84 0.80 . . 0.82 . | 0.92 . . . . . . 0.80 0.90 0.86 0.82 0.78 . . 0.80 . | 0.96 . . . . . . 0.84 0.88 0.96 1.00 0.90 . . . .]
+# Coda. Let the high D fall back into the opening phrase.
+bpm=72
+&fall: [D5,D6 . . A5 F5 . | E5 . . . . .]
+&v:    [0.83 0 0 0.65 0.57 0 | 0.51 0 0 0 0 0]
+&last: [Bb2 F3 A3 D4 . . | A2 E3 G3 D4 C#4 .]
+: concert_grand pitch=&fall step=&sing dur=1.65b vel=&v amp=0.27 width=0.88 pan=0.06 >>@soundboard
+: concert_grand_simple pitch=&last step=&pulse dur=&pedal amp=0.25 vel=&touch tone=0.41 pan=-0.19 >>@soundboard
 
-: concert_grand_simple pitch=&d2.s_run dur=1.2b amp=0.20           vel=0.84 tone=0.74 hammer=0.72 pan=-0.34 >>@soundboard
-: concert_grand        pitch=&d2.c_bas dur=3.8b amp=0.22           vel=0.95 tone=0.72 body=0.88   pan=0.10  >>@soundboard
-: concert_grand        pitch=&d2.c_top dur=1.3b amp=&d2.c_tv*0.26  vel=0.94 tone=0.82 hammer=0.75 body=0.72 pan=0.26 >>@soundboard
-
-# ============================================================================
-# 5. DUET III — Picardy Resolution (Ritardando to 64 BPM, pp Dmaj9 farewell)
-# ============================================================================
-bpm=64 step=1/2b
-&d3.s_cad: [D3 A3 D4 F#4 . . . . A4 . . . . . . .]
-&d3.c_cad: [. . . . D2 A2 D3 F#3 A3 E4 F#4 A4 D5 . . .]
-&d3.c_pad: [. . . . . . . . . . . . D3,F#3,A3,E4 . . .]
-
-: concert_grand_simple pitch=&d3.s_cad dur=4.5b amp=0.21 vel=0.40 tone=0.36 hammer=0.30 pan=-0.26 >>@soundboard
-: concert_grand        pitch=&d3.c_cad dur=5.5b amp=0.18 vel=0.44 tone=0.42 hammer=0.35 body=0.70 pan=0.18 >>@soundboard
-: concert_grand        pitch=&d3.c_pad dur=5.0b amp=0.10 vel=0.36 tone=0.38 hammer=0.28 body=0.72 pan=0.10 >>@soundboard
+bpm=60 step=1/2b
+&farewell: [A4 . D5 E5 . . | . . . . . .]
+&final:    [D2 A2 D3 . F#4 A4 | D5 . . . . .]
+&dim:      [0.59 0.46 0.43 0 0.47 0.42 | 0.51 0 0 0 0 0]
+: concert_grand_simple pitch=&farewell dur=1.85b amp=0.26 vel=0.45 tone=0.35 pan=-0.16 >>@soundboard
+: concert_grand pitch=&final dur=5.1b amp=0.31 vel=&dim hammer=0.32 tone=0.43 body=0.69 pan=0.05 >>@soundboard
