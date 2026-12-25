@@ -1,11 +1,10 @@
 ---
 name: recreate-instrument
 description: >-
-  Recreates the next TODO instrument or effect from INSTRUMENTS_TODO.md as a
-  high-quality synthesized Linenoise patch and showcase score under
-  examples/instruments/<name>.ln, guided by FluidSynth reference rendering and
-  spectral/envelope analysis. Use when asked to implement, recreate, or continue
-  working through the SF2 instrument backlog.
+  Recreates a named or next unchecked instrument or effect from INSTRUMENTS_TODO.md
+  as synthesized Linenoise patches and a showcase duet. Uses direct SF2 sample
+  analysis and temporary FluidSynth renders. Use when asked to recreate an
+  instrument or continue working through the SF2 backlog.
 ---
 
 # Recreate SF2 Instrument in Linenoise
@@ -27,27 +26,38 @@ each instrument should sound rich, expressive, and faithful to its SF2 reference
 *(When working through multiple items in one session, delegate each instrument
 to its own subagent so every patch gets full attention and clean context.)*
 
-### 2. Inspect & Render Reference Audio from the SF2
-1. Note that `~/audio/sf2/top500` is outside the repo sandbox; commands touching
-   it need to run with sandbox bypass if blocked.
-2. Render clean isolated reference notes (low, mid, high register — e.g. MIDI 48,
-   60, 72, or appropriate range for bass/drums/woodwinds) using:
-   ```sh
-   python3 .agents/skills/recreate-instrument/scripts/render_sf2_note.py \
-     "<path-to-sf2>" /tmp/ref_mid.wav --note 60 --vel 100 --dur 2.0 --tail 1.5 --bank 0 --prog 0
-   ```
-   (For multi-preset banks like `FluidR3 GM.sf2`, pass `--bank` and `--prog`.
-   Check presets with `fluidsynth -ni "<sf2>" <<< "inst 1"` if unsure.)
-3. If the target instrument has distinct velocity or articulation layers (e.g.,
-   soft vs. accented piano/bass/brass), render a second velocity (`--vel 55` vs.
-   `--vel 120`).
+### 2. Inspect the SF2 and analyze raw samples first
+Use direct analysis as the primary guide to sound design. For each reference,
+trace the selected bank and program through the instrument zones to the samples.
+Check key and velocity ranges, root keys and tuning, stereo links, loop points,
+envelopes, filters and modulation.
 
-### 3. Analyze the Reference Sound
-Run the spectral/envelope profiler on your rendered reference notes:
+Measure representative raw samples at their native sample rates across the
+playable range and distinct velocity or articulation layers. Compare attack,
+decay, partials, noise and stereo image. Use these findings to choose which
+features to synthesize and which notes and velocities to test. Keep the final
+patch self-contained and synthesized.
+
+### 3. Verify preset playback with temporary FluidSynth renders
+Always follow raw sample analysis with a small set of isolated FluidSynth
+renders. These capture how the preset's tuning, layers and processing interact.
+Use a fresh temporary directory for this run's references and test probes.
+
+From the repo root, set `sf2`, `bank` and `prog` from step 2. For example, to
+render and profile one middle-register note, run
 ```sh
-python3 .agents/skills/recreate-instrument/scripts/analyze_wav.py /tmp/ref_mid.wav
+work=$(mktemp -d)
+scripts=.agents/skills/recreate-instrument/scripts
+python3 "$scripts/render_sf2_note.py" "$sf2" "$work/ref-60-100.wav" \
+  --bank "$bank" --prog "$prog" --note 60 --vel 100 --dur 2.0 --tail 1.5
+python3 "$scripts/analyze_wav.py" "$work/ref-60-100.wav"
 ```
-Pay close attention to:
+Cover low, middle and high notes where applicable, or representative mapped
+hits for percussion and effects. Include soft and accented strikes and sample
+distinct layers. Give each reference, note and velocity a unique filename.
+Check sounding pitch and headroom. If a probe clips, lower FluidSynth's
+`-g` setting and render it again. Compare these features with the raw samples.
+
 - **Attack & decay envelope**: attack ms to peak, decay slope (linear vs.
   exponential), sustain ratio, tail length.
 - **Harmonic/inharmonic spectrum**: relative dB of H1–H12, odd vs. even balance,
@@ -141,28 +151,37 @@ simple and complex variants**:
 
 ### 5. Compile, Compare, and Iterate
 1. Ensure `target/release/lnc` is built (`cargo build --release` if missing).
-2. Render a test probe (single sustained note matching the SF2 reference) OR
-   render the full showcase file:
+2. Render isolated dry probes for **both** variants with `lnc` in the same
+   temporary directory. Match each reference's sounding pitch, gate duration
+   and playing intensity (typically `vel = MIDI velocity / 127`). Account for
+   preset octave shifts and gain differences before comparing timbre.
+3. Compare each probe with the corresponding FluidSynth note. For example,
+   for a probe score saved as `$work/full-60-100.ln`, run
    ```sh
-   ./target/release/lnc examples/instruments/<name>.ln -o /tmp/cand.wav
+   ./target/release/lnc "$work/full-60-100.ln" -o "$work/full-60-100.wav"
+   python3 "$scripts/analyze_wav.py" --compare "$work/ref-60-100.wav" "$work/full-60-100.wav"
    ```
-3. Inspect the rendered output and compare against the reference:
+   Refine the synthesis using both the raw sample findings and the playback
+   comparisons. Recheck attack timing, decay, harmonic balance, brightness
+   over time and stereo width across registers and dynamics after each pass.
+4. Render and profile the complete duet separately. Set `name` to the
+   instrument's file stem and choose a descriptive showcase filename.
    ```sh
-   python3 .agents/skills/recreate-instrument/scripts/analyze_wav.py /tmp/cand.wav
-   python3 .agents/skills/recreate-instrument/scripts/analyze_wav.py --compare /tmp/ref_mid.wav /tmp/cand.wav
+   mkdir -p "renders/$name"
+   showcase="renders/$name/$name.wav"
+   ./target/release/lnc "examples/instruments/$name.ln" -o "$showcase"
+   python3 "$scripts/analyze_wav.py" "$showcase"
    ```
-   Check for:
-   - Zero syntax/runtime errors.
-   - No clipping (peak safely below `0.0 dBFS`, healthy RMS around `-20` to
-     `-12 dBFS`).
-   - Close match in attack timing, decay shape, harmonic balance, centroid
-     movement, and stereo width.
-4. Refine the `.ln` patch and re-render until the match and musicality are
-   genuinely strong. Clean up temporary WAV files in `/tmp/` when done.
+   Verify clean compilation and playback, musical balance and an intact
+   release tail. Keep peaks safely below `0.0 dBFS` and aim for roughly
+   `-20` to `-12 dBFS` RMS. Adjust and rerender as needed.
+5. Keep the finished `.ln` score and showcase WAV. Unless the user requests
+   otherwise, remove this run's temporary FluidSynth WAVs, extracted samples,
+   MIDI files and Linenoise probes when finished. Leave existing files alone.
 
 ### 6. Mark Complete
 1. Update `INSTRUMENTS_TODO.md`: change `- [~]` to `- [x]` and append a short
    note summarizing the synthesis technique (e.g., `done: additive drawbars +
    rotary LFO + soft drive, peak -1.1 dBFS`).
-2. Report concisely to the user what was created, how it was modeled, and any
-   remaining items or listening notes.
+2. Link the score and retained showcase WAV. Briefly describe the modeling,
+   verification and any remaining listening notes.

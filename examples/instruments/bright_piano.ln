@@ -1,0 +1,286 @@
+# Bright acoustic piano  /  Sunshower
+#
+# Copy either instrument with its own envelopes. For a little stage ambience
+# copy the buses too and add >>@stage to a part.
+#   : bright_piano_simple pitch=Ab3,C4,F4 dur=0.4b amp=0.15 vel=0.70
+#   : bright_piano pitch=Eb5 dur=1.5b amp=0.28 vel=0.86 hammer=0.72
+#
+# Control    Range   Default   Both instruments
+# vel        0..1      0.76    Strike force, from silence to a hard accent
+# tone       0..1      0.63    Upper partials and brilliance of the attack
+# hammer     0..1      0.60    Felt hardness and mechanical knock
+# pan       -1..1      0       Position on stage
+#                              Full instrument only
+# body       0..1      0.55    Bass response and resonance of the board
+# width      0..1      0.72    Stereo unison and spacing of the keys
+# detune    0..0.05    0.016   Unison tuning in semitones
+#
+# Use amp for part balance. For accents use vel with decimal array slots.
+# Short dur values damp the strings. Overlap gates to pedal through a chord.
+
+sr=48000 ch=2 bpm=116 step=1/2b root=Ab4 scale=major
+
+# Simple piano — a compact, centred attack inspired by Korg M1 Piano V2.
+
+~bps.hit:  env attack=3ms hold=8ms decay=205ms:exp
+~bps.key:  env attack=1ms decay=45ms:exp
+~bps.low:  adsr attack=9ms hold=12ms decay=8.6s:exp sustain=0 release=185ms:exp
+~bps.high: adsr attack=4ms hold=6ms decay=1.65s:exp sustain=0 release=125ms:exp
+
+bright_piano_simple:
+v=(${vel=0.76})
+h=(${hammer=0.60})
+bite=(0.24+0.65*${tone=0.63}+0.55*$v*$v)
+x=(($pitch-36)/30)
+low=(1/(1+$x*$x*$x*$x))
+# A short, bright octave accent over a much rounder sustain.
+osc pitch=$pitch phase=0.14 amp=(1.03-0.39*$low)
+osc pitch=$pitch+12.014 phase=0.45 amp=(0.24+0.28*$low)*(0.72+0.54*~bps.hit)
+add
+osc pitch=$pitch+19.05 phase=0.86 detune=0.021 amp=(0.18+0.36*$low)*$bite
+add
+osc wave=pulse pitch=$pitch+0.055 pw=0.119 phase=0.28
+filter type=hp12 freq=1190 q=0.76 track=0.95
+filter type=ap12 freq=1530 q=1.1
+gain level=$bite*(0.30+0.60*$low)*(0.31+(0.65+0.70*$h)*~bps.hit)
+add
+filter type=hp12 freq=70 q=0.76
+filter type=lp12 freq=(1380+3600*~bps.hit)*$bite track=0.52 q=0.73
+~bps.high
+~bps.low
+mix balance=$low
+mul
+gain level=0.74+(0.36+0.36*$h)*~bps.hit
+osc wave=noise seed=83 | filter type=bp12 freq=1280 track=0.28 q=1.2
+gain level=$h*(0.44+$v)*~bps.key
+add
+gain level=$amp*$v*(0.32+0.70*$v)*(1-0.28*$low)/(0.83+0.32*$v*$bite)
+pan pos=${pan=0}
+
+# Full piano — match the soft, medium and loud layers of 001 Bright Piano
+# with a continuous change of colour as velocity increases.
+
+~bp.wound:  adsr attack=22ms:s hold=28ms decay=9.1s:exp sustain=0 release=280ms:exp
+~bp.plain:  adsr attack=12ms:s hold=19ms decay=3.25s:exp sustain=0 release=180ms:exp
+~bp.high:   adsr attack=6ms:s hold=10ms decay=1.56s:exp sustain=0 release=145ms:exp
+~bp.tip:    adsr attack=3ms hold=5ms decay=330ms:exp sustain=0 release=120ms:exp
+~bp.ring:   adsr attack=6ms hold=9ms decay=1.45s:exp sustain=0 release=130ms:exp
+~bp.accent: env attack=2ms hold=9ms decay=295ms:exp
+~bp.felt:   env attack=1ms decay=36ms:exp
+~bp.wood:   env attack=2ms decay=135ms:exp
+
+bright_piano:
+v=(${vel=0.76})
+h=(${hammer=0.60})
+board=(${body=0.55})
+space=(${width=0.72})
+beating=(${detune=0.016})
+pressure=($v*$v)
+colour=(0.18+0.54*${tone=0.63}+0.82*$pressure)
+edge=($colour*(0.42+0.45*$h+0.54*$pressure))
+# Fade out the winding below middle C. The octave peaks again around C4.
+x=(($pitch-31)/19)
+bass=(1/(1+$x*$x*$x*$x))
+y=(($pitch-45)/24)
+lower=(1/(1+$y*$y*$y*$y))
+deep=(1/(1+($pitch-23)*($pitch-23)/49))
+octave=(1/(1+($pitch-60)*($pitch-60)/68))
+presence=(1/(1+($pitch-70)*($pitch-70)/70))
+z=(($pitch-38)/41)
+long=(1/(1+$z*$z*$z*$z*$z*$z))
+# Stiff strings. Stretch increases with the square of the mode number.
+r=(($pitch-39)/42)
+key=($pitch+0.043*$r*$r*$r)
+stiff=(0.00115+0.025*$r*$r*$r*$r)
+two=($key+12+3*$stiff)
+three=($key+19.01955+8*$stiff)
+# A central string anchors the pitch. The outer pair beat at different
+# rates, with the brighter octave leaning the opposite way in stereo.
+osc pitch=$key phase=0.22 amp=(0.90-0.28*$lower)
+osc pitch=$key-0.78*$beating phase=0.055
+osc pitch=$key+1.12*$beating phase=0.385
+lr.merge | gain level=0.32+0.30*$lower
+add | gain level=(1.26-0.79*$bass)
+osc pitch=$two phase=0.61 amp=0.53
+osc pitch=$two+1.13*$beating phase=0.48
+osc pitch=$two-0.91*$beating phase=0.74
+lr.merge | gain level=0.55
+add | gain level=(0.053+0.76*$bass+0.29*$lower+0.74*$octave-0.42*$deep)*(0.65+0.39*$colour)
+add
+osc pitch=$three phase=0.89 detune=0.70*$beating amp=(0.043+0.40*$lower+0.31*$bass+0.36*$deep)*$colour
+add
+# The fourth to eighth partials give the note its projecting, hard edge.
+# The ninth is weak near a strike point one ninth along the string.
+osc pitch=$key+24+15*$stiff phase=0.29 amp=(0.014+0.28*$lower+0.20*$bass)
+osc pitch=$key+27.863+24*$stiff phase=0.72 detune=1.7*$beating amp=(0.22*$lower+0.23*$bass+0.065*$presence)
+add
+osc pitch=$key+31.02+35*$stiff phase=0.43 amp=(0.23*$lower+0.24*$bass)
+add
+osc pitch=$key+33.688+48*$stiff phase=0.95 detune=1.35*$beating amp=(0.25*$lower+0.043*$presence)
+add
+osc pitch=$key+36+63*$stiff phase=0.58 amp=(0.16*$lower+0.04*$presence)
+add | gain level=$colour*(0.51+0.53*~bp.ring+0.24*$h*~bp.accent)
+add
+# A second band above the strike-point dip dies away more quickly.
+osc pitch=$key+39.863+99*$stiff phase=0.35 amp=0.31
+osc pitch=$key+41.513+120*$stiff phase=0.63 detune=$beating amp=0.24
+add
+osc pitch=$key+43.02+143*$stiff phase=0.12 amp=0.23
+add
+osc pitch=$key+44.405+168*$stiff phase=0.77 amp=0.17
+add | gain level=$edge*(0.52*$bass+0.34*$lower)
+gain level=0.34+0.56*~bp.ring+0.20*~bp.accent
+add
+# Spread the high modes of the winding across the stereo field. The
+# all-pass filters stagger their peaks on a hard bass strike.
+osc wave=pulse pitch=$key+0.41 pw=0.105 phase=0.18
+osc wave=pulse pitch=$key+0.62 pw=0.112 phase=0.71
+lr.merge | filter type=hp12 freq=3620 track=1 q=0.82
+filter type=ap12 freq=890 track=0.4 q=1.2
+filter type=ap12 freq=1950 q=1.2
+filter type=lp12 freq=2870*$colour q=0.71
+gain level=$edge*($bass+0.15*$lower)
+gain level=1.24+1.05*~bp.ring+0.33*~bp.accent
+add
+filter type=hp12 freq=124-53*$board q=0.74
+eq type=peak freq=112 q=2.8 gain=0.95+0.53*$board
+eq type=peak freq=312 q=2.4 gain=1.12
+eq type=peak freq=2210 q=1.35 gain=0.98+0.26*$edge
+filter type=lp12 freq=(2570+2150*~bp.accent)*(0.45+0.56*$colour) track=0.34 q=0.73
+# Shorten the first slope as the key rises. A little slow vibration remains
+# after the bright attack fades. It falls away faster on accented strokes.
+tail=($long*$long*(0.18+0.56*$bass+0.32*$lower+0.18*$deep)*(1-0.27*$pressure))
+~bp.tip
+~bp.high
+mix balance=$long
+~bp.plain
+mix balance=$lower
+~bp.wound
+mix balance=$tail
+mul
+gain level=1+0.18*$edge*~bp.accent
+# A tuned rebound follows the felt strike. The lower knock stays closer
+# to the same frequency across the keyboard.
+osc wave=noise seed=53
+osc wave=noise seed=97
+lr.merge | filter type=bp12 freq=2590*$colour track=0.20 q=0.92
+gain level=$h*~bp.felt
+comb pitch=$key+0.06 max=40ms feedback=0.71 damp=0.29
+gain level=0.50*$edge*~bp.accent
+osc wave=noise seed=37 | filter type=bp12 freq=390 q=2.8 track=0.14
+gain level=$h*(0.61+$board)*~bp.wood
+add | filter type=lp12 freq=6100 q=0.70
+add
+width amount=1.27*$space
+# Compensate for the extra energy in the wound strings on hard strikes.
+balance=((1-0.25*$lower-0.15*$bass+0.056*$deep)/(1+0.30*$pressure*$edge*$bass))
+gain level=$amp*$v*(0.16+0.61*$v)*$balance/(0.92+0.19*$pressure*$edge)
+pan pos=${pan=0}+$space*($pitch-60)*0.008
+
+# Optional stage and master ------------------------------------------------
+
+@stage: tail=2.6s
+diffuse size=0.37 decay=0.31 mix=0.14
+reverb type=dattorro decay=1.42s size=0.95 predelay=17ms damp=0.52 width=0.94 mix=0.17 level=1.10
+
+@master:
+dcblock freq=20
+width amount=1.05 bass.mono=110
+gain level=1.8db
+limit ceiling=-0.9db release=68ms
+
+# Sunshower — two pianos in A-flat, 4/4 -----------------------------------
+# The left hand accents eighths in groups of 3 + 3 + 2. Let the melody
+# sit just behind the offbeats. Both patterns land together on each beat.
+&lift:  [0.54b 0.46b]
+&gate:  [0.66b 0.38b 0.46b 0.79b 0.43b 0.37b 0.62b 0.39b]
+&snap:  [0.76 0 0 0.67 0 0 0.61 0]
+
+# Call. The compact piano states the hook over Ab6, Fm7, Dbmaj7 and Eb9.
+&hook: [Eb5 C5 . Ab4 . Bb4 C5 . | . F5 . Eb5 . C5 Bb4 . | \
+        Db5 Ab4 . F4 . Ab4 C5 Db5 | Bb4 . . G4 . . . .]
+&accent: [0.86 0.71 0 0.78 0 0.62 0.82 0 | 0 0.88 0 0.76 0 0.71 0.62 0 | \
+          0.81 0.68 0 0.73 0 0.61 0.72 0.79 | 0.75 0 0 0.65 0 0 0 0]
+&left: [Ab2 . . C4,F4 . . Eb3 . | F2 . . Ab3,Eb4 . . C3 . | \
+        Db2 . . F3,C4 . . Ab2 . | Eb2 . . G3,Db4 . . Bb3,F4 .]
+: bright_piano_simple pitch=&left dur=&gate amp=0.28 vel=&snap tone=0.53 pan=-0.25 >>@stage
+: bright_piano_simple pitch=&hook step=&lift dur=&gate amp=0.36 vel=&accent pan=-0.12 >>@stage
+
+# Answer. Keep the opening touch, change the bass, then open out into sixths.
+&answer: [Eb5 C5 . Ab4 . Bb4 C5 . | . Ab5 . G5 . F5 Eb5 . | \
+          F4,Db5 . Ab4,F5 . G4,Eb5 . F4,Db5 . | Eb4,C5 . Bb4 G4 . . Eb4 G4]
+&v: [0.86 0.71 0 0.78 0 0.62 0.82 0 | 0 0.92 0 0.79 0 0.77 0.68 0 | \
+     0.73 0 0.79 0 0.71 0 0.66 0 | 0.74 0 0.69 0.64 0 0 0.55 0.62]
+&left: [C3 . . Eb3,Ab3 . . G3 . | F2 . . Ab3,C4 . . Eb3 . | \
+        Bb1 . . F3,Ab3 . . Db3 . | Eb2 . . G3,Db4 . . Bb2 .]
+: bright_piano pitch=&left dur=&gate amp=0.29 vel=&snap body=0.68 pan=0.09 >>@stage
+: bright_piano pitch=&answer step=&lift dur=&gate amp=0.34 vel=&v pan=0.06 >>@stage
+
+# Duet. Spread the hands apart. The simple piano fills the gaps in the tune.
+bpm=119
+&bass: [Db2 . . Ab2 . . C3 . | C2 . . G2 . . Ab2 . | \
+        Bb1 . . F2 . . Db3 . | Eb2 . . Bb2 . Db3 D3 E3]
+&bv: [0.80 0 0 0.68 0 0 0.63 0 | 0.79 0 0 0.70 0 0 0.62 0 | \
+      0.81 0 0 0.70 0 0 0.65 0 | 0.82 0 0 0.64 0 0.61 0.68 0.72]
+&off: [. F3,C4 . . Ab3,Eb4 . . F3,C4 | . Eb3,Bb3 . . Ab3,C4 . . Eb3,Ab3 | \
+       . Db3,Ab3 . . F3,C4 . . Db3,Ab3 | . G3,Db4 . . Bb3,F4 . . .]
+&top: [Ab5 . . F5 . Eb5 Db5 . | G5 . . Eb5 . C5 Bb4 . | \
+       F5 . . Db5 . C5 Ab4 . | Bb4 . Db5 . G5 . . .]
+&tv: [0.91 0 0 0.77 0 0.72 0.65 0 | 0.87 0 0 0.79 0 0.71 0.68 0 | \
+      0.85 0 0 0.75 0 0.69 0.62 0 | 0.71 0 0.79 0 0.86 0 0 0]
+: bright_piano pitch=&bass dur=0.81b amp=0.31 vel=&bv body=0.72 pan=0.08 >>@stage
+: bright_piano_simple pitch=&off step=&lift dur=0.33b amp=0.21 vel=0.69 tone=0.72 pan=-0.32 >>@stage
+: bright_piano pitch=&top dur=0.93b amp=0.35 vel=&tv tone=0.70 width=0.82 pan=0.12 >>@stage
+
+# Turn the hook upside down. The full piano sings in the middle register
+# while the other player skips above it in short pairs of notes.
+bpm=114
+&low:  [F2 . C3 . Ab3 . C3 . | Eb2 . Bb2 . G3 . Bb2 . | \
+        Db2 . Ab2 . F3 . Ab2 . | C2 . G2 . Bb2 . E3 .]
+&roll: [0.73 0 0.58 0 0.66 0 0.51 0]
+&line: [C4 Eb4 . F4 . G4 Ab4 . | . G4 . Eb4 . C4 Bb3 . | \
+        Ab3 Db4 . Eb4 . F4 Ab4 . | G4 . E4 . Db4 C4 . .]
+&lv:   [0.71 0.62 0 0.73 0 0.66 0.80 0 | 0 0.76 0 0.69 0 0.61 0.55 0 | \
+        0.64 0.68 0 0.72 0 0.66 0.81 0 | 0.74 0 0.68 0 0.66 0.59 0 0]
+&high: [. . . . C6 Ab5 . . | . . Bb5 G5 . . . . | \
+        . . Ab5 F5 . . . . | . . . . . . G5 E5]
+&pair: [0 0 0 0 0.77 0.61 0 0 | 0 0 0.74 0.58 0 0 0 0 | \
+        0 0 0.72 0.57 0 0 0 0 | 0 0 0 0 0 0 0.81 0.70]
+: bright_piano pitch=&low dur=1.38b amp=0.29 vel=&roll tone=0.43 body=0.72 pan=0.04 >>@stage
+: bright_piano pitch=&line step=&lift dur=0.96b amp=0.29 vel=&lv tone=0.51 hammer=0.38 pan=0.19 >>@stage
+: bright_piano_simple pitch=&high dur=0.35b amp=0.33 vel=&pair tone=0.69 pan=-0.28 >>@stage
+
+# Chase. Pass the sixteenths across the stage on beat three.
+bpm=122 step=1/4b
+&run: [F3 Ab3 C4 Eb4 F4 Ab4 C5 Eb5 . . . . . . . . | \
+       Bb2 F3 Ab3 D4 F4 Ab4 C5 D5 . . . . . . . . | \
+       Bb2 Db3 F3 Ab3 Bb3 Db4 F4 Ab4 . . . . . . . . | \
+       Eb3 G3 Bb3 Db4 Eb4 G4 Bb4 Db5 . . . . . . . .]
+&reply: [. . . . . . . . F5 Ab5 C6 Ab5 G5 F5 Eb5 C5 | \
+         . . . . . . . . F5 Ab5 Bb5 Ab5 F5 D5 C5 Ab4 | \
+         . . . . . . . . Bb4 Db5 F5 Ab5 C6 Bb5 Ab5 F5 | \
+         . . . . . . . . Eb5 G5 Bb5 Db6 C6 Bb5 G5 Eb5]
+&up:   [0.77 0.63 0.69 0.65 0.79 0.72 0.76 0.84 0 0 0 0 0 0 0 0]
+&down: [0 0 0 0 0 0 0 0 0.88 0.81 0.97 0.86 0.82 0.76 0.74 0.67]
+&roots: [F1,F2 . C3 . | Bb1,Bb2 . F3 . | Bb1,Bb2 . Db3 . | Eb2,Eb3 . Bb2 .]
+: bright_piano_simple pitch=&run dur=0.64b amp=0.30 vel=&up pan=-0.31 tone=0.71 >>@stage
+: bright_piano pitch=&reply dur=0.68b amp=0.36 vel=&down hammer=0.78 tone=0.78 pan=0.13 >>@stage
+: bright_piano pitch=&roots step=1b dur=1.69b amp=0.24 vel=0.84 body=0.78 pan=0.11 >>@stage
+
+# Return. The two players split the original phrase and land on Ab6/9.
+bpm=116 step=1/2b
+&tag: [Eb5 C5 . Ab4 . Bb4 C5 . | . . . . . . . . | \
+       Db5 Ab4 . F4 . . . . | . . . . Bb4 . C5 .]
+&other: [. . . . . . . . | . F5 . Eb5 . C5 Bb4 . | \
+         . . . . . Ab4 C5 Db5 | C5 . . . . . . .]
+&close: [Ab1,Ab2 . . C4,F4 . . Eb3 . | F2 . . Ab3,Eb4 . . C3 . | \
+         Db2 . . F3,C4 Eb2 . G3,Db4 . | Ab2 Eb3 Ab3 C4 . F4 . .]
+&cv: [0.26 0 0 0.23 0 0 0.24 0 | 0.29 0 0 0.24 0 0 0.23 0 | \
+      0.28 0 0 0.22 0.28 0 0.23 0 | 0.28 0.22 0.21 0.19 0 0.16 0 0]
+: bright_piano_simple pitch=&tag step=&lift dur=&gate amp=0.34 vel=0.79 pan=-0.23 >>@stage
+: bright_piano pitch=&other step=&lift dur=&gate amp=0.34 vel=0.80 pan=0.12 >>@stage
+: bright_piano pitch=&close dur=1.14b amp=&cv vel=0.76 pan=0.10 >>@stage
+
+bpm=102
+: bright_piano_simple pitch=Ab3,C4,F4 dur=1.85b amp=0.19 vel=0.67 pan=-0.24 >>@stage
+: bright_piano pitch=Ab2,Eb3,Bb4,Ab5 dur=2.65b amp=0.24 vel=0.75 tone=0.55 pan=0.10 >>@stage

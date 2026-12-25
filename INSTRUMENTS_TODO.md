@@ -23,8 +23,9 @@ Each file should define:
 - [x] `examples/instruments/concert_grand_piano.ln` — Concert grand piano (warm hammer strike, stereo soundboard resonance, long harmonic decay, register-dependent brightness)
   - Ref: `~/audio/sf2/top500/piano_keys/000_Concert Grand.sf2`, `Piano Steinway B Perfect 2.0.sf2`, `BOSENDORFER.sf2`
   - Rebuilt `concert_grand_simple` and `concert_grand` with velocity-sensitive hammers, stretched partials, asymmetric stereo unison and register-dependent decay. Verified all 88 keys in both variants. The “After the Rain” duet peaks at −1.28 dBFS.
-- [ ] `examples/instruments/bright_piano.ln` — Bright acoustic piano (harder felt hammer, emphasized upper partials, tighter decay)
+- [x] `examples/instruments/bright_piano.ln` — Bright acoustic piano (harder felt hammer, emphasized upper partials, tighter decay)
   - Ref: `~/audio/sf2/top500/piano_keys/001 Bright Piano.sf2`, `Korg_M1_Piano_V2.sf2`
+  - Built `bright_piano_simple` with a quick octave accent and `bright_piano` with a tuned hammer strike, stereo strings and velocity-sensitive upper partials. Verified all 88 keys in both variants. The “Sunshower” duet peaks at −0.90 dBFS.
 - [ ] `examples/instruments/honky_tonk_piano.ln` — Honky-tonk / tack piano (detuned unison strings, bright percussive attack)
   - Ref: `~/audio/sf2/top500/piano_keys/003 Honky-Tonk.sf2`
 - [ ] `examples/instruments/upright_piano.ln` — Old upright piano (woody boxed resonance, soft intimate felt tone, slight tuning imperfections)
