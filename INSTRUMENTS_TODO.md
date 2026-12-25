@@ -44,8 +44,9 @@ Each file should define:
 - [x] `examples/instruments/wurlitzer_ep.ln` — Wurlitzer reed electric piano (woody hollow mid-range, reed bark overdrive, tremolo)
   - Ref: `~/audio/sf2/top500/piano_keys/Yamaha VL_1_wurlitzer_VS.sf2`
   - Built both variants with separately decaying reed harmonics, velocity-sensitive overdrive and shared tremolo. The full piano adds a filtered pulse for extra bark, a felt hammer knock and a stereo pickup. Verified all 88 keys in both variants. The “Side Street” duet peaks at −1.00 dBFS.
-- [ ] `examples/instruments/harpsichord.ln` — Harpsichord (bright plectrum pluck transient, buzzy rich overtones, abrupt key-release damping)
+- [x] `examples/instruments/harpsichord.ln` — Harpsichord (bright plectrum pluck transient, buzzy rich overtones, abrupt key-release damping)
   - Ref: `~/audio/sf2/top500/piano_keys/006 Harpsichord.sf2`
+  - Built both variants with adjustable quill attack, a four-foot stop and quick release damping. The full harpsichord adds stretched partials, stereo pluck positions and a tuned comb resonator. Verified all 88 keys in both variants. The duet “The Clockmaker” peaks at −1.00 dBFS.
 - [ ] `examples/instruments/clavinet.ln` — Bright Clavinet (tight funk pluck, narrow pulse/comb-like bite, crisp mute release)
   - Ref: `~/audio/sf2/top500/piano_keys/007_Brite Clav.sf2`
 
