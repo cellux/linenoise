@@ -1,0 +1,228 @@
+# DX7 FM electric piano  /  Prism
+#
+# Copy either piano and the envelopes directly above it. For the stage
+# ambience copy @stage too and append >>@stage to a part.
+#   : dx7_ep_simple pitch=D3,A3,F#4 dur=1.5b amp=0.16 vel=0.65
+#   : dx7_ep pitch=E5 dur=0.8b amp=0.25 vel=0.91 bell=0.76 chorus=0.48
+#
+# Control    Range   Default   Both instruments
+# vel        0..1      0.74    Key velocity, from silence to a hard accent
+# tone       0..1      0.54    Warm to bright, opens the upper harmonics
+# bell       0..1      0.61    Level and brilliance of the glassy strike
+# index      0..1      0.52    FM depth, from round to a reedy bite
+# chorus     0..1      0.38    Amount and sweep of the stereo chorus
+# pan       -1..1      0       Stereo placement
+#                              Full instrument only
+# spread     0..1      0.64    Tuning and stereo separation of the two body carriers
+#
+# Use amp for part balance. For a centred sound set chorus=0 and pan=0,
+# plus spread=0 on the full piano. The fm input takes phase in cycles.
+
+sr=48000 ch=2 bpm=106 step=1/2b root=D4 scale=major
+
+# Sketch piano ------------------------------------------------------------
+
+~dxs.low:  adsr attack=12ms:s hold=28ms decay=8.6s:exp sustain=0 release=350ms:exp
+~dxs.high: adsr attack=6ms:s hold=14ms decay=3.45s:exp sustain=0 release=260ms:exp
+~dxs.body: env attack=8ms hold=35ms decay=2.95s:exp
+~dxs.ping: env attack=2ms hold=12ms decay=455ms:exp
+
+dx7_ep_simple:
+v=(${vel=0.74})
+b=(${bell=0.61})
+i=(${index=0.52})
+c=(${chorus=0.38})
+light=(0.36+0.68*${tone=0.54}+0.45*$v*$v)
+hard=($v*$v*$v*$v*$v*$v)
+x=(($pitch-38)/29)
+low=(1/(1+$x*$x*$x*$x*$x*$x))
+# One pair for the sustained tone, one for the high chime. Bring the
+# modulator down through the treble so the chime stays in range.
+osc pitch=$pitch phase=0
+osc pitch=$pitch phase=0 fm=$i*$light*(0.096+0.17*$low+0.32*$hard*~dxs.body)
+osc pitch=$pitch+12.02 phase=0.08 amp=0.10+0.35*$low
+~dxs.body*0.39+0.72
+mul
+add
+osc pitch=$pitch+50.975
+osc pitch=$pitch+24
+mix balance=($pitch-68)/8
+osc pitch=$pitch+12
+mix balance=($pitch-95)/8
+osc pitch=$pitch phase=0.15 fm=$b*$light*(0.038+0.25*$hard)*~dxs.ping amp=0.60
+add
+dup | gain level=~dxs.high
+swap | gain level=~dxs.low
+mix balance=$low
+gain level=$amp*$v*(0.113+1.14*$v)/(0.87+0.23*$low)
+chorus delay=11ms voices=2 depth=0.49*$c rate=0.63 level=1.10*$c
+pan pos=${pan=0}
+
+# Full piano --------------------------------------------------------------
+
+~dx.low:   adsr attack=19ms:s hold=39ms decay=8.2s:exp sustain=0 release=427ms:exp
+~dx.mid:   adsr attack=10ms:s hold=26ms decay=6.25s:exp sustain=0 release=361ms:exp
+~dx.high:  adsr attack=6ms:s hold=16ms decay=4.23s:exp sustain=0 release=295ms:exp
+~dx.tip:   adsr attack=4ms hold=10ms decay=3.05s:exp sustain=0 release=211ms:exp
+~dx.body:  env attack=12ms hold=38ms decay=3.35s:exp
+~dx.bite:  env attack=7ms hold=31ms decay=1.29s:exp
+~dx.ping:  env attack=3ms hold=12ms decay=479ms:exp
+~dx.glass: env attack=4ms hold=28ms decay=1.97s:exp
+
+dx7_ep:
+v=(${vel=0.74})
+b=(${bell=0.61})
+i=(${index=0.52})
+c=(${chorus=0.38})
+s=(${spread=0.64})
+light=(0.38+0.71*${tone=0.54}+0.39*$v*$v)
+# Smooth the two layer changes at velocities 108 and 112 into a single
+# rise in brightness centred on 110.
+p=($v/0.87)
+force=($p*$p*$p*$p)
+stepup=($force*$force*$force*$force)
+accent=($stepup/(1+$stepup))
+x=(($pitch-34)/19)
+bass=(1/(1+$x*$x*$x*$x))
+y=(($pitch-40)/26)
+mid=(1/(1+$y*$y*$y*$y*$y*$y*$y*$y))
+z=(($pitch-47)/42)
+ring=(1/(1+$z*$z*$z*$z*$z*$z*$z*$z))
+key=($pitch+0.021)
+split=($s*(0.008+0.023*$mid))
+# Operators 1 and 2 keep a soft octave in the tail at a 1:1 ratio.
+# Let the two carriers drift in opposite directions across the image.
+main=($key+0.46*$split)
+octave=($key-0.54*$split)
+osc pitch=$main phase=0.035
+osc pitch=$main phase=0.035 fm=$i*$light*(0.092+0.17*$bass+(0.076+0.20*$accent)*~dx.body)
+pan pos=-(0.66+0.16*$mid)*$s
+# Operators 3 and 4 use a 1:2 ratio for the singing third and
+# fourth harmonics. The index falls faster than the output level.
+osc pitch=$octave phase=0.06
+osc pitch=$octave+12 phase=0.12 fm=$i*$light*(0.14+0.17*$bass+(0.12+0.29*$accent)*~dx.body+(0.063+0.45*$accent)*~dx.bite)
+gain level=0.17+0.51*$mid+0.27*$bass+0.51*$accent
+~dx.body*0.28+0.81
+mul
+pan pos=0.91*$s
+add
+# Operators 5 and 6 use a 19:1 ratio to produce
+# the 18th and 20th harmonics of Electric Piano 2. Change to 6:1, then
+# 3:1 and 2:1 at the top to keep the first sidebands in range.
+osc pitch=$key+50.975
+osc pitch=$key+31.02
+mix balance=($pitch-70)/6
+osc pitch=$key+19.02
+mix balance=($pitch-88)/8
+osc pitch=$key+12
+mix balance=($pitch-95)/9
+osc pitch=$key phase=0.16 fm=(0.60+0.40*$ring)*$light*$b*((0.024+0.11*$accent)*~dx.ping+(0.008+0.115*$accent)*~dx.glass)
+gain level=0.51+0.14*$bass+0.15*$b
+pan pos=(0.70-0.23*$mid)*$s
+add
+filter type=hp12 freq=23 q=0.71
+# Shape the sound after summing the carriers. Keep enough bandwidth
+# for the bell to speak even when the low keys are played softly.
+filter type=lp12 freq=(4330+5600*~dx.ping)*$light track=0.45 q=0.73
+dup | gain level=~dx.tip
+over | gain level=~dx.high
+mix balance=$ring
+over | gain level=~dx.mid
+mix balance=$mid*(1-0.58*$accent)
+swap | gain level=~dx.low
+mix balance=$bass
+# Strong accents shed their initial energy faster than soft strokes.
+dup
+~dx.body
+mul
+mix balance=(0.17+0.26*$accent)*$mid*(1-0.64*$bass)
+gain level=$amp*$v*(0.12+1.20*$v)/(0.83+0.17*$mid+0.19*$bass+0.08*$accent)
+chorus delay=13ms voices=3 depth=0.61*$c rate=0.51 level=1.03*$c
+pan pos=${pan=0}
+
+# Optional stage ----------------------------------------------------------
+
+@stage: tail=3s
+delay type=pingpong time=3/4b feedback=0.21 tone=-0.16 mix=0.085
+reverb type=dattorro decay=1.77s size=0.93 predelay=21ms damp=0.55 width=0.94 mix=0.18
+
+@master:
+dcblock freq=20
+width amount=1 bass.mono=112
+gain level=1.5db
+limit ceiling=-1db release=73ms
+
+# Prism — alternate a bar of 7/8 (2 + 2 + 3) with a bar of 4/4.
+# The falling figure leaves an extra eighth for the other player to fill.
+&floor: [D2 . A2 . F#3 . . | B1 . F#2 . D3 . . . | \
+         E2 . B2 . G3 . . | A1 . E2 . G3 . . .]
+&weight: [0.76 0 0.58 0 0.64 0 0 | 0.74 0 0.59 0 0.63 0 0 0]
+&pedal: [1.83b 0.5b 1.24b 0.5b 1.32b 0.5b 0.5b | 1.96b 0.5b 1.32b 0.5b 1.61b 0.5b 0.5b 0.5b]
+&shape: [0.87b 0.43b 0.74b 0.39b 0.52b 0.39b 0.44b | 0.90b 0.38b 0.42b 0.82b 0.42b 0.51b 0.57b 0.41b]
+
+# Call. Two long notes, three short ones. Let the last A chord breathe.
+&call: [E5 . C#5 . A4 B4 F#4 | D5 . C#5 B4 . F#4 A4 . | \
+        G4 . B4 . F#5 E5 B4 | C#5 . B4 A4 . . . .]
+&hit: [0.84 0 0.73 0 0.72 0.66 0.60 | 0.78 0 0.63 0.72 0 0.58 0.69 0 | \
+       0.74 0 0.68 0 0.89 0.71 0.62 | 0.80 0 0.67 0.70 0 0 0 0]
+: dx7_ep_simple pitch=&floor dur=&pedal vel=&weight amp=0.18 tone=0.40 pan=-0.14 >>@stage
+: dx7_ep_simple pitch=&call dur=&shape vel=&hit amp=0.27 pan=-0.08 >>@stage
+
+# Answer. Repeat the first bar with the six operators, then climb to
+# the high G and let the bell ring out above the chord.
+&answer: [E5 . C#5 . A4 B4 F#4 | D5 . C#5 B4 . C#5 D5 F#5 | \
+          G5 . E5 . B4 C#5 G4 | A4 B4 C#5 E5 . D5 C#5 A4]
+&hit: [0.84 0 0.73 0 0.72 0.66 0.60 | 0.78 0 0.63 0.72 0 0.67 0.79 0.86 | \
+       0.93 0 0.76 0 0.73 0.68 0.62 | 0.65 0.69 0.74 0.90 0 0.72 0.65 0.58]
+: dx7_ep pitch=&floor dur=&pedal vel=&weight amp=0.18 tone=0.40 spread=0.30 pan=0.04 >>@stage
+: dx7_ep pitch=&answer dur=&shape vel=&hit amp=0.27 pan=0.16 >>@stage
+
+# Duet. One player starts each phrase, the other finishes it. The
+# bass descends from G through F-sharp and E before turning back to A.
+bpm=110
+&bass: [G2 . D3 . B3 . . | F#2 . C#3 . A3 . . . | E2 . B2 . G3 . . | A1 . E2 . G3 . . .]
+&one: [B4 . D5 . . . . | . . . . C#5 A4 E4 F#4 | G4 . B4 . . . . | . . . . E5 . C#5 B4]
+&two: [. . . . A5 G5 D5 | E5 . C#5 . . . . . | . . . . F#5 E5 D5 | C#5 . B4 A4 . . . .]
+&left: [0.78 0 0.71 0 0 0 0 | 0 0 0 0 0.80 0.70 0.61 0.66 | \
+        0.74 0 0.72 0 0 0 0 | 0 0 0 0 0.83 0 0.69 0.60]
+&right: [0 0 0 0 0.89 0.71 0.63 | 0.80 0 0.68 0 0 0 0 0 | \
+         0 0 0 0 0.86 0.71 0.66 | 0.75 0 0.62 0.66 0 0 0 0]
+: dx7_ep_simple pitch=&bass dur=&pedal vel=&weight amp=0.19 tone=0.36 chorus=0.22 pan=-0.17 >>@stage
+: dx7_ep_simple pitch=&one dur=&shape vel=&left amp=0.26 bell=0.72 pan=-0.29 >>@stage
+: dx7_ep pitch=&two dur=&shape vel=&right amp=0.27 chorus=0.56 pan=0.27 >>@stage
+
+# Bridge. Change hands on the bass. The full piano opens up under
+# a softer line, with the three short notes now in the lower octave.
+bpm=103
+&deep: [B1 . F#2 . D3 E3 B2 | C2 . G2 . E3 . B2 . | \
+        G1 . D2 . B2 C#3 G2 | A1 . E2 . G2 . C#3 .]
+&push: [0.88 0 0.64 0 0.80 0.68 0.61 | 0.83 0 0.65 0 0.76 0 0.67 0]
+&float: [A3,D4 . . . . . . | G3,B3 . . . . . . . | B3,F#4 . . . . . . | G3,B3 . . . G3,C#4 . . .]
+&line: [C#5 . B4 . . . . | D5 . E5 G5 . . E5 D5 | A4 . B4 . . . . | B4 . C#5 E5 . F#5 G5 A5]
+&soft: [0.69 0 0.63 0 0 0 0 | 0.70 0 0.65 0.75 0 0 0.61 0.57 | \
+        0.67 0 0.70 0 0 0 0 | 0.71 0 0.69 0.74 0 0.72 0.79 0.83]
+: dx7_ep pitch=&deep dur=0.79b vel=&push amp=0.20 bell=0.57 index=0.67 spread=0.36 pan=0.12 >>@stage
+: dx7_ep_simple pitch=&float dur=1.94b vel=0.56 amp=0.16 bell=0.22 chorus=0.64 pan=-0.24 >>@stage
+: dx7_ep_simple pitch=&line dur=&shape vel=&soft amp=0.26 tone=0.41 pan=-0.19 >>@stage
+
+# Return. The hook widens into sixths, then the two lines move apart.
+bpm=111
+&top: [G4,E5 . E4,C#5 . A4 B4 F#4 | F#4,D5 . E4,C#5 D4,B4 . C#5 D5 F#5 | \
+       B4,G5 . G4,E5 . B4 C#5 G4 | A4 . B4 C#5 . E5 . .]
+&hit: [0.84 0 0.76 0 0.74 0.69 0.61 | 0.80 0 0.70 0.73 0 0.70 0.80 0.90 | \
+       0.91 0 0.78 0 0.74 0.67 0.60 | 0.71 0 0.66 0.73 0 0.87 0 0]
+&roll: [D2 A2 D3 F#3 A3 F#3 D3 | B1 F#2 B2 D3 F#3 A3 F#3 D3 | \
+        E2 B2 E3 G3 B3 G3 E3 | A1 E2 A2 C#3 E3 . G3 .]
+&flow: [0.78 0.56 0.63 0.54 0.70 0.59 0.51 | 0.79 0.56 0.64 0.53 0.68 0.57 0.63 0.50]
+: dx7_ep_simple pitch=&roll dur=0.70b amp=0.21 vel=&flow index=0.43 pan=-0.23 >>@stage
+: dx7_ep pitch=&top dur=&shape amp=0.225 vel=&hit tone=0.59 bell=0.74 chorus=0.53 pan=0.22 >>@stage
+
+# Coda. Trade the last three notes over G and resolve to D6/9.
+bpm=95
+&last: [G2 . D3 . A2 . . | D2 . . . . . . .]
+&quiet: [B4 . G4 . . . . | F#3,B3 . . . . . . .]
+&shine: [. . . . E5 D5 A4 | E4,A4,D5 . . . . . . .]
+&linger: [0.86b 0.4b 0.71b 0.4b 0.5b 0.42b 0.45b | 3.75b 0.5b 0.5b 0.5b 0.5b 0.5b 0.5b 0.5b]
+: dx7_ep_simple pitch=&last dur=&linger amp=0.22 vel=0.66 tone=0.38 pan=-0.08 >>@stage
+: dx7_ep_simple pitch=&quiet dur=&linger amp=0.17 vel=0.62 bell=0.28 pan=-0.23 >>@stage
+: dx7_ep pitch=&shine dur=&linger amp=0.18 vel=0.68 index=0.38 spread=0.76 pan=0.15 >>@stage

@@ -38,8 +38,9 @@ Each file should define:
 - [x] `examples/instruments/rhodes_ep.ln` — Rhodes 73 electric piano (bell-like tine attack, warm fundamental body, bark on accents, stereo tremolo)
   - Ref: `~/audio/sf2/top500/piano_keys/Rhodes_73.sf2`, `004 Electric Piano 1.sf2`
   - Built both variants with a bell-like tine strike, velocity-sensitive pickup harmonics and stereo tremolo that preserves the mono signal. Verified all 73 keys in both variants. The “Blue Hour” duet peaks at −1.00 dBFS.
-- [ ] `examples/instruments/dx7_ep.ln` — FM electric piano (DX7 crystal bell transient, smooth sine body, gentle stereo chorus)
+- [x] `examples/instruments/dx7_ep.ln` — FM electric piano (DX7 crystal bell transient, smooth sine body, gentle stereo chorus)
   - Ref: `~/audio/sf2/top500/piano_keys/005 Electric Piano 2.sf2`, `synth_pad/Yamaha DX7.sf2`
+  - Built both variants with a 19:1 FM bell attack and stereo chorus. The full piano uses three operator pairs with velocity-sensitive modulation and adjustable detuning. Verified all 88 keys in both variants. The “Prism” duet peaks at −1.52 dBFS.
 - [ ] `examples/instruments/wurlitzer_ep.ln` — Wurlitzer reed electric piano (woody hollow mid-range, reed bark overdrive, tremolo)
   - Ref: `~/audio/sf2/top500/piano_keys/Yamaha VL_1_wurlitzer_VS.sf2`
 - [ ] `examples/instruments/harpsichord.ln` — Harpsichord (bright plectrum pluck transient, buzzy rich overtones, abrupt key-release damping)
