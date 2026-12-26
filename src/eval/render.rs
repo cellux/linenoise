@@ -3,13 +3,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use crate::dsp::{balance, Frame, InstanceCtx};
 use crate::error::{Error, Result};
 use crate::eval::command::Pattern;
 use crate::eval::program::{
     execute_post_bus, execute_program, make_processors, quiet_window_samples, BlockTemplate,
-    DspTemplate,
+    BusInput, DspTemplate,
 };
 use crate::eval::signal::{build_post_bus_tracks, SignalTrack, VoiceRefs};
 use crate::eval::{Render, RenderOutcome};
@@ -67,6 +68,10 @@ fn command_voice_work(
     work
 }
 
+fn worker_count() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
 /// Render a list of patterns without score-level buses (fast path).
 pub(crate) fn render_patterns(
     mut patterns: Vec<Pattern>,
@@ -107,6 +112,8 @@ pub(crate) fn render_patterns(
     }
     progress.set_total(total_work);
 
+    // Each pattern already has a worker. Share any remaining capacity.
+    let spare_workers = &Mutex::new(worker_count().saturating_sub(patterns.len()));
     let buffers: Vec<Option<(usize, Vec<Frame>)>> = if patterns.len() <= 1 {
         patterns
             .iter_mut()
@@ -114,7 +121,7 @@ pub(crate) fn render_patterns(
             .map(|(pattern, start)| match start {
                 Some(start) => Ok(Some((
                     start,
-                    synthesize_pattern(pattern, sr, start, progress, shutdown)?,
+                    synthesize_pattern(pattern, sr, start, spare_workers, progress, shutdown)?,
                 ))),
                 None => Ok(None),
             })
@@ -128,7 +135,14 @@ pub(crate) fn render_patterns(
                     scope.spawn(move || match start {
                         Some(start) => Ok(Some((
                             start,
-                            synthesize_pattern(pattern, sr, start, progress, shutdown)?,
+                            synthesize_pattern(
+                                pattern,
+                                sr,
+                                start,
+                                spare_workers,
+                                progress,
+                                shutdown,
+                            )?,
                         ))),
                         None => Ok(None),
                     })
@@ -160,6 +174,7 @@ fn synthesize_pattern(
     pattern: &Pattern,
     sample_rate: f64,
     score_start_sample: usize,
+    spare_workers: &Mutex<usize>,
     progress: &dyn RenderProgress,
     shutdown: &dyn Shutdown,
 ) -> Result<Vec<Frame>> {
@@ -179,6 +194,7 @@ fn synthesize_pattern(
                 score_start_sample,
                 &mut mix,
                 &[],
+                spare_workers,
                 progress,
                 shutdown,
             )?;
@@ -193,6 +209,7 @@ fn synthesize_pattern(
             score_start_sample,
             &mut bus,
             &[],
+            spare_workers,
             progress,
             shutdown,
         )?;
@@ -202,7 +219,7 @@ fn synthesize_pattern(
         let (reached, _) = run_post_bus(
             &template.post_bus,
             &meta.post_mods,
-            &bus,
+            BusInput::Separate(&bus),
             &mut mix,
             meta.active_end,
             meta.max_end,
@@ -232,6 +249,7 @@ fn render_command_voices(
     score_start_sample: usize,
     out: &mut [Frame],
     bus_reads: &[&[Frame]],
+    spare_workers: &Mutex<usize>,
     progress: &dyn RenderProgress,
     shutdown: &dyn Shutdown,
 ) -> Result<()> {
@@ -245,11 +263,14 @@ fn render_command_voices(
         if end <= voice.start {
             continue;
         }
-        if meta.bus {
-            let program = &voice.program;
-            let pre = &program.template.pre_bus;
-            let count = unison.count.max(1);
-            for sub in 0..count {
+        let program = &voice.program;
+        let pre = &program.template.pre_bus;
+        let count = unison.count.max(1);
+        render_unison(
+            &mut out[voice.start..end],
+            count,
+            spare_workers,
+            |sub, out| {
                 if shutdown.is_shutdown() {
                     return Ok(());
                 }
@@ -260,8 +281,12 @@ fn render_command_voices(
                 } else {
                     2.0 * sub as f64 / (count as f64 - 1.0) - 1.0
                 };
-                let (left, right) = balance(position * unison.spread);
-                let gain = [left / count as f64, right / count as f64];
+                let gain = if meta.bus {
+                    let (left, right) = balance(position * unison.spread);
+                    [left / count as f64, right / count as f64]
+                } else {
+                    [1.0, 1.0]
+                };
                 let pitch_offset =
                     position * unison.detune / 2.0 + if sub >= 1 { unison.transpose } else { 0.0 };
                 let phase_offset = sub as f64 * unison.phase / count as f64;
@@ -287,7 +312,6 @@ fn render_command_voices(
                     &refs,
                     out,
                     voice.start,
-                    end,
                     score_start_sample,
                     sample_rate,
                     gain,
@@ -296,44 +320,62 @@ fn render_command_voices(
                     bus_reads,
                     progress,
                     shutdown,
-                )?;
-            }
+                )
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// Use idle workers for sustained unison notes. Short notes cannot amortize
+/// thread startup, and a private stereo buffer is capped at 16 MiB per helper.
+/// Mix in sub-voice order, including when earlier notes overlap this one.
+fn render_unison(
+    out: &mut [Frame],
+    count: usize,
+    spare_workers: &Mutex<usize>,
+    render: impl Fn(usize, &mut [Frame]) -> Result<()> + Sync,
+) -> Result<()> {
+    let len = out.len();
+    let mut first = 0;
+    while first < count {
+        let remaining = count - first - 1;
+        let helpers = if remaining > 0 && (32_768..=1_048_576).contains(&len) {
+            let mut available = spare_workers.lock().unwrap();
+            let take = (*available).min(remaining);
+            *available -= take;
+            take
         } else {
-            let refs = VoiceRefs {
-                pitch: Some(&voice.pitch),
-                transpose: Some(&voice.transpose),
-                amp: Some(&voice.amp),
-                gate: voice.gate,
-                pitch_offset: 0.0,
-            };
-            let program = &voice.program;
-            let pre = &program.template.pre_bus;
-            let instance = InstanceCtx {
-                sr: sample_rate,
-                voice_index: program.voice_index,
-                unison_index: 0,
-                phase_offset: 0.0,
-            };
-            let mut processors = make_processors(&pre.nodes, &instance);
-            let mut taps = vec![[0.0f64; 2]; pre.tap_count];
-            execute_program(
-                &pre.nodes,
-                &mut processors,
-                &program.mods,
-                &refs,
-                out,
-                voice.start,
-                end,
-                score_start_sample,
-                sample_rate,
-                [1.0, 1.0],
-                &mut taps,
-                &pre.feedback_latches,
-                bus_reads,
-                progress,
-                shutdown,
-            )?;
+            0
+        };
+        if helpers == 0 {
+            render(first, out)?;
+        } else {
+            let render = &render;
+            let result = std::thread::scope(|scope| {
+                let handles: Vec<_> = (first + 1..=first + helpers)
+                    .map(|sub| {
+                        let mut buf = vec![[0.0; 2]; len];
+                        scope.spawn(move || {
+                            render(sub, &mut buf)?;
+                            Ok::<_, Error>(buf)
+                        })
+                    })
+                    .collect();
+                render(first, out)?;
+                for handle in handles {
+                    let buf = handle.join().expect("unison worker panicked")?;
+                    for (dst, src) in out.iter_mut().zip(buf) {
+                        dst[0] += src[0];
+                        dst[1] += src[1];
+                    }
+                }
+                Ok::<_, Error>(())
+            });
+            *spare_workers.lock().unwrap() += helpers;
+            result?;
         }
+        first += helpers + 1;
     }
     Ok(())
 }
@@ -343,7 +385,7 @@ fn render_command_voices(
 fn run_post_bus(
     post: &DspTemplate,
     post_mods: &[SignalTrack],
-    input: &[Frame],
+    input: BusInput<'_>,
     out: &mut [Frame],
     active_end: usize,
     max_end: usize,
@@ -414,6 +456,7 @@ fn render_command(
     score_start_sample: usize,
     bus_buffers: &[Vec<Frame>],
     bus_index: &HashMap<String, usize>,
+    spare_workers: &Mutex<usize>,
     progress: &dyn RenderProgress,
     shutdown: &dyn Shutdown,
 ) -> Result<CommandOutput> {
@@ -426,30 +469,30 @@ fn render_command(
     let meta = &pattern.commands[index];
     let template = &meta.template;
     let mut buffer = vec![[0.0f64; 2]; meta.max_end];
+    let pre_reads = resolve_bus_reads(&template.pre_bus.bus_reads, bus_buffers, bus_index);
+    render_command_voices(
+        pattern,
+        index,
+        sample_rate,
+        score_start_sample,
+        &mut buffer[..meta.active_end],
+        &pre_reads,
+        spare_workers,
+        progress,
+        shutdown,
+    )?;
     if template.has_bus {
-        let pre_reads = resolve_bus_reads(&template.pre_bus.bus_reads, bus_buffers, bus_index);
-        let post_reads = resolve_bus_reads(&template.post_bus.bus_reads, bus_buffers, bus_index);
-        let mut command_bus = vec![[0.0f64; 2]; meta.active_end];
-        render_command_voices(
-            pattern,
-            index,
-            sample_rate,
-            score_start_sample,
-            &mut command_bus,
-            &pre_reads,
-            progress,
-            shutdown,
-        )?;
         if shutdown.is_shutdown() {
             return Ok(CommandOutput {
                 buffer: Vec::new(),
                 sends: Vec::new(),
             });
         }
+        let post_reads = resolve_bus_reads(&template.post_bus.bus_reads, bus_buffers, bus_index);
         let (reached, sends) = run_post_bus(
             &template.post_bus,
             &meta.post_mods,
-            &command_bus,
+            BusInput::InPlace,
             &mut buffer,
             meta.active_end,
             meta.max_end,
@@ -465,17 +508,6 @@ fn render_command(
         buffer.truncate(reached);
         Ok(CommandOutput { buffer, sends })
     } else {
-        let reads = resolve_bus_reads(&template.pre_bus.bus_reads, bus_buffers, bus_index);
-        render_command_voices(
-            pattern,
-            index,
-            sample_rate,
-            score_start_sample,
-            &mut buffer,
-            &reads,
-            progress,
-            shutdown,
-        )?;
         let final_len = meta
             .active_end
             .max(last_audible_sample(&buffer))
@@ -523,7 +555,7 @@ fn render_bus(
     let (reached, sends) = run_post_bus(
         &template.post_bus,
         &post_mods,
-        input,
+        BusInput::Separate(input),
         &mut out,
         active_end,
         max_end,
@@ -767,14 +799,14 @@ pub(crate) fn render_with_buses(
 
     let mut bus_buffers: Vec<Vec<Frame>> = vec![Vec::new(); bus_names.len()];
     let mut bus_active: Vec<usize> = vec![0; bus_names.len()];
-    let max_workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1);
+    let max_workers = worker_count();
 
     for wave in &waves {
         if shutdown.is_shutdown() {
             return Ok(RenderOutcome::Cancelled);
         }
+        let workers = max_workers.min(wave.len());
+        let spare_workers = Mutex::new(max_workers - workers);
         let eval_node = |node: usize| -> Result<Option<CommandOutput>> {
             if shutdown.is_shutdown() {
                 return Ok(None);
@@ -788,6 +820,7 @@ pub(crate) fn render_with_buses(
                     starts[p],
                     &bus_buffers,
                     &bus_index,
+                    &spare_workers,
                     progress,
                     shutdown,
                 )?))
@@ -820,7 +853,6 @@ pub(crate) fn render_with_buses(
             }
         };
 
-        let workers = max_workers.min(wave.len());
         let results: Vec<Option<CommandOutput>> = if workers <= 1 {
             wave.iter()
                 .map(|&node| eval_node(node))
@@ -835,6 +867,7 @@ pub(crate) fn render_with_buses(
                             loop {
                                 let slot = next.fetch_add(1, Ordering::Relaxed);
                                 if slot >= wave.len() {
+                                    *spare_workers.lock().unwrap() += 1;
                                     break;
                                 }
                                 local.push((slot, eval_node(wave[slot])?));
@@ -1012,4 +1045,49 @@ fn resolve_bus_reads<'a>(
                 .unwrap_or(&[])
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unison_preserves_accumulation_order_and_returns_workers() {
+        // Add to an existing note. A different grouping of these contributions
+        // changes the rounding, even if the same voices are rendered.
+        let run = |workers| {
+            let spare = Mutex::new(workers);
+            let mut out = vec![[1.0, -1.0]; 32_769];
+            render_unison(&mut out, 4, &spare, |sub, buf| {
+                let v = [1e-16, -1.0, 0.25, 0.125][sub];
+                for frame in buf {
+                    frame[0] += v;
+                    frame[1] -= v;
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(spare.into_inner().unwrap(), workers);
+            out
+        };
+        let serial = run(0);
+        assert_eq!(serial, run(1));
+        assert_eq!(serial, run(3));
+    }
+
+    #[test]
+    fn unison_propagates_first_failure_and_releases_capacity() {
+        let spare = Mutex::new(2);
+        let mut out = vec![[0.0; 2]; 32_768];
+        let err = render_unison(&mut out, 3, &spare, |sub, _| {
+            if sub == 0 {
+                Ok(())
+            } else {
+                Err(Error::at(sub, "test"))
+            }
+        })
+        .unwrap_err();
+        assert_eq!(err.line, Some(1));
+        assert_eq!(spare.into_inner().unwrap(), 2);
+    }
 }

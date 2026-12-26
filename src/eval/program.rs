@@ -518,6 +518,92 @@ struct BlockEval<'a> {
 }
 
 impl BlockEval<'_> {
+    fn base_sample(&self, sync: LfoSync) -> usize {
+        match sync {
+            LfoSync::Key => self.block_start - self.voice_start,
+            LfoSync::Free => self.score_start + self.block_start,
+            LfoSync::Pattern => self.block_start,
+        }
+    }
+
+    /// Walk a compound signal once per block. Keep the scalar arithmetic order,
+    /// including the two multiplications in an LFO's time base. Fall back to
+    /// sample order for fallible operations so the first diagnostic is unchanged.
+    fn try_eval_block(&self, track: &SignalTrack, out: &mut [f64]) -> Option<()> {
+        use SignalTrack::*;
+        match track {
+            Const(value) => out.fill(*value),
+            Env(recipe) => {
+                let base = self.block_start - self.voice_start;
+                for (i, dst) in out.iter_mut().enumerate() {
+                    *dst = recipe.value((base + i) as f64 * self.inv_sr, self.refs.gate);
+                }
+            }
+            Lfo(recipe) => {
+                let base = self.base_sample(recipe.sync);
+                recipe.eval_block(
+                    out,
+                    |i| (base + i) as f64 * self.inv_sr * recipe.freq,
+                    0.0,
+                    1.0,
+                );
+            }
+            Ramp(recipe) => {
+                let base = self.base_sample(recipe.sync);
+                for (i, dst) in out.iter_mut().enumerate() {
+                    *dst = recipe.value((base + i) as f64 * self.inv_sr);
+                }
+            }
+            Tap(id) => {
+                let tap = self.taps.get(*id)?;
+                for (dst, frame) in out.iter_mut().zip(tap) {
+                    *dst = 0.5 * (frame[0] + frame[1]);
+                }
+            }
+            VoiceAmp => self.try_eval_block(self.refs.amp?, out)?,
+            VoicePitch => {
+                self.try_eval_block(self.refs.pitch?, out)?;
+                let mut transpose = [0.0; BLOCK_SIZE];
+                if let Some(track) = self.refs.transpose {
+                    self.try_eval_block(track, &mut transpose[..out.len()])?;
+                }
+                for (v, t) in out.iter_mut().zip(transpose) {
+                    *v = *v + t + self.refs.pitch_offset;
+                }
+            }
+            Neg(inner) => {
+                self.try_eval_block(inner, out)?;
+                for v in out {
+                    *v = -*v;
+                }
+            }
+            Add(a, b) | Sub(a, b) | Mul(a, b) => {
+                self.try_eval_block(a, out)?;
+                let mut rhs = [0.0; BLOCK_SIZE];
+                let rhs = &mut rhs[..out.len()];
+                self.try_eval_block(b, rhs)?;
+                let pairs = out.iter_mut().zip(rhs.iter());
+                match track {
+                    Add(..) => pairs.for_each(|(x, y)| *x += y),
+                    Sub(..) => pairs.for_each(|(x, y)| *x -= y),
+                    _ => pairs.for_each(|(x, y)| *x *= y),
+                }
+            }
+            Scalar(points) => {
+                for (i, dst) in out.iter_mut().enumerate() {
+                    *dst = super::signal::scalar_at(points, self.block_start + i);
+                }
+            }
+            Slide(segments) => {
+                for (i, dst) in out.iter_mut().enumerate() {
+                    *dst = super::signal::slide_at(segments, self.block_start + i);
+                }
+            }
+            Db(_) | Degree { .. } | Div(..) => return None,
+        }
+        Some(())
+    }
+
     #[inline(always)]
     fn eval_fast_at(&self, offset: usize, id: ModId, line: usize) -> Result<f64> {
         let sample = self.block_start + offset;
@@ -637,11 +723,7 @@ impl BlockModEval for BlockEval<'_> {
                 scale,
                 recipe,
             } => {
-                let base_idx = match recipe.sync {
-                    LfoSync::Key => self.block_start - self.voice_start,
-                    LfoSync::Free => self.score_start + self.block_start,
-                    LfoSync::Pattern => self.block_start,
-                };
+                let base_idx = self.base_sample(recipe.sync);
                 let step = inv_sr * recipe.freq;
                 recipe.eval_affine_block(&mut out[..len], base_idx, step, bias, scale);
             }
@@ -650,11 +732,7 @@ impl BlockModEval for BlockEval<'_> {
                 scale,
                 recipe,
             } => {
-                let base_idx = match recipe.sync {
-                    LfoSync::Key => self.block_start - self.voice_start,
-                    LfoSync::Free => self.score_start + self.block_start,
-                    LfoSync::Pattern => self.block_start,
-                };
+                let base_idx = self.base_sample(recipe.sync);
                 for (i, dst) in out[..len].iter_mut().enumerate() {
                     let t = (base_idx + i) as f64 * inv_sr;
                     *dst = bias + scale * recipe.value(t);
@@ -681,8 +759,16 @@ impl BlockModEval for BlockEval<'_> {
                 }
             }
             FastMod::Dynamic => {
-                for (i, dst) in out[..len].iter_mut().enumerate() {
-                    *dst = self.eval_fast_at(i, id, line)?;
+                let out = &mut out[..len];
+                if self.try_eval_block(&self.mods[id], out).is_none() {
+                    for (i, dst) in out.iter_mut().enumerate() {
+                        *dst = self.eval_fast_at(i, id, line)?;
+                    }
+                } else if out.iter().any(|v| !v.is_finite()) {
+                    return Err(Error::at(
+                        line,
+                        "signal expression produced a non-finite value",
+                    ));
                 }
             }
         }
@@ -690,8 +776,11 @@ impl BlockModEval for BlockEval<'_> {
     }
 
     fn voice_pitch_block(&self, line: usize, out: &mut [f64; BLOCK_SIZE]) -> Result<()> {
-        for (i, dst) in out[..self.len].iter_mut().enumerate() {
-            *dst = self.voice_pitch_at(i, line)?;
+        let out = &mut out[..self.len];
+        if self.try_eval_block(&SignalTrack::VoicePitch, out).is_none() {
+            for (i, dst) in out.iter_mut().enumerate() {
+                *dst = self.voice_pitch_at(i, line)?;
+            }
         }
         Ok(())
     }
@@ -737,8 +826,8 @@ impl BlockModEval for BlockEval<'_> {
     }
 }
 
-/// Execute a voice pre-bus program over `[start, end)` and add the resulting
-/// stream into `buffer` (both indexed by pattern-relative sample).
+/// Add a voice to its output slice. Frame zero corresponds to pattern sample
+/// `start`, even when the slice is a private unison buffer.
 #[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
 pub(crate) fn execute_program(
     nodes: &[DspNode],
@@ -747,7 +836,6 @@ pub(crate) fn execute_program(
     refs: &VoiceRefs,
     buffer: &mut [Frame],
     start: usize,
-    end: usize,
     score_start: usize,
     sr: f64,
     out_gain: Frame,
@@ -757,8 +845,7 @@ pub(crate) fn execute_program(
     progress: &dyn RenderProgress,
     shutdown: &dyn Shutdown,
 ) -> Result<()> {
-    let limit = end.min(buffer.len());
-    if start >= limit {
+    if buffer.is_empty() {
         return Ok(());
     }
     let (const_mods, fast_mods, const_voice_pitch) = build_mod_tables(mods, refs);
@@ -778,7 +865,6 @@ pub(crate) fn execute_program(
             refs,
             buffer,
             start,
-            limit,
             score_start,
             sr,
             inv_sr,
@@ -793,7 +879,8 @@ pub(crate) fn execute_program(
     let mut stack: Vec<Frame> = Vec::with_capacity(4);
     let mut sends: Vec<Vec<Frame>> = Vec::new();
     let mut accum = 0usize;
-    for sample in start..limit {
+    for (offset, frame) in buffer.iter_mut().enumerate() {
+        let sample = start + offset;
         if accum >= PROGRESS_CHUNK {
             if shutdown.is_shutdown() {
                 return Ok(());
@@ -825,8 +912,8 @@ pub(crate) fn execute_program(
             &mut sends,
             bus_reads,
         )?;
-        buffer[sample][0] += top[0] * out_gain[0];
-        buffer[sample][1] += top[1] * out_gain[1];
+        frame[0] += top[0] * out_gain[0];
+        frame[1] += top[1] * out_gain[1];
         accum += 1;
     }
     if accum > 0 {
@@ -847,7 +934,6 @@ fn execute_program_blocks(
     refs: &VoiceRefs,
     buffer: &mut [Frame],
     start: usize,
-    limit: usize,
     score_start: usize,
     sr: f64,
     inv_sr: f64,
@@ -862,12 +948,12 @@ fn execute_program_blocks(
     let mut mod_buf = [0.0f64; BLOCK_SIZE];
     let mut accum = 0usize;
 
-    let mut block_start = start;
-    while block_start < limit {
+    for (block, dst) in buffer.chunks_mut(BLOCK_SIZE).enumerate() {
+        let block_start = start + block * BLOCK_SIZE;
         if shutdown.is_shutdown() {
             return Ok(());
         }
-        let len = (limit - block_start).min(BLOCK_SIZE);
+        let len = dst.len();
         stack.clear();
         let mut proc_idx = 0usize;
         for node in nodes {
@@ -1093,13 +1179,11 @@ fn execute_program_blocks(
                 "block produced no signal",
             )
         })?;
-        let dst = &mut buffer[block_start..block_start + len];
         let (gl, gr) = (out_gain[0], out_gain[1]);
         for i in 0..len {
             dst[i][0] += top[i][0] * gl;
             dst[i][1] += top[i][1] * gr;
         }
-        block_start += len;
         accum += len;
         if accum >= PROGRESS_CHUNK {
             progress.inc(accum as u64);
@@ -1112,6 +1196,14 @@ fn execute_program_blocks(
     Ok(())
 }
 
+pub(super) enum BusInput<'a> {
+    /// Mix into an existing destination, or read an immutable score bus.
+    Separate(&'a [Frame]),
+    /// A command owns its buffer. Consume each frame before replacing it,
+    /// avoiding a second full-length allocation for the processed output.
+    InPlace,
+}
+
 /// Run a post-bus program, feeding the command/bus input and silence until the
 /// tail goes quiet or `max_end` is reached. Adds into `out` and returns the
 /// last sample index that should be kept (at least `active_end`).
@@ -1121,7 +1213,7 @@ pub(crate) fn execute_post_bus(
     processors: &mut [Box<dyn DspProcessor>],
     mods: &[SignalTrack],
     refs: &VoiceRefs,
-    input: &[Frame],
+    input: BusInput<'_>,
     out: &mut [Frame],
     active_end: usize,
     max_end: usize,
@@ -1160,7 +1252,10 @@ pub(crate) fn execute_post_bus(
         let score_seconds = (score_start + sample) as f64 * inv_sr;
         let pattern_seconds = sample as f64 * inv_sr;
         stack.clear();
-        stack.push(input.get(sample).copied().unwrap_or([0.0, 0.0]));
+        stack.push(match input {
+            BusInput::Separate(frames) => frames.get(sample).copied().unwrap_or_default(),
+            BusInput::InPlace => std::mem::take(&mut out[sample]),
+        });
         let top = step_sample(
             nodes,
             processors,
@@ -1218,7 +1313,7 @@ fn post_bus_progress(sample: usize, active_end: usize, progress_budget: u64) -> 
     if active_end == 0 {
         return None;
     }
-    let target = ((sample.min(active_end) as u128 * progress_budget as u128) / active_end as u128)
-        as u64;
+    let target =
+        ((sample.min(active_end) as u128 * progress_budget as u128) / active_end as u128) as u64;
     Some(target)
 }

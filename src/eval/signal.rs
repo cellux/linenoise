@@ -885,7 +885,7 @@ impl SignalTrack {
 }
 
 /// The value of a piecewise-constant track at `sample`.
-fn scalar_at(points: &[(usize, f64)], sample: usize) -> f64 {
+pub(super) fn scalar_at(points: &[(usize, f64)], sample: usize) -> f64 {
     let mut value = points.first().map(|p| p.1).unwrap_or(0.0);
     for &(start, v) in points {
         if start <= sample {
@@ -898,7 +898,7 @@ fn scalar_at(points: &[(usize, f64)], sample: usize) -> f64 {
 }
 
 /// The value of an interpolating slide track at `sample`.
-fn slide_at(segments: &[Segment], sample: usize) -> f64 {
+pub(super) fn slide_at(segments: &[Segment], sample: usize) -> f64 {
     if segments.is_empty() {
         return 0.0;
     }

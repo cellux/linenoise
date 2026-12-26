@@ -3978,3 +3978,48 @@ fn post_bus_db_wrapping_a_slot_is_rejected() {
         err.message
     );
 }
+
+#[test]
+fn compound_modulation_matches_scalar_feedback_path() {
+    // Steps of 408 samples and a silent prefix exercise all three clock origins and
+    // partial blocks. Reading and discarding feedback forces scalar execution.
+    let score = "sr=8000 ch=2 step=51ms
+~a: lfo shape=rand.smooth rate=17.3 sync=free seed=32
+~b: lfo shape=sine rate=3.1 sync=pattern
+~c: ramp dur=80ms from=0 to=1 sync=key
+~e: adsr attack=8ms:s decay=11ms sustain=0.8 release=6ms:exp
+~glide: slide dur=23ms
+
+tone:
+lfo shape=tri rate=71 >x
+gain level=($pitch+~a-~b*~c)*~e*($amp+0.01*$x)
+
+: osc amp=0
+
+&notes: [. C4 E4 G4]
+&vel: [0 0.002 0.003 0.005]
+&tie: [0 0 1 0]
+: tone pitch=~glide<&notes transpose=0.2*~b amp=&vel tie=&tie
+";
+    let block = render_ok(score);
+    let scalar = render_ok(&score.replace(">x", ">x\n<x\ndrop"));
+    assert!(block.samples.iter().any(|&v| v != 0.0));
+    assert_eq!(block.samples, scalar.samples);
+}
+
+#[test]
+fn in_place_command_bus_preserves_stereo_notes_and_tail() {
+    let source = "sr=8000 ch=2 step=60ms
+keys:
+osc pitch=$pitch phase=free amp=0.1
+bus unison=3 spread=0.9 detune=0.1 tail=0.3s
+delay type=pingpong time=21ms feedback=0.4 mix=0.5
+
+&notes: [. C4 E4]
+: keys pitch=&notes dur=92ms
+";
+    let plain = render_ok(source);
+    let routed = render_ok(&format!("{source}\n@master:\ngain level=1\n"));
+    assert!(plain.samples.len() > 2 * 8000 * 212 / 1000);
+    assert_eq!(plain.samples, routed.samples);
+}

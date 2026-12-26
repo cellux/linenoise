@@ -380,11 +380,16 @@ impl LfoShape {
                 let frac = total_cycles - cycle;
                 let a = crate::util::hash_unit_bipolar(seed, cycle as i64);
                 let b = crate::util::hash_unit_bipolar(seed, cycle as i64 + 1);
-                let blend = 0.5 - 0.5 * (std::f64::consts::PI * frac).cos();
-                a + (b - a) * blend
+                interpolate_noise(a, b, frac)
             }
         }
     }
+}
+
+#[inline]
+fn interpolate_noise(a: f64, b: f64, frac: f64) -> f64 {
+    let blend = 0.5 - 0.5 * (std::f64::consts::PI * frac).cos();
+    a + (b - a) * blend
 }
 
 /// How an LFO advances its cycle count.
@@ -455,8 +460,36 @@ impl LfoRecipe {
             }
             return;
         }
+        self.eval_block(out, |i| (base_idx + i) as f64 * step, offset, scale);
+    }
+
+    /// Sample a monotonically advancing LFO. Most blocks of a random LFO
+    /// stay within one cycle, so both noise endpoints can be shared.
+    pub(crate) fn eval_block(
+        &self,
+        out: &mut [f64],
+        advance: impl Fn(usize) -> f64,
+        offset: f64,
+        scale: f64,
+    ) {
+        if !out.is_empty() && matches!(self.shape, LfoShape::RandStep | LfoShape::RandSmooth) {
+            let cycle = (self.phase + advance(0)).floor();
+            if cycle == (self.phase + advance(out.len() - 1)).floor() {
+                let a = crate::util::hash_unit_bipolar(self.seed, cycle as i64);
+                if self.shape == LfoShape::RandStep {
+                    out.fill(offset + scale * a);
+                    return;
+                }
+                let b = crate::util::hash_unit_bipolar(self.seed, cycle as i64 + 1);
+                for (i, dst) in out.iter_mut().enumerate() {
+                    let frac = self.phase + advance(i) - cycle;
+                    *dst = offset + scale * interpolate_noise(a, b, frac);
+                }
+                return;
+            }
+        }
         for (i, dst) in out.iter_mut().enumerate() {
-            let cycles = self.phase + (base_idx + i) as f64 * step;
+            let cycles = self.phase + advance(i);
             *dst = offset + scale * self.value(cycles);
         }
     }
@@ -939,6 +972,29 @@ mod tests {
                     (got - expected).abs() < 1e-10,
                     "lfo start={start} i={i}: {got} vs {expected}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn random_lfo_blocks_match_scalar_within_and_across_cycles() {
+        for shape in [LfoShape::RandStep, LfoShape::RandSmooth] {
+            let lfo = LfoRecipe {
+                shape,
+                freq: 8.0,
+                phase: 0.125,
+                sync: LfoSync::Free,
+                seed: -31,
+                pw: 0.5,
+            };
+            let step = lfo.freq / 1024.0;
+            let mut out = [0.0; 64];
+            for start in [0, 49, 112, 220] {
+                lfo.eval_affine_block(&mut out, start, step, 0.25, -0.75);
+                for (i, &v) in out.iter().enumerate() {
+                    let phase = lfo.phase + (start + i) as f64 * step;
+                    assert_eq!(v, 0.25 - 0.75 * lfo.value(phase));
+                }
             }
         }
     }
