@@ -53,8 +53,9 @@ Each file should define:
 
 ## 2. Organ & Free-Reed (`organ`)
 
-- [ ] `examples/instruments/drawbar_organ.ln` — Hammond-style drawbar organ (harmonic sine drawbars, subtle key click, slow/fast rotary modulation)
+- [x] `examples/instruments/drawbar_organ.ln` — Hammond-style drawbar organ (harmonic sine drawbars, subtle key click, slow/fast rotary modulation)
   - Ref: `~/audio/sf2/top500/organ/016 Drawbar Organ.sf2`
+  - Built six- and nine-drawbar variants with adjustable key click and slow/fast rotation. The full organ models separate bass and treble rotors. Verified all 61 keys in both variants at both speeds. The “Half Moon” duet peaks at −1.24 dBFS.
 - [ ] `examples/instruments/rock_organ_b3.ln` — Driven rock B3 organ (overdriven rotary speaker, gritty upper drawbars, fast Leslie)
   - Ref: `~/audio/sf2/top500/organ/Organ Rock B3 Slow.sf2`, `Power B3 Fast.sf2`
 - [ ] `examples/instruments/church_organ.ln` — Cathedral pipe organ (already prototyped in `examples/church_organ.ln`; refine & verify against SF2)
