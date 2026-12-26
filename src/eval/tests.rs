@@ -1468,6 +1468,35 @@ fn pre_selection_audio_is_discarded() {
 }
 
 #[test]
+fn selection_limits_synthesis_work_and_preserves_selected_tails() {
+    let setup = "sr=8000 ch=2 step=50ms\n\
+                 ~zero: ramp dur=1s from=0 to=1 sync=key\n\
+                 ~note: adsr attack=1ms release=20ms\n\
+                 ~pan: lfo shape=sine rate=3 sync=free\n\
+                 &notes: [C4 E4]\n";
+    let selected = ": osc pitch=&notes amp=0.1*~note | pan pos=~pan\n";
+    // This command would divide by zero on the first sample if synthesized.
+    let excluded = ": osc step=10s amp=0.1/~zero\n";
+    for bus in ["", "\n@master:\ngain level=0.8\n\n"] {
+        let run = |body: &str| {
+            let progress = RecordingProgress::default();
+            let source = format!("{setup}{bus}{body}");
+            let outcome = render_with_progress(&source, &progress, &NeverShutdown).unwrap();
+            let RenderOutcome::Completed(audio) = outcome else {
+                panic!("unexpected cancellation");
+            };
+            assert_eq!(progress.done(), progress.total());
+            (audio.samples, progress.total())
+        };
+        let isolated = run(selected);
+        assert_eq!(isolated.0.len(), 2 * 960); // Two 50 ms steps plus 20 ms release.
+        let marked = format!("{excluded}/\n{excluded}/\n{selected}.\n{excluded}");
+        assert_eq!(run(&marked), isolated);
+        assert!(run(&format!("{excluded}/\n.\n{selected}")).0.is_empty());
+    }
+}
+
+#[test]
 fn selected_patterns_keep_sequential_placement() {
     assert_selection(
         "bpm=120 step=1b sr=8\n: osc pitch=C4 amp=0.5\n/\n: osc pitch=C4 amp=0.5\n\n: osc pitch=G4 amp=0.5\n",

@@ -253,7 +253,8 @@ pub enum Item {
 /// continuations with one space and preserving the first physical line number.
 ///
 /// A comment-only physical line never continues, so it cannot swallow the line
-/// after it. A trailing backslash at end-of-file is an error.
+/// after it. Stop at the first logical end marker, before inspecting any draft
+/// text that follows it. A trailing backslash at end-of-file is an error.
 fn fold_lines(source: &str) -> Result<Vec<(String, usize)>> {
     let mut out = Vec::new();
     let mut lines = source.lines().enumerate();
@@ -275,7 +276,16 @@ fn fold_lines(source: &str) -> Result<Vec<(String, usize)>> {
                 }
             }
         }
+        if text.contains('\u{1}') {
+            return Err(Error::new(
+                "source may not contain the internal sentinel byte U+0001",
+            ));
+        }
+        let end = text.trim() == ".";
         out.push((text, line));
+        if end {
+            break;
+        }
     }
     Ok(out)
 }
@@ -302,11 +312,6 @@ fn strip_continuation(line: &str) -> Option<&str> {
 /// trims to exactly `/` or `.` becomes a selection marker; parsing stops at the
 /// first end marker, so trailing source is never validated.
 pub fn parse(source: &str) -> Result<Vec<Item>> {
-    if source.contains('\u{1}') {
-        return Err(Error::new(
-            "source may not contain the internal sentinel byte U+0001",
-        ));
-    }
     let lines = fold_lines(source)?;
     let mut items = Vec::new();
     let mut index = 0;
@@ -1327,6 +1332,22 @@ mod tests {
         let items = parse(": lead\n.\nnot valid (\n/\n").unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(items[1], Item::SelectionEnd);
+    }
+
+    #[test]
+    fn end_marker_stops_line_folding_and_sentinel_checks() {
+        let expected = parse(": lead\n.\n").unwrap();
+        for suffix in [": unfinished \\\n", "\u{1}"] {
+            assert_eq!(
+                parse(&format!(": lead\n  .  \n{suffix}")).unwrap(),
+                expected
+            );
+            assert!(parse(suffix).is_err());
+        }
+        // A dot inside a continued slot definition is a rest.
+        let items = parse("&notes: C4 \\\n  .\n: lead\n").unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(matches!(items[1], Item::Statement(Statement::Command(_))));
     }
 
     #[test]

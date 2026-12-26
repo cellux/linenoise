@@ -187,11 +187,13 @@ a sound by itself.
 ### Selection markers
 
 A line containing only `/` starts (or advances) an audition selection. A line
-containing only `.` ends the score. Everything before the last `/` is discarded,
-and everything after the first `.` is ignored. Settings and definitions before
-`/` remain available to the selected section. Selection markers are useful when
-working on a long score because discarded material is not synthesized and does
-not add leading silence.
+containing only `.` ends the score. The compiler synthesizes from the last
+`/` up to the first `.`. Without `/`, it starts at the beginning of the file.
+Without `.`, it continues to the end. The selection starts at time zero and
+includes the release and effect tails of the selected notes.
+
+The compiler still parses and validates the lead-in so settings, slots, and
+definitions remain available. It ignores everything after the first `.`.
 
 ```text
 # setup and an unselected section
