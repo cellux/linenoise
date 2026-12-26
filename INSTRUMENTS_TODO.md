@@ -59,8 +59,9 @@ Each file should define:
 - [x] `examples/instruments/rock_organ_b3.ln` — Driven rock B3 organ (overdriven rotary speaker, gritty upper drawbars, fast Leslie)
   - Ref: `~/audio/sf2/top500/organ/Organ Rock B3 Slow.sf2`, `Power B3 Fast.sf2`
   - Built six- and nine-drawbar variants with adjustable drive, key click and slow/fast registrations. The full B3 splits the bass drum and treble horn at 650 Hz. Verified all 88 keys in both variants at both speeds. The “Hot Start” duet peaks at −1.16 dBFS.
-- [ ] `examples/instruments/church_organ.ln` — Cathedral pipe organ (already prototyped in `examples/church_organ.ln`; refine & verify against SF2)
+- [x] `examples/instruments/church_organ.ln` — Cathedral pipe organ (prototype in `examples/church_organ.ln`)
   - Ref: `~/audio/sf2/top500/organ/019 Church Organ.sf2`, `Organ Cathedral Miroslav Vitous' MHW Pleno.sf2`
+  - Built a small division with a stopped 16′ bass and a stereo Pleno with staggered pipe attacks, treble mixture breaks and adjustable release. Verified all 88 keys in both variants. “The West Window” peaks at −1.20 dBFS.
 - [ ] `examples/instruments/spacey_organ.ln` — Spacey combo/phased organ (ethereal detuned harmonics, phaser/chorus sweep, long tail)
   - Ref: `~/audio/sf2/top500/organ/Organ Spacey.sf2`
 - [ ] `examples/instruments/accordion.ln` — Accordion / musette (detuned free-reed chorus, bellows swell envelope, nasal reed filter)

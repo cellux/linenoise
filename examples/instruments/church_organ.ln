@@ -1,0 +1,220 @@
+# Cathedral pipe organ  /  The West Window
+#
+# Copy either block with the signals just above it. For the stone nave,
+# copy @cathedral as well and route the part through >>@cathedral.
+#   : church_organ_simple pitch=D3,A3,F4 dur=2b amp=0.16
+#   : church_organ pitch=D4 dur=3b amp=0.20 mixture=0.84
+#
+# Control    Range   Default   Both divisions
+# vel        0..1      0.78    Expression level, silent at zero
+# tone       0..1      0.60    Octave balance and treble
+# mixture    0..1      0.70    Upper ranks, from soft foundations to full chorus
+# sub        0..1      0.00    Extra 16' stop for the pedalboard
+# chiff      0..1      0.35    Puff of air as the pipe speaks
+# pan       -1..1      0       Division placement
+# ring       0..1      1       Full only. Pleno release, reduce for a wet room
+
+sr=48000 ch=2 bpm=80 step=1/2b root=D4 scale=harmonic-minor
+
+# Small division — Church Organ -----------------------------------------
+# The low keys already have a stopped 16' pipe. Extend it up the manual
+# with sub. Shorter pipes reach their steady tone first.
+~cos.pipe:  adsr attack=350ms:exp decay=0ms sustain=1 release=365ms:exp
+~cos.bass:  adsr attack=360ms:s decay=0ms sustain=1 release=350ms:exp
+~cos.short: adsr attack=102ms:exp decay=0ms sustain=1 release=475ms:exp
+~cos.tip:   env attack=14ms:s decay=148ms:exp
+~cos.air:   lfo shape=sine rate=0.32 sync=free
+
+church_organ_simple:
+v=(${vel=0.78})
+t=(${tone=0.60})
+m=(${mixture=0.70})
+x=(($pitch-30)/15.4)
+foot=(1/(1+$x*$x*$x*$x*$x*$x))
+y=(($pitch-52)/4.3)
+warm=(1/(1+$y*$y*$y*$y))
+z=(($pitch-59.6)/3.35)
+crown=(1/(1+$z*$z*$z*$z))
+short=(1/(1+((75-$pitch)*3)db))
+u=(($pitch-65)/2)
+osc pitch=$pitch-11.92 amp=(0.34+0.74*$foot+0.59*${sub=0})*~cos.bass
+osc pitch=$pitch+0.026 phase=0.29 amp=0.57+0.40*$warm
+osc pitch=$pitch+12.02 phase=0.64 amp=(0.52+0.60*$t)*(1-0.26*$warm)
+add
+osc pitch=$pitch+19.05 phase=0.88 amp=0.27
+osc pitch=$pitch+24.04 detune=0.031 amp=0.71+0.56*$crown
+add
+# Taper the smallest pipes as each rank approaches the Nyquist limit.
+osc pitch=$pitch+31.04 phase=0.18 amp=(0.33+0.33*$crown)/(1+(($pitch-99)*6)db)
+add
+osc pitch=$pitch+36.02 phase=0.53 amp=(0.39+0.44*$crown+0.22*$foot)/(1+(($pitch-93)*6)db)
+add
+osc wave=saw pitch=$pitch+12.064 phase=0.73 amp=0.12+0.11*$crown
+add
+osc pitch=$pitch+43.03 phase=0.85 amp=(0.15+0.43*$foot+0.23*$crown)/(1+(($pitch-86)*6)db)
+add
+osc pitch=$pitch+48.03 phase=0.36 amp=1.02*$foot/(1+(($pitch-80)*6)db)
+add
+osc pitch=$pitch+55.03 phase=0.91 amp=0.61*$foot/(1+(($pitch-73)*6)db)
+add | gain level=$m*(0.54+0.95*$t+0.18*$short)*(1-0.48*$warm-0.15/(1+$u*$u))
+add | gain level=(1-$short)*~cos.pipe+$short*~cos.short
+add
+osc wave=pink seed=23 | filter type=bp12 freq=1730 q=1.3
+gain level=${chiff=0.35}*(~cos.tip*0.58+0.025*~cos.pipe)
+add
+filter type=lp12 freq=4600+4700*$t q=0.59
+haas time=(2.1+0.08*~cos.air)ms
+width amount=0.74
+gain level=$amp*$v*$v*(0.46+0.02*$foot+0.04*$short+0.30*$warm-0.057*$crown)*(1+0.027*~cos.air)
+pan pos=${pan=0}
+
+# Great division — MHW Pleno -------------------------------------------
+# A slightly sharp chorus. Open pipes, octaves and mixture each draw
+# wind at a different rate. The short release is for an external hall.
+~co.flue:   adsr attack=570ms:exp decay=0ms sustain=1 release=380ms:exp
+~co.oct:    adsr attack=480ms:exp decay=0ms sustain=1 release=360ms:exp
+~co.upper:  adsr attack=330ms:exp decay=0ms sustain=1 release=320ms:exp
+~co.stone:  adsr attack=570ms:exp decay=0ms sustain=1 release=2.1s:exp
+~co.vault:  adsr attack=480ms:exp decay=0ms sustain=1 release=2.02s:exp
+~co.spire:  adsr attack=330ms:exp decay=0ms sustain=1 release=1.94s:exp
+~co.pedal:  adsr attack=270ms:s decay=0ms sustain=1 release=540ms:exp
+~co.air:    env attack=24ms:s decay=210ms:exp
+~co.lip:    env attack=9ms:s decay=85ms:exp
+~co.chest:  lfo shape=sine rate=0.27 sync=free phase=0.14
+~co.breath: lfo shape=sine rate=0.43 sync=free phase=0.58
+
+church_organ:
+v=(${vel=0.78})
+t=(${tone=0.60})
+m=(${mixture=0.70})
+r=(${ring=1})
+k=($pitch+0.062)
+x=(($pitch-30)/10.5)
+low=(1/(1+$x*$x*$x*$x))
+y=(($pitch-58)/10)
+mid=(1/(1+$y*$y*$y*$y))
+z=(($pitch-96)/15)
+top=(1/(1+$z*$z*$z*$z*$z*$z))
+a=(($pitch-84)/14)
+fold=(1/(1+$a*$a*$a*$a))
+b=(($pitch-64)/2.3)
+solo=(1/(1+$b*$b*$b*$b))
+c=(($pitch-49)/8)
+body=(1/(1+$c*$c*$c*$c))
+# 16' stopped bass and paired 8' principals on opposite sides.
+osc wave=tri pitch=$k-12 amp=1.12*${sub=0}*~co.pedal
+osc pitch=$k phase=free amp=0.77-0.36*$low+0.22*$top+0.54*$solo
+pan pos=-0.52
+osc pitch=$k-0.037 phase=free amp=0.48-0.25*$low
+pan pos=0.64
+add
+gain level=((1-$r)*~co.flue+$r*~co.stone)*(1+0.036*~co.chest)
+add
+# 4' octave and 2 2/3' twelfth. One rank of the mixture breaks back
+# to a lower fifth in the treble instead of climbing past the compass.
+osc pitch=$k+11.98 phase=0.18 amp=0.94-0.38*$mid-0.38*$solo
+pan pos=0.63
+osc pitch=$k+12.041 phase=0.71 amp=0.51-0.27*$mid
+osc pitch=$k+19.027 phase=0.32 amp=0.34+0.31*$mid+0.21*$fold
+add
+osc pitch=$k+7.019 phase=0.91 amp=0.46*$fold
+add | pan pos=-0.59
+add
+gain level=((1-$r)*~co.oct+$r*~co.vault)*(0.55+0.78*$t)*(1+0.034*~co.breath)
+haas time=1.36ms
+add
+# 2' and smaller pipes. Octaves and fifths dominate the upperwork.
+osc pitch=$k+24.002 phase=free amp=0.59+0.29*$mid
+osc pitch=$k+27.87 phase=0.53 amp=0.27*$mid/(1+(($pitch-103)*6)db)
+add
+osc pitch=$k+31.06 phase=free amp=(0.51+0.16*$low)/(1+(($pitch-99)*6)db)
+add
+osc wave=saw pitch=$k+12.085 phase=free amp=0.20
+add
+osc pitch=$k+43.027 phase=0.21 amp=(0.38+0.40*$low)/(1+(($pitch-86)*6)db)
+add | pan pos=-0.47
+osc pitch=$k+24.037 phase=0.36 amp=0.43+0.18*$mid
+osc pitch=$k+36.11 phase=free amp=(0.48+0.69*$low+0.14*$body)/(1+(($pitch-93)*6)db)
+add
+osc pitch=$k+48.018 phase=0.64 amp=(0.20+0.49*$low+0.15*$body)/(1+(($pitch-80)*6)db)
+add
+osc pitch=$k+55.03 phase=0.13 amp=0.82*$low/(1+(($pitch-73)*6)db)
+add | pan pos=0.57
+add
+haas time=(-2.3+0.045*~co.chest)ms
+gain level=((1-$r)*~co.upper+$r*~co.spire)*$m*(0.58+1.12*$t)*(1-0.46*$top-0.25*$solo)
+add
+# Air rushing past the mouth and a brief, pitched edge to the attack.
+osc wave=pink seed=54 | filter type=bp12 freq=1360 q=1.6 track=0.42
+gain level=~co.air+0.085*((1-$r)*~co.oct+$r*~co.vault)
+osc wave=noise seed=91 | filter type=bp12 freq=3150 q=2.1 track=0.28
+gain level=0.56*~co.lip+0.037*((1-$r)*~co.upper+$r*~co.spire)
+add | gain level=${chiff=0.35}*(0.36+0.38*$t)
+add
+filter type=lp24 freq=5600+4400*$t q=0.62
+width amount=0.96-0.16*$low
+gain level=$amp*$v*$v*(0.91-0.18*$low+0.07*$top-0.07*$mid+0.16*$body)*(1+0.024*~co.chest)
+pan pos=${pan=0}
+
+# Nave — optional shared acoustics --------------------------------------
+# Give the direct sound a head start so adjacent notes stay distinct.
+@cathedral: tail=6s
+diffuse size=1.3 decay=0.48 mix=0.18
+reverb type=dattorro decay=4.5s size=1.85 predelay=38ms damp=0.42 mod=0.25 width=1 mix=0.44 level=1.24
+eq type=highshelf freq=5200 gain=-2.5db q=0.8
+
+@master:
+dcblock freq=19
+width amount=1 bass.mono=100
+gain level=3db
+limit ceiling=-1.2db release=90ms
+
+# The West Window  /  Prelude in three ---------------------------------
+# Call. A rising third, a step back and a leap up to the fifth.
+&call: [D4 - F4 E4 A4 - | Bb4 - A4 G4 F4 - | E4 - A3 C#4 D4 E4 | A3 - - - . .]
+&base: [. . . . . . | G3 - - - D3 - | A3 - . . . . | A2,E3 - - - . .]
+: church_organ_simple pitch=&call vel=0.83 dur=0.49b amp=0.53 mixture=0.50 pan=-0.14 >>@cathedral
+: church_organ_simple pitch=&base vel=0.70 dur=0.44b amp=0.25 mixture=0.24 tone=0.39 pan=-0.05 >>@cathedral
+
+# Answer. Take the call up a fifth, turning toward the relative major.
+&reply: [A4 - C5 Bb4 D5 - | E5 - D5 C5 Bb4 - | A4 - G4 A4 Bb4 G4 | F4 - - - . .]
+&bass: [D3 - - - . . | C3 - - - E3 - | F3 - - - C3 - | F3,A3 - - - . .]
+: church_organ pitch=&reply vel=0.81 dur=0.47b amp=0.24 mixture=0.64 ring=0.30 pan=0.29 >>@cathedral
+: church_organ pitch=&bass vel=0.69 dur=0.41b amp=0.14 sub=0.29 tone=0.44 mixture=0.33 ring=0.18 pan=0.12 >>@cathedral
+
+# The small division carries the subject underneath a descending line.
+&tenor: [D3 - F3 E3 A3 - | Bb3 - A3 G3 F3 - | G3 - Bb3 A3 D4 - | C#4 - B3 C#4 A3 -]
+&upper: [F5 - - E5 D5 - | D5 - C5 Bb4 A4 - | Bb4 - - A4 G4 - | A4 - - - E4 -]
+&middle: [A4 - - - F4 - | G4 - - - C4 - | D4 - - - Bb3 - | E4 - - - C#4 -]
+&pedal: [D2 - - - F2 - | G2 - - - F2 - | Eb2 - - - G2 - | A2 - - - A1 -]
+: church_organ_simple pitch=&tenor vel=0.83 dur=0.49b amp=0.29 mixture=0.73 chiff=0.50 pan=-0.30 >>@cathedral
+: church_organ_simple pitch=&pedal vel=0.73 dur=0.45b amp=0.23 mixture=0.30 tone=0.45 pan=-0.04 >>@cathedral
+: church_organ pitch=&upper vel=0.78 dur=0.48b amp=0.22 ring=0.22 pan=0.25 >>@cathedral
+: church_organ pitch=&middle vel=0.68 dur=0.46b amp=0.16 mixture=0.42 ring=0.16 pan=0.12 >>@cathedral
+
+# Exchange the melody and the pedal. Open the mixture as the sequence rises.
+&soprano: [D5 - A4 Bb4 C5 D5 | E5 - C5 D5 E5 F5 | G5 - D5 E5 F5 G5 | A5 - - - G5 E5]
+&alto: [F4 - - - A4 - | G4 - - - C5 - | Bb4 - - - D5 - | C#5 - D5 - C#5 -]
+&inner: [D4 - C4 Bb3 A3 - | C4 - Bb3 A3 G3 - | G3 - A3 Bb3 D4 - | E4 - F4 - E4 -]
+&ground: [D2 - - - F2 - | C2 - - - A2 - | Bb2 - - - G2 - | A2 - - - A1 -]
+: church_organ_simple pitch=&soprano vel=0.88 dur=0.48b amp=0.37 mixture=0.88 tone=0.76 pan=-0.23 >>@cathedral
+: church_organ_simple pitch=&alto vel=0.73 dur=0.46b amp=0.24 mixture=0.41 pan=-0.13 >>@cathedral
+: church_organ pitch=&inner vel=0.75 dur=0.46b amp=0.15 mixture=0.54 ring=0.18 pan=0.27 >>@cathedral
+: church_organ pitch=&ground vel=0.76 dur=0.46b amp=0.17 sub=0.68 mixture=0.46 tone=0.52 ring=0.11 pan=0.04 >>@cathedral
+
+# Bring the two entries together a beat apart. Hold the dominant under
+# the suspended fourth, then leave a breath before the final chord.
+&great: [D5 - F5 E5 A5 - | Bb5 - A5 G5 F5 - | E5 - F5 E5 D5 - | D5 - C#5 - . .]
+&echo: [. . D4 - F4 E4 | A4 - Bb4 - A4 G4 | F4 - D4 - Bb3 - | A3 - - - . .]
+&tenor: [F3,A3 - - - - - | D3,F3 - - - C3,F3 - | G3,Bb3 - - - G3 - | E3,G3 - - - . .]
+&bass: [D2 - - - C2 - | Bb1 - - - F2 - | G2 - - - E2 - | A2 - A1 - . .]
+: church_organ pitch=&great vel=0.85 dur=0.49b amp=0.23 mixture=0.94 tone=0.78 ring=0.24 pan=0.23 >>@cathedral
+: church_organ pitch=&bass vel=0.81 dur=0.43b amp=0.17 sub=0.82 mixture=0.53 ring=0.17 pan=0.04 >>@cathedral
+: church_organ_simple pitch=&echo vel=0.83 dur=0.48b amp=0.35 mixture=0.82 pan=-0.29 >>@cathedral
+: church_organ_simple pitch=&tenor vel=0.73 dur=0.45b amp=0.18 tone=0.49 pan=-0.13 >>@cathedral
+
+# Picardy third. Release the inner voices first.
+: church_organ pitch=D2 step=6b dur=5.56b vel=0.78 amp=0.19 sub=0.90 mixture=0.48 ring=0.26 >>@cathedral
+: church_organ_simple pitch=A2,D3 step=6b dur=5.32b vel=0.73 amp=0.20 tone=0.48 pan=-0.12 >>@cathedral
+: church_organ_simple pitch=F#4,A4 step=6b dur=5.41b vel=0.78 amp=0.25 mixture=0.64 pan=-0.24 >>@cathedral
+: church_organ pitch=D5 step=6b dur=5.68b vel=0.83 amp=0.24 mixture=0.87 ring=0.56 pan=0.23 >>@cathedral
