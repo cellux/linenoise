@@ -1,0 +1,213 @@
+# Rock B3  /  Hot Start
+#
+# Copy either manual and the signals directly above it. For the shared
+# power amp and stage reflections, copy @amp too and append >>@amp.
+#   : rock_organ_b3_simple pitch=E3,B3 dur=0.7b amp=0.17 rotary=0
+#   : rock_organ_b3 pitch=D5 dur=2b amp=0.24 drive=0.83 tone=0.72
+#
+# Control    Range   Default   Both manuals
+# vel        0..1      0.78    Expression and key contact, silent at zero
+# tone       0..1      0.60    Upper drawbars and cabinet brightness
+# drive      0..1      0.64    Clean to compressed and raspy
+# rotary     0..1      1       Slow rock registration to fast power setting
+# click      0..1      0.38    Level of the key contacts
+# pan       -1..1      0       Stereo placement of the cabinet
+#
+# Use written pitch. Power B3 Fast spans A0 to C8. Organ Rock B3 Slow
+# spans C3 to C7. Both use a strong 16' drawbar in the middle octaves.
+
+sr=48000 ch=2 bpm=128 step=1/2b root=E3 scale=blues
+
+# Sketch manual — six stops into one rotating speaker --------------------
+
+~rks.key:     adsr attack=11ms:in decay=0ms sustain=1 release=68ms:exp
+~rks.slowkey: adsr attack=11ms:s decay=0ms sustain=1 release=125ms:exp
+~rks.touch:   env attack=3ms decay=42ms:exp
+~rks.slow:    lfo shape=sine rate=0.83 sync=free phase=0.12
+~rks.fast:    lfo shape=sine rate=6.55 sync=free phase=0.12
+
+rock_organ_b3_simple:
+v=(${vel=0.78})
+t=(${tone=0.60})
+d=(${drive=0.64})
+r=(${rotary=1})
+spin=((1-$r)*~rks.slow+$r*~rks.fast)
+x=(($pitch-72)/8)
+mid=(1/(1+$x*$x*$x*$x))
+y=(($pitch-57)/6.7)
+bite=(1/(1+$y*$y*$y*$y))
+z=(($pitch-35)/17)
+low=(1/(1+$z*$z*$z*$z))
+h=(($pitch-84)/7)
+top=(1/(1+$h*$h*$h*$h))
+osc pitch=$pitch-12 amp=(0.61+0.52*$mid)*(1-$low)
+osc pitch=$pitch phase=0.31 amp=0.62-0.44*$mid
+add
+osc pitch=$pitch+7 phase=0.67 amp=0.075+0.57*(1-$r)+0.49*$top
+add
+osc pitch=$pitch+12 phase=0.18 amp=0.25+0.54*$low+0.49*$top
+osc pitch=$pitch+19 phase=0.76 amp=0.18+0.79*$low
+add
+osc pitch=$pitch+31 phase=0.42 amp=0.08+$r*(0.25+1.01*$bite+0.41*$low)
+add | gain level=0.19+1.35*$t
+add
+distort type=soft drive=0.093*$d*$d cutoff=2500+2900*$t
+osc wave=noise seed=76 | gain level=0.31*${click=0.38}*$v*~rks.touch
+add
+filter type=lp24 freq=2400+2300*$t q=0.62
+gain level=$amp*$v*$v*($r*~rks.key+(1-$r)*~rks.slowkey)*(0.45+0.28*$r+(0.055-0.15*$r)*$bite)*(1+0.22*$spin)
+haas time=(0.9+0.43*$spin)ms
+haas time=(-1.26+0.43*$spin)ms
+width amount=0.82
+pan pos=${pan=0}
+
+# Full manual — tonewheel banks, tube preamp and two rotors --------------
+
+~rk.power: adsr attack=11ms:in hold=32ms decay=120ms:exp sustain=0.86 release=71ms:exp
+~rk.rock:  adsr attack=12ms:s decay=0ms sustain=1 release=126ms:exp
+~rk.tap:   env attack=5ms decay=35ms:exp
+~rk.wipe:  env attack=8ms decay=67ms:exp
+~rk.idle:  lfo shape=sine rate=0.76 sync=free phase=0.08
+~rk.slow:  lfo shape=sine rate=0.91 sync=free phase=0.35
+~rk.drum:  lfo shape=sine rate=5.94 sync=free phase=0.29
+~rk.side:  lfo shape=sine rate=6.58 sync=free phase=0.07
+~rk.face:  lfo shape=sine rate=6.58 sync=free phase=0.32
+
+rock_organ_b3:
+v=(${vel=0.78})
+t=(${tone=0.60})
+d=(${drive=0.64})
+r=(${rotary=1})
+s=(1-$r)
+# The 16' comes up under the left hand and leads around C5.
+x=(($pitch-32)/16)
+bass=(1/(1+$x*$x*$x*$x*$x*$x))
+y=(($pitch-72)/7)
+mid=(1/(1+$y*$y*$y*$y))
+z=(($pitch-86)/8)
+top=(1/(1+$z*$z*$z*$z))
+a=(($pitch-57.5)/5.5)
+bite=(1/(1+$a*$a*$a*$a))
+b=(($pitch-44)/8)
+low=(1/(1+$b*$b*$b*$b))
+c=(($pitch-101)/10)
+high=(1/(1+$c*$c*$c*$c))
+# Tempered wheels. On the slow setting the fifth fills out the chord.
+osc pitch=$pitch-12 phase=free amp=(0.62+0.53*$mid-0.10*$s*$high)*(1-$bass)
+osc pitch=$pitch phase=free amp=(0.65-0.46*$mid+0.31*$high)*(1-0.26*$bass-0.36*$r*$low)
+add
+osc pitch=$pitch+7 phase=free amp=0.06+0.50*$s+0.40*$top+1.15*$s*$high
+add
+osc pitch=$pitch+12 phase=free amp=0.19+0.71*$low+0.49*$top+0.15*$s
+add
+osc pitch=$pitch+19 phase=free amp=0.16+0.72*$bass+0.34*$low+0.20*$mid+0.13*$s*(1-$mid)
+add
+osc pitch=$pitch+24 phase=free amp=0.061+0.13*$s
+add
+# Push the lower wheels into the preamp. The three shortest stops
+# bypass this stage so their ringing overtones survive heavy drive.
+distort type=asym drive=0.106*$d*$d cutoff=5400
+osc pitch=$pitch+28 phase=free amp=0.025+0.032*$s
+osc pitch=$pitch+31 phase=free amp=0.046+$r*(0.24+0.54*$bite+0.38*$bass+0.18*$low)
+add
+osc pitch=$pitch+36 phase=free amp=0.027+$r*(0.14+0.46*$bite+0.26*$low)
+add
+eq type=peak freq=1580 gain=4.5db q=2.2
+gain level=0.16+1.40*$t
+add
+# Two contacts close a few milliseconds apart.
+osc wave=noise seed=107 | filter type=bp12 freq=2770 q=0.85
+gain level=~rk.tap
+osc wave=pink seed=29 | filter type=bp12 freq=810 q=1.3
+gain level=1.4*~rk.wipe
+add | gain level=${click=0.38}*(0.44+0.79*$v)
+add
+distort type=soft drive=0.035*$d cutoff=3400+3200*$t
+filter type=lp24 freq=2680+1960*$t+1280*$high q=0.56
+gain level=$s*~rk.rock+$r*~rk.power
+# Split at 650 Hz. Free-running motors turn across chord changes.
+# The bass drum has less pitch swing and a wider microphone spacing.
+drum=($s*~rk.idle+$r*~rk.drum)
+horn=($s*~rk.slow+$r*~rk.side)
+reach=(0.36*$r*~rk.face)
+dup | filter type=lp24 freq=650 q=0.5
+haas time=(0.91+0.29*$drum)ms
+haas time=(-1.60+0.29*$drum)ms
+gain level=1+0.145*$drum
+pan pos=-0.26*$drum
+swap | filter type=hp24 freq=650 q=0.5
+haas time=(1.03+0.38*$horn+$reach)ms
+haas time=(-0.93+0.38*$horn-$reach)ms
+gain level=1+0.33*$horn
+pan pos=0.49*$horn
+add
+width amount=0.89-0.18*$high
+gain level=$amp*$v*$v*(0.52+0.48*$r)*(1-0.12*$low+(0.22-0.49*$r)*$bite+0.31*$high)
+pan pos=${pan=0}
+
+# Optional stage amp -----------------------------------------------------
+
+@amp: tail=2.2s
+distort type=soft drive=0.052 cutoff=5200 level=0.85
+eq type=peak freq=1850 gain=1.5db q=1.1
+reverb type=dattorro decay=1.16s size=0.79 predelay=21ms damp=0.64 width=0.95 mix=0.13
+
+@master:
+dcblock freq=26
+width amount=1 bass.mono=115
+gain level=1.2db
+limit ceiling=-1db release=75ms
+
+# Hot Start --------------------------------------------------------------
+# Call. Leave a hole after the first E, then slide up through the blue note.
+&hook: [E3 . E3 G3 A3 . Bb3 B3 | D4 - B3 A3 G3 . E3 . | \
+        E3 . E3 G3 A3 . B3 D4 | E4 - - . B3,D4 . A3,C4 B3,D4]
+&hit: [0.90 . 0.74 0.81 0.88 . 0.74 0.83 | 0.89 - 0.82 0.76 0.84 . 0.89 . | \
+       0.90 . 0.74 0.81 0.88 . 0.80 0.84 | 0.91 - - . 0.75 . 0.69 0.73]
+: rock_organ_b3_simple pitch=&hook vel=&hit dur=0.41b amp=0.45 drive=0.79 rotary=0 pan=-0.10 >>@amp
+
+# Answer. Hit the same notes with the horn at speed and climb an octave.
+&answer: [E3 . E3 G3 A3 . Bb3 B3 | D4 - E4 G4 A4 . G4 E4 | \
+          B4 . B4 D5 E5 - D5 B4 | A4 G4 E4 D4 E4 - . .]
+&hit: [0.84 . 0.71 0.76 0.83 . 0.70 0.78 | 0.87 - 0.76 0.81 0.84 . 0.78 0.75 | \
+       0.83 . 0.72 0.79 0.91 - 0.82 0.78 | 0.83 0.76 0.74 0.70 0.88 - . .]
+: rock_organ_b3 pitch=&answer vel=&hit dur=0.43b amp=0.31 drive=0.81 rotary=1 pan=0.10 >>@amp
+
+# Duet. The low manual pumps eighths against long notes on the horn.
+&pump: [E2 E3 . E2 B2 . D3 E3 | A2 A3 . A2 E3 . G3 A3 | \
+        E2 E3 . E2 B2 . D3 E3 | B2 B3 . B2 A2 . G2 F#2]
+&weight: [0.85 0.70 . 0.77 0.81 . 0.69 0.75]
+&chop: [. . G3,D4 . . G3,D4 . . | . . C#4,G4 . . C#4,G4 . . | \
+        . . G3,D4 . . G3,D4 . . | . . D#4,A4 . . D#4,A4 . .]
+&lead: [B4 - - - A4 G4 . E4 | G4 - A4 C5 C#5 - . A4 | \
+        B4 - - G4 E4 - G4 A4 | F#4 - - - . A4 B4 D#5]
+: rock_organ_b3_simple pitch=&pump vel=&weight dur=0.40b amp=0.27 tone=0.38 rotary=0.30 pan=-0.15 >>@amp
+: rock_organ_b3_simple pitch=&chop vel=0.74 dur=0.23b amp=0.22 click=0.81 rotary=0 pan=-0.34 >>@amp
+: rock_organ_b3 pitch=&lead vel=0.83 dur=0.48b amp=0.31 drive=0.73 tone=0.66 pan=0.26 >>@amp
+
+# Swap hands. Widen the riff into thirds over C, D, A and B7.
+&roots: [C3 - - G2 C3 - G2 B2 | D3 - - A2 D3 - A2 G2 | \
+         A2 - - E3 A2 - C#3 A2 | B2 - - F#3 B2 . B2 .]
+&hold: [G3,E4 - - - - - . . | A3,F#4 - - - - - . . | \
+        G3,C#4 - - - - - . . | A3,D#4 - - - A3,D#4 . A3,D#4 .]
+&climb: [E4 . E4 G4 A4 . B4 C5 | D5 - A4 F#4 A4 . F#4 . | \
+         E4,G4 . E4,G4 G4,B4 A4,C#5 . B4,D5 C#5,E5 | D#5,F#5 - - - B4 . A4 .]
+: rock_organ_b3 pitch=&roots vel=0.78 dur=0.44b amp=0.25 tone=0.39 pan=0.11 >>@amp
+: rock_organ_b3 pitch=&hold vel=0.71 dur=0.44b amp=0.22 drive=0.47 rotary=0 pan=0.29 >>@amp
+: rock_organ_b3_simple pitch=&climb vel=0.82 dur=0.42b amp=0.25 drive=0.88 tone=0.72 pan=-0.26 >>@amp
+
+# Stop time. Pass the riff back and forth, then cut off together.
+&floor: [E2 . . . A2 . . . | D3 - . . G2 . E2 . | \
+         E2 . . . A2 . . . | B2 - - . B2 . . .]
+&left: [E3 . E3 G3 . . . . | . . B3 A3 G3 . E3 . | \
+        E3 . E3 G3 A3 . . . | B3,D#4 - - . A3,D#4 . . .]
+&right: [. . . . A4 . Bb4 B4 | D5 - . . . . E4,B4 . | \
+         . . E4 G4 A4 . B4 D5 | F#5,A5 - - . D#5,F#5 . . .]
+: rock_organ_b3_simple pitch=&floor vel=0.88 dur=0.46b amp=0.25 tone=0.41 pan=-0.10 >>@amp
+: rock_organ_b3_simple pitch=&left vel=0.86 dur=0.40b amp=0.30 drive=0.90 rotary=0.15 pan=-0.29 >>@amp
+: rock_organ_b3 pitch=&right vel=0.88 dur=0.45b amp=0.28 drive=0.93 tone=0.78 pan=0.27 >>@amp
+
+# Hold E7#9 and let the horn ring out over the slow cabinet.
+: rock_organ_b3_simple pitch=E2,B2 step=4b dur=3.84b vel=0.82 amp=0.23 tone=0.42 rotary=0 pan=-0.14 >>@amp
+: rock_organ_b3_simple pitch=G#3,D4 step=4b dur=3.66b vel=0.75 amp=0.19 rotary=0 pan=-0.25 >>@amp
+: rock_organ_b3 pitch=G4,E5 step=4b dur=3.95b vel=0.82 amp=0.24 drive=0.86 pan=0.23 >>@amp
