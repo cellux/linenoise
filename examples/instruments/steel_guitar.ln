@@ -1,0 +1,185 @@
+# Steel-string acoustic guitar  /  The Gravel Road
+#
+# Copy either guitar and the signals immediately above it. For the studio
+# sound, copy @room as well and send the part there with >>@room.
+#   : steel_guitar_simple pitch=G2,D3,B3 dur=1.6b amp=0.15 vel=0.69
+#   : steel_guitar pitch=E4 dur=1.2b amp=0.22 vel=0.84 pick=0.78
+#
+# Control    Range   Default   Both guitars
+# vel        0..1      0.76    Touch, from silence to a hard downstroke
+# tone       0..1      0.56    Warm, worn strings through to fresh steel
+# pick       0..1      0.62    Pick contact and the initial flash of harmonics
+# body       0..1      0.60    Depth of the bass and wooden top resonance
+# pan       -1..1      0       Stereo placement
+#                              Full guitar only
+# width      0..1      0.56    Spread of the upper strings and pick noise
+
+sr=48000 ch=2 bpm=106 step=1/2b root=G3 scale=major
+
+# Sketch guitar ----------------------------------------------------------
+
+~sgs.string: adsr attack=11ms:s decay=2.65s:exp sustain=0 release=228ms:exp
+~sgs.edge:   env attack=3ms hold=16ms decay=610ms:exp
+~sgs.click:  env attack=1ms decay=79ms:exp
+
+steel_guitar_simple:
+v=(${vel=0.76})
+p=(${pick=0.62})
+b=(${body=0.60})
+light=(0.36+0.63*${tone=0.56}+0.76*$v*$v*$v)
+key=($pitch+0.11*$v*~sgs.edge)
+osc pitch=$key phase=0.22 amp=0.62
+osc wave=saw pitch=$key+0.024 phase=0.02
+filter type=lp12 freq=$light*(1240+5150*$p*~sgs.edge) track=0.71 q=0.73
+gain level=$light*(0.42+0.57*~sgs.edge)
+add
+osc wave=noise seed=29 | filter type=bp12 freq=3150*$light q=0.96
+gain level=0.92*$p*$v*$v*~sgs.click
+add
+filter type=hp12 freq=146-64*$b q=0.77
+eq type=peak freq=184 q=1.68 gain=1+0.90*$b
+gain level=$amp*$v*(0.29+0.71*$v)*~sgs.string*(0.49+0.18*~sgs.edge)
+pan pos=${pan=0}
+
+# Dreadnought ------------------------------------------------------------
+
+~sg.wound:  adsr attack=32ms:s decay=3.12s:exp sustain=0 release=292ms:exp
+~sg.plain:  adsr attack=9ms:s decay=1.94s:exp sustain=0 release=195ms:exp
+~sg.bloom:  env attack=8ms hold=19ms decay=695ms:exp
+~sg.bend:   env attack=1ms decay=205ms:exp
+~sg.pick:   env attack=1ms hold=3ms decay=46ms:exp
+~sg.top:    env attack=5ms decay=208ms:exp
+
+steel_guitar:
+v=(${vel=0.76})
+p=(${pick=0.62})
+b=(${body=0.60})
+t=(${tone=0.56})
+light=(0.41+0.69*$t+0.39*$v*$v)
+hard=($v*$v*$v*$v*$v)
+x=(($pitch-40)/16)
+wound=(1/(1+$x*$x*$x*$x*$x*$x))
+low=(1/(1+($pitch-40)*($pitch-40)/22))
+high=(1/(1+($pitch-74)*($pitch-74)/64))
+key=($pitch+(0.04+0.17*$v)*~sg.bend)
+# A slower, rounder bloom on the wound strings. The low E drives the
+# wooden top mostly at the octave and twelfth. The octave returns on top.
+osc pitch=$key phase=0.06 amp=0.71-0.34*$low
+osc pitch=$key+12.009 phase=0.43 amp=0.21+0.27*$low+0.31*$high
+add
+osc pitch=$key+19.044 phase=0.85 amp=0.13+0.34*$wound*$v+0.27*$hard
+osc pitch=$key+24.047 phase=0.14 amp=0.13+0.10*$hard
+add | gain level=$light*(0.51+0.74*~sg.bloom)
+add
+# Stretched high partials and a notch near the seventh harmonic from
+# the pick position. The pick moves toward the bridge on a hard accent.
+osc pitch=$key+31.10 phase=0.33 amp=0.16
+osc pitch=$key+40.04 phase=0.64 amp=0.05+0.16*$hard
+add | gain level=$light*(0.20+0.81*~sg.bloom)
+add
+osc wave=pulse pitch=$key+0.121 pw=0.16-0.083*$hard phase=0.27
+osc wave=pulse pitch=$key+0.166 pw=0.15-0.072*$hard phase=0.31
+lr.merge
+filter type=hp24 freq=1160 track=0.84 q=0.72
+filter type=lp12 freq=$light*(2560+6900*~sg.bloom) track=0.56 q=0.72
+filter type=ap12 freq=3740 q=1.6
+gain level=$light*(1-0.44*$wound)*(0.13+0.66*$hard+0.67*$p*~sg.bloom)
+add
+# The plectrum slips off the string, exciting a tuned metallic rattle.
+osc wave=noise seed=19
+osc wave=noise seed=73
+lr.merge | filter type=hp12 freq=1460 q=0.74
+filter type=lp12 freq=$light*(4200+6340*$hard) track=0.32 q=0.72
+gain level=~sg.pick
+comb pitch=$pitch+0.057 feedback=0.961 damp=0.22
+gain level=$p*$light*(1-0.67*$wound)*(0.12+0.97*$hard*$hard)
+add
+# Air cavity and soundboard resonances stay put as the fretting hand moves.
+osc wave=pink seed=71 | filter type=bp12 freq=104 q=3.9
+osc wave=pink seed=43 | filter type=bp12 freq=198 q=3.2
+add | gain level=1.26*$b*~sg.top
+add
+filter type=hp12 freq=97-40*$b q=0.72
+eq type=peak freq=181 q=2.21 gain=1+0.75*$b
+eq type=peak freq=404 q=2.72 gain=1+0.37*$b
+width amount=${width=0.56}*(1.39+0.69*$high)
+dup | gain level=~sg.plain
+swap | gain level=~sg.wound
+mix balance=$wound
+gain level=$amp*$v*(0.19+0.81*$v)*(0.51+0.29*~sg.bloom)/(1+0.63*$hard)
+pan pos=${pan=0}
+
+# Optional room ----------------------------------------------------------
+
+@room: tail=2.4s
+reverb type=dattorro decay=1.44s size=0.79 predelay=15ms damp=0.49 width=0.93 mix=0.18
+
+@master:
+dcblock freq=32
+gain level=6.7db
+limit ceiling=-1db release=70ms
+
+# The Gravel Road  /  G major, 4/4
+#
+# Call. The thumb alternates between two bass strings. Let the open
+# strings keep ringing across the offbeat melody above them.
+&thumb: [G2 D3 G2 D3 | C3 G2 C3 G2 | G2 D3 B2 D3 | D3 A2 D3 .]
+&weight: [0.76 0.63 0.69 0.65]
+&call: [B3 . D4 E4 . D4 B3 . | C4 . E4 G4 . E4 D4 . | \
+        B3 . D4 E4 . G4 F#4 E4 | A3,D4 . . C4 A3 . . .]
+&accent: [0.82 0.62 0.75 0.84 0.71 0.77 0.73 0.68]
+&ring: [0.96b 0.39b 0.46b 0.93b 0.43b 0.48b 0.81b 0.4b]
+: steel_guitar_simple pitch=&thumb step=1b dur=0.86b amp=0.29 vel=&weight tone=0.41 pan=-0.08 >>@room
+: steel_guitar_simple pitch=&call dur=&ring amp=0.36 vel=&accent pick=0.50 pan=-0.07 >>@room
+
+# Answer. Take the same figure up to B, then walk the bass back to G.
+&answer: [B3 . D4 E4 . D4 B3 D4 | C4 . E4 G4 . A4 B4 . | \
+          A4 . F#4 D4 . C4 B3 A3 | G3,B3 . . D4 B3 . . .]
+&walk: [G2 D3 G2 B2 | C3 G2 C3 C#3 | D3 A2 D3 F#2 | G2 D3 G2 .]
+: steel_guitar pitch=&walk step=1b dur=0.91b amp=0.27 vel=&weight tone=0.42 body=0.72 pan=0.07 >>@room
+: steel_guitar pitch=&answer dur=&ring amp=0.35 vel=&accent pick=0.67 pan=0.08 >>@room
+
+# Duet. A three-three-two crosspicking roll under the high melody.
+bpm=110
+&roll: [G2 D3 B3 G3 D3 B3 G3 D3 | C3 E3 B3 G3 E3 B3 G3 E3 | \
+        E2 B2 G3 E3 B2 G3 E3 B2 | D3 A3 C4 F#3 A3 C4 F#3 A3 | \
+        G2 D3 B3 G3 D3 B3 G3 D3 | C3 E3 C4 G3 E3 C4 G3 E3 | \
+        A2 E3 B3 G3 D3 A3 F#3 D3 | G2 D3 B3 G3 D3 G3 B3 D4]
+&pulse: [0.80 0.59 0.65 0.74 0.61 0.68 0.76 0.62]
+&lead: [G4 . B4 D5 . B4 A4 G4 | E4,G4 . . E4 . D4 E4 . | \
+        G4 . B4 D5 . E5 D5 B4 | A4 . F#4 . D4 . E4 F#4 | \
+        G4,B4 . . A4 G4 . D4 B3 | E4,G4 . . E4 D4 . C4 . | \
+        B3 C4 E4 G4 F#4 . E4 F#4 | G4 . . . . . . .]
+&snap: [0.64 0.48 0.56 0.77 0.42 0.66 0.59 0.54]
+: steel_guitar_simple pitch=&roll dur=1.04b amp=0.30 vel=&pulse tone=0.46 pick=0.43 pan=-0.34 >>@room
+: steel_guitar pitch=&lead dur=&ring amp=0.35 vel=&accent tone=0.64 pick=&snap width=0.61 pan=0.27 >>@room
+
+# Trade registers for four bars. The lower guitar answers the double stops
+# with a bass run. Shorten the chords on the way back to the dominant.
+&run: [E2 . B2 E3 . G3 F#3 E3 | C3 . E3 G3 . A3 G3 E3 | \
+       A2 . E3 G3 . B3 A3 G3 | D3 . F#3 A3 C4 B3 A3 F#3]
+&stops: [. B3,E4 . . G3,B3 . . . | . C4,E4 . . E4,G4 . . . | \
+         . C4,E4 . . E4,A4 . . . | F#4,A4 . . . D4,F#4 . . .]
+&cut: [1b 1.32b 1b 1b 1.10b 1b 1b 1b | 1b 1.15b 1b 1b 0.96b 1b 1b 1b | \
+       1b 0.73b 1b 1b 0.62b 1b 1b 1b | 0.42b 1b 1b 1b 0.24b 1b 1b 1b]
+: steel_guitar pitch=&run dur=&ring amp=0.32 vel=&accent tone=0.52 body=0.75 pan=0.25 >>@room
+: steel_guitar_simple pitch=&stops dur=&cut amp=0.27 vel=0.76 tone=0.64 pan=-0.29 >>@room
+
+# Bring the opening tune back as paired thirds, then break into a
+# descending run over the D chord.
+bpm=106
+&home: [G3 . B3 C4 . B3 G3 . | A3 . C4 E4 . C4 B3 . | \
+        G3 . B3 C4 . E4 D4 C4 | A3 . . . . . . .]
+&high: [B3 . D4 E4 . D4 B3 . | C4 . E4 G4 . E4 D4 . | \
+        B3 . D4 E4 . G4 F#4 E4 | D4 . A4 G4 F#4 E4 D4 A3]
+&drive: [0.85 0.62 0.78 0.92 0.70 0.81 0.77 0.71]
+: steel_guitar_simple pitch=&thumb step=1b dur=0.88b amp=0.25 vel=&weight tone=0.40 pan=-0.21 >>@room
+: steel_guitar_simple pitch=&home dur=&ring amp=0.28 vel=&accent tone=0.54 pan=-0.29 >>@room
+: steel_guitar pitch=&high dur=&ring amp=0.31 vel=&drive tone=0.64 pick=0.70 pan=0.26 >>@room
+
+# Let a rolled G6 ring out.
+bpm=90
+&lower: [G2 B2 D3 . . . . .]
+&upper: [. . . G3 B3 D4 E4 G4]
+: steel_guitar_simple pitch=&lower step=1/8b dur=3.7b amp=0.25 vel=0.68 tone=0.44 pan=-0.21 >>@room
+: steel_guitar pitch=&upper step=1/8b dur=3b amp=0.26 vel=0.73 tone=0.52 pan=0.21 >>@room

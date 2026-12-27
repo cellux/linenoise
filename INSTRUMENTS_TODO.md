@@ -80,12 +80,15 @@ Each file should define:
 
 ## 3. Guitars & Plucked (`guitar_plucked`)
 
-- [ ] `examples/instruments/nylon_guitar.ln` — Classical nylon-string guitar (warm rounded pluck, hollow wooden body resonance, soft finger noise)
+- [x] `examples/instruments/nylon_guitar.ln` — Classical nylon-string guitar (warm rounded pluck, hollow wooden body resonance, soft finger noise)
   - Ref: `~/audio/sf2/top500/guitar_plucked/024 Ac. GTR (Nylon).sf2`, `Hannabach (nylon string gtr).sf2`
-- [ ] `examples/instruments/flamenco_guitar.ln` — Flamenco nylon guitar (snappy bright attack, percussive body thump, fast decay)
+  - Modeled a rounded finger pluck with a stronger third harmonic on low E. The full guitar adds soundhole and soundboard resonances and delayed vibrato. Verified E2–E6 in both variants. “The Courtyard” peaks at −1.35 dBFS.
+- [x] `examples/instruments/flamenco_guitar.ln` — Flamenco nylon guitar (snappy bright attack, percussive body thump, fast decay)
   - Ref: `~/audio/sf2/top500/guitar_plucked/Guitar Nylon Flam.sf2`
-- [ ] `examples/instruments/steel_guitar.ln` — Steel-string acoustic guitar (sparkling metallic transient, resonant dreadnought body)
+  - Shaped nail attack and decay by register. The full guitar blends four velocity layers with a tuned fret rattle and two body resonances. Verified E2–E6 in both variants. “Lumbre” peaks at −1.00 dBFS.
+- [x] `examples/instruments/steel_guitar.ln` — Steel-string acoustic guitar (sparkling metallic transient, resonant dreadnought body)
   - Ref: `~/audio/sf2/top500/guitar_plucked/025 Ac. GTR (Steel).sf2`, `Guitar Steel Collings.sf2`
+  - Built both variants with velocity-sensitive pick attack and dreadnought body resonances. The full guitar adds stretched partials and a comb-filtered stereo pick rattle. Verified E2–E6 in both variants. “The Gravel Road” peaks at −1.00 dBFS.
 - [ ] `examples/instruments/twelve_string_guitar.ln` — 12-string acoustic guitar (octave + unison doubled courses, shimmering stereo chorus)
   - Ref: `~/audio/sf2/top500/strings_orch/12-string.sf2`
 - [ ] `examples/instruments/jazz_guitar.ln` — Hollowbody jazz archtop guitar (dark mellow neck-pickup tone, woody round attack)
