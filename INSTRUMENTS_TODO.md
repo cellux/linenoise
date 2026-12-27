@@ -62,16 +62,21 @@ Each file should define:
 - [x] `examples/instruments/church_organ.ln` — Cathedral pipe organ (prototype in `examples/church_organ.ln`)
   - Ref: `~/audio/sf2/top500/organ/019 Church Organ.sf2`, `Organ Cathedral Miroslav Vitous' MHW Pleno.sf2`
   - Built a small division with a stopped 16′ bass and a stereo Pleno with staggered pipe attacks, treble mixture breaks and adjustable release. Verified all 88 keys in both variants. “The West Window” peaks at −1.20 dBFS.
-- [ ] `examples/instruments/spacey_organ.ln` — Spacey combo/phased organ (ethereal detuned harmonics, phaser/chorus sweep, long tail)
+- [x] `examples/instruments/spacey_organ.ln` — Spacey combo/phased organ (ethereal detuned harmonics, phaser/chorus sweep, long tail)
   - Ref: `~/audio/sf2/top500/organ/Organ Spacey.sf2`
-- [ ] `examples/instruments/accordion.ln` — Accordion / musette (detuned free-reed chorus, bellows swell envelope, nasal reed filter)
+  - Built detuned stops with stereo phasing and chorus. The full organ follows five registrations with half-harmonic sidebands and a 7.3 Hz pitch ripple. Verified 88 keys in both variants. “Night Ferry” peaks at −1.59 dBFS.
+- [x] `examples/instruments/accordion.ln` — Accordion / musette (detuned free-reed chorus, bellows swell envelope, nasal reed filter)
   - Ref: `~/audio/sf2/top500/organ/021 Accordion.sf2`, `Musett_M.sf2`
-- [ ] `examples/instruments/melodica.ln` — Melodica (breathy single-reed attack, gentle pitch bend, warm mid-range body)
+  - Built a three-reed musette and a stereo accordion with register-dependent harmonics, bellows swell and pallet noise. Verified 61 keys in both variants. “The Last Tram” peaks at −2.21 dBFS.
+- [x] `examples/instruments/melodica.ln` — Melodica (breathy single-reed attack, gentle pitch bend, warm mid-range body)
   - Ref: `~/audio/sf2/top500/organ/Melodica.sf2`
-- [ ] `examples/instruments/air_organ.ln` — Reed / air organ (Audion chord organ: warm dusty buzz, gentle wind noise)
+  - Built a filtered pulse sketch and a pressure-sensitive reed with breath noise, pitch scoop and optional flutter tongue. Verified all 56 pitched keys in both variants. “Kite String” peaks at −1.00 dBFS.
+- [x] `examples/instruments/air_organ.ln` — Reed / air organ (Audion chord organ: warm dusty buzz, gentle wind noise)
   - Ref: `~/audio/sf2/top500/organ/Emenee Audion (air organ).sf2`
-- [ ] `examples/instruments/concertina.ln` — Concertina (bright compact reed bank, brisk attack, subtle bellows dynamics)
+  - Built the Audion's staggered reeds and chord inversions with adjustable fan hum and tuning. Verified 25 treble keys and six chord buttons in both variants. “Six Buttons” peaks at −1.00 dBFS.
+- [x] `examples/instruments/concertina.ln` — Concertina (bright compact reed bank, brisk attack, subtle bellows dynamics)
   - Ref: `~/audio/sf2/top500/gm_bank/Concertina.sf2`
+  - Modeled the bank's Bandoneon preset (program 23) with a delayed octave reed, button noise and a longer bellows swell in the bass. Verified 88 keys in both variants. “Buttonhook” peaks at −1.96 dBFS.
 
 ## 3. Guitars & Plucked (`guitar_plucked`)
 

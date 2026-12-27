@@ -1,0 +1,182 @@
+# Melodica  /  Kite String
+#
+# Copy either voice with its signals. For a small room, copy @room and
+# append >>@room to the part. Shorten dur for a tongued staccato.
+#   : melodica_simple pitch=G4 dur=0.28b amp=0.24 breath=0.30
+#   : melodica pitch=B4 dur=2b amp=0.27 bend=0.42 vib=0.55
+#
+# Control    Range   Default   Both instruments
+# vel        0..1      0.76    Breath pressure, attack and reed colour
+# tone       0..1      0.54    From a round note to a cutting buzz
+# breath     0..1      0.36    Air at the mouthpiece and under the note
+# bend       0..1      0.32    Amount of the little scoop into pitch
+# pan       -1..1      0       Stereo placement
+#                              Full instrument only
+# vib        0..1      0.22    Delayed throat vibrato on longer notes
+# flutter    0..1      0       Rapid interruptions from a rolled tongue
+#
+# Based on Melodica.sf2, bank 0, program 0. Use the pitched keys Bb2–F7.
+# The separate mechanical noise keys below Bb2 are folded into the attack.
+
+sr=48000 ch=2 bpm=94 step=1/2b root=G4 scale=major
+
+# Sketch — a short pulse through the reed plate --------------------------
+
+~mes.note: adsr attack=82ms:s decay=620ms:exp sustain=0.68 release=35ms:exp
+~mes.slow: adsr attack=152ms:s decay=550ms:s sustain=0.65 release=35ms:exp
+~mes.puff: env attack=5ms decay=97ms:exp
+
+melodica_simple:
+v=(${vel=0.76})
+t=(${tone=0.54})
+x=(($pitch-67)/12)
+mid=(1/(1+$x*$x*$x*$x))
+high=(1/(1+((79-$pitch)*4)db))
+p=($pitch-0.64*${bend=0.32}*~mes.puff)
+osc wave=pulse pitch=$p pw=0.049 phase=0.29
+filter type=hp12 freq=490 q=0.72
+eq type=peak freq=1280 gain=11db q=2.3
+gain level=(1.28+0.93*$t)*(1-0.70*$high)
+osc pitch=$p phase=0.33 amp=0.23+1.12*(1-$v)+0.82*$high
+add
+osc pitch=$p+19.01955 phase=0.10 amp=0.61*$v*$mid
+add
+filter type=lp24 freq=3200+3500*$t+680*$v q=0.66
+slow=((1-$mid)*(1-$v))
+gain level=(1-$slow)*~mes.note+$slow*~mes.slow
+osc wave=noise seed=29 | filter type=bp12 freq=2650 q=0.85
+gain level=${breath=0.36}*(0.18*~mes.puff+0.036*~mes.note)
+add
+gain level=$amp*$v*$v*(0.62+0.31*$high)
+pan pos=${pan=0}
+
+# Full instrument — one reed driven by the tongue and lungs --------------
+
+~me.hard:  adsr attack=68ms:s hold=28ms decay=550ms:exp sustain=0.74 release=28ms:exp
+~me.soft:  adsr attack=167ms:s decay=670ms:s sustain=0.66 release=38ms:exp
+~me.quick: adsr attack=73ms:s decay=390ms:s sustain=0.56 release=31ms:exp
+~me.key:   env attack=2ms decay=32ms:exp
+~me.air:   env attack=11ms decay=135ms:exp
+~me.scoop: env attack=7ms decay=155ms:exp
+~me.delay: adsr attack=330ms:in decay=0s sustain=1 release=70ms
+~me.vib:   lfo shape=sine rate=5.1hz sync=free
+~me.flow:  lfo shape=rand.smooth rate=3.4hz sync=free seed=57
+~me.roll:  lfo shape=sine rate=25.2hz sync=key
+
+melodica:
+v=(${vel=0.76})
+t=(${tone=0.54})
+# Blend the piano and forte layers around the recorded split at 80/81.
+press=(1/(1+((0.634-$v)*142)db))
+x=(($pitch-52)/6)
+low=(1/(1+$x*$x*$x*$x))
+y=(($pitch-60)/3.8)
+chest=(1/(1+$y*$y*$y*$y))
+z=(($pitch-69)/6.7)
+mid=(1/(1+$z*$z*$z*$z))
+a=(($pitch-76)/4)
+break=(1/(1+$a*$a*$a*$a))
+high=(1/(1+((79-$pitch)*4.3)db))
+roll=(${flutter=0})
+trill=($roll*~me.roll)
+waver=(${vib=0.22}*~me.delay*~me.vib)
+p=($pitch-0.68*${bend=0.32}*~me.scoop+0.14*$waver+0.025*~me.flow+0.075*$trill)
+# A soft breath leaves the fundamental exposed. Hard blowing favours
+# the third around F#4–C5. The highest reeds return to a near sine.
+osc pitch=$p phase=0.04 amp=0.16+0.90*$high+(1-$press)*(0.65-0.32*$low-0.61*$high)+0.14*$break
+osc pitch=$p+12 phase=0.52 amp=0.08+0.15*$press+0.46*$break+0.23*$mid-0.13*$high*$press
+add
+osc pitch=$p+19.01955 phase=0.87 amp=0.18+0.35*$chest+$mid*(0.55+0.34*$press)+0.18*$break+0.21*$high*$press
+osc pitch=$p+24 phase=0.23 amp=0.12+0.38*(1-$press)*$chest+0.22*(1-$press)*$mid+0.62*$break
+add
+# As the reed length increases the box resonance around 1.3 kHz
+# moves from the fifth harmonic to the sixth and seventh.
+osc pitch=$p+27.86314 phase=0.69 amp=0.07+0.78*$chest+0.32*$low
+add
+osc pitch=$p+31.01955 phase=0.13 amp=0.10+0.32*$low+0.21*$chest+0.09*$mid
+add
+osc pitch=$p+33.68826 phase=0.40 amp=0.03+0.91*$low
+add
+osc pitch=$p+36 phase=0.56 amp=(0.51*$low+0.21*$chest)/(1+(($pitch-97)*9)db)
+add | gain level=(0.48+0.96*$t)*(1+0.10*$waver+0.15*$trill)
+add
+# The narrow opening feeds a higher, more diffuse band of harmonics.
+osc wave=pulse pitch=$p pw=0.041 phase=0.45
+filter type=hp12 freq=1640 q=0.86 track=0.39
+gain level=(0.55+0.94*$t)*(1+0.32*$low+0.42*$chest+0.50*$break-0.78*$high)
+add
+# Ease the upper partials out of the softest high notes.
+top=(1/(1+((83-$pitch)*6)db))
+filter type=lp24 freq=3350+3840*$t+600*$v+180*~me.flow-(490+3720*$t)*$top*(1-$press) q=0.68
+fast=($mid*(1-0.34*$press))
+wind=(~me.soft*(1-$press)+~me.hard*$press)
+gate=((1-$fast)*$wind+$fast*~me.quick)
+gain level=$gate*(1+0.055*~me.flow+0.092*$waver+0.48*$trill)
+# Short key noise precedes the tongue. Air continues past the reed.
+osc wave=pink seed=24 | filter type=bp12 freq=1050 q=1.4
+gain level=0.69*~me.key
+osc wave=noise seed=64 | filter type=bp12 freq=3150 q=0.88
+filter type=lp12 freq=6200 q=0.65
+gain level=0.33*~me.air+(0.083-0.041*$high-0.029*$top*(1-$press))*$gate
+add | gain level=${breath=0.36}*(1.16-0.39*$v)
+add
+# Compensate for the crest of the rolled tongue on bright notes.
+trim=((0.65-0.12*$low-0.08*$chest+0.32*$high)/(0.80+0.69*$t*$t+0.53*$roll))
+gain level=$amp*$v*$v*$trim
+pan pos=${pan=0}
+
+# Optional room ----------------------------------------------------------
+
+@room: tail=2.4s
+reverb type=dattorro decay=1.48s predelay=21ms size=0.88 damp=0.53 width=0.97 mix=0.18
+
+@master:
+dcblock freq=32
+gain level=3.8db
+limit ceiling=-1db release=75ms
+
+# Kite String — a syncopated tune in G -----------------------------------
+# Call. Start on the offbeat and hold the last B across beat four.
+&call: [. G4 A4 B4 - D5 B4 - | A4 - G4 E4 - . D4 . | \
+        . G4 A4 B4 - D5 E5 - | D5 - B4 A4 - - . .]
+&lift: [0 0.72 0.66 0.83 - 0.76 0.70 - | 0.78 - 0.68 0.72 - 0 0.61 0 | \
+        0 0.73 0.67 0.79 - 0.75 0.84 - | 0.80 - 0.72 0.69 - - 0 0]
+: melodica_simple pitch=&call vel=&lift dur=0.43b amp=0.30 pan=-0.13 >>@room
+
+# Answer. Take the pickup from below and stretch the top of the phrase.
+&reply: [. D4 E4 G4 - B4 A4 - | G4 - E4 D4 - . B3 . | \
+         . E4 G4 A4 - B4 D5 - | B4 - A4 G4 - - . .]
+&lean: [0 0.19 0.13 0.52 - 0.20 0.36 - | 0.44 - 0.19 0.37 - 0 0.21 0]
+: melodica pitch=&reply vel=&lift dur=0.46b amp=0.33 bend=&lean vib=0.44 pan=0.13 >>@room
+
+# Duet. One player fingers short pairs of notes between breaths.
+# The other leans into the long tones over Em7, C6, G and D7.
+&pairs: [E3 . G3,B3 . . G3,B3 . B3 | C4 . E4,A4 . . E4,G4 D4 . | \
+         G3 . B3,D4 . . B3,D4 G3 . | D4 . F#4,A4 . C4 - A3 .]
+&upper: [B4 - - G4 . A4 B4 D5 | E5 - - D5 C5 - B4 A4 | \
+         B4 - G4 . D5 - B4 G4 | A4 - - F#4 - . D4 .]
+&roll: [0 0 0 0 0 0 0 0 | 0.48 0 0 0 0 0 0 0 | \
+        0 0 0 0 0 0 0 0 | 0.26 0 0 0 0 0 0 0]
+: melodica_simple pitch=&pairs dur=0.31b amp=0.22 vel=0.69 tone=0.34 breath=0.19 pan=-0.31 >>@room
+: melodica pitch=&upper dur=0.45b amp=0.31 vel=0.79 tone=0.62 flutter=&roll pan=0.28 >>@room
+
+# Swap registers. The pickup now threads through a descending bass line.
+&fly: [. G4 A4 B4 - D5 B4 - | C5 - E5 D5 - C5 B4 . | \
+       A4 B4 C5 E5 - D5 C5 - | B4 - A4 F#4 - - . .]
+&fall: [G4 - - D4 - . B3 . | E4 - - C4 - - D4 E4 | \
+        F#4 - E4 C4 - . A3 - | D4 - - A3 C4 - D4 .]
+: melodica_simple pitch=&fly dur=0.42b amp=0.29 vel=0.76 tone=0.64 pan=-0.26 >>@room
+: melodica pitch=&fall dur=0.47b amp=0.30 vel=0.71 tone=0.40 breath=0.52 bend=0.61 pan=0.23 >>@room
+
+# Split the run between players. Catch it in thirds and settle on G.
+&left: [. G4 A4 B4 - . . . | G4 - - E4 - . D4 . | C4 E4 G4 A4 - F#4 D4 .]
+&right: [D4 - - . . D5 E5 G5 | E5 - D5 C5 - B4 A4 . | E4 G4 B4 C5 - A4 F#4 .]
+: melodica_simple pitch=&left dur=0.41b amp=0.27 vel=0.74 bend=0.14 pan=-0.26 >>@room
+: melodica pitch=&right dur=0.46b amp=0.32 vel=0.80 tone=0.68 vib=0.42 pan=0.28 >>@room
+
+bpm=82
+&land: [G3 - D4 - G4 - - -]
+&float: [B4 - A4 - G5 - - -]
+&ease: [0.75 - 0.67 - 0.61 - - -]
+: melodica_simple pitch=&land dur=0.47b amp=0.29 vel=&ease tone=0.36 pan=-0.21 >>@room
+: melodica pitch=&float dur=0.48b amp=0.35 vel=&ease tone=0.44 breath=0.58 vib=0.58 pan=0.21 >>@room

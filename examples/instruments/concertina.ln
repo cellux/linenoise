@@ -1,0 +1,156 @@
+# Concertina  /  Buttonhook
+#
+# Copy either block with the signals just above it. For the little wooden
+# room, copy @room too and append >>@room to a part.
+#   : concertina_simple pitch=D4,A4 dur=0.36b amp=0.19 bellows=0.28
+#   : concertina pitch=F#4 dur=1.5b amp=0.28 rank=0.64 tap=0.52
+#
+# Control    Range   Default   Both instruments
+# vel        0..1      0.78    Loudness and attack accent
+# tone       0..1      0.56    Mellow through bright, brassy reeds
+# bellows    0..1      0.46    From a short push to a swelling squeeze
+# rank       0..1      0.50    Amount of the octave reed
+# pan       -1..1      0       Stereo placement
+#                              Full instrument only
+# tap        0..1      0.32    Button and valve noise
+#
+# Concertina.sf2 is the ConcertGM bank. Its Bandoneon (bank 0, program 23)
+# pairs a free reed with a quieter octave. Follow the sample key ranges
+# here, as some players also trigger the highest zones on the low buttons.
+
+sr=48000 ch=2 bpm=112 step=1/2b root=D4 scale=major
+
+# Sketch — one pulse, a rounded bottom and an octave ---------------------
+
+~cns.key:  adsr attack=47ms:exp decay=160ms sustain=0.93 release=87ms:exp
+~cns.push: adsr attack=255ms:s decay=540ms sustain=0.88 release=90ms:exp
+
+concertina_simple:
+v=(${vel=0.78})
+t=(${tone=0.56})
+b=(${bellows=0.46})
+x=(($pitch-48)/14)
+low=(1/(1+$x*$x*$x*$x))
+osc wave=pulse pitch=$pitch pw=0.46-0.35*$low phase=0.18
+filter type=hp12 freq=133+69*$low q=0.8
+gain level=0.47+0.65*$t+0.48*$low
+osc pitch=$pitch phase=0.46 amp=0.16+0.22*$low
+add
+osc pitch=$pitch+19.01955 phase=0.71 amp=0.36*(1-$low)
+add
+osc pitch=$pitch+12.018 phase=0.45 amp=${rank=0.50}*(0.62-0.21*$low)
+add
+filter type=lp12 freq=1650+4400*$t q=0.74 track=0.34
+rise=($b*(0.12+0.58*$low))
+gain level=0.82*$amp*$v*$v*((1-$rise)*~cns.key+$rise*~cns.push)
+pan pos=${pan=0}
+
+# Full instrument — two ranks under a common bellows --------------------
+
+~cn.key:   adsr attack=56ms:exp decay=175ms sustain=0.96 release=78ms:exp
+~cn.fill:  adsr attack=114ms:s decay=270ms sustain=0.93 release=83ms:exp
+~cn.push:  adsr attack=444ms:s decay=970ms sustain=0.79 release=86ms:exp
+~cn.tap:   env attack=1ms decay=21ms:exp
+~cn.valve: env attack=8ms decay=85ms:exp
+~cn.drift: lfo shape=rand.smooth rate=2.8hz sync=free seed=33
+
+concertina:
+v=(${vel=0.78})
+t=(${tone=0.56})
+b=(${bellows=0.46})
+r=(${rank=0.50})
+low=(1/(1+(($pitch-56.5)*5)db))
+y=(($pitch-60)/3.7)
+mid=(1/(1+$y*$y*$y*$y))
+high=(1/(1+((77-$pitch)*4)db))
+p=($pitch+0.014+0.028*$b*~cn.drift-0.09*~cn.valve)
+# The lower reeds have a strong third and sixth. Around middle C the
+# fourth and fifth come forward. Treble buttons speak mostly at pitch.
+osc pitch=$p phase=0.03 amp=1-0.46*$low-0.30*$mid
+osc pitch=$p+12 phase=0.39 amp=0.15+0.18*$low+0.47*$mid
+add
+osc pitch=$p+19.01955 phase=0.20 amp=0.62+0.33*$low-0.36*$high
+osc pitch=$p+24 phase=0.17 amp=0.23+0.18*$mid
+add
+osc pitch=$p+27.86314 phase=0.57 amp=0.16+0.25*$low+0.48*$mid
+add
+osc pitch=$p+31.01955 phase=0.32 amp=(0.05+0.79*$low+0.28*$mid)/(1+(($pitch-103)*9)db)
+add
+osc pitch=$p+33.68826 phase=0.86 amp=(0.12+0.33*$low)/(1+(($pitch-100)*9)db)
+add | gain level=(0.44+0.93*$t)*(0.94+0.14*$v)
+add
+# A lighter reed opens a little later and beats against the even
+# harmonics of the main rank. Its fifth gives the buttons their edge.
+q=($p+12.032+0.015*~cn.drift)
+osc pitch=$q phase=0.59 amp=0.39+0.54*$low
+osc pitch=$q+12 phase=0.13 amp=0.27+0.58*$mid
+add
+osc pitch=$q+27.86314 phase=0.75 amp=(0.13+0.38*$t)*(1+0.66*$low)/(1+(($pitch-94)*9)db)
+add | gain level=$r*~cn.fill
+add
+osc wave=pulse pitch=$p pw=0.161 phase=0.51
+filter type=hp12 freq=1870 q=0.83 track=0.66
+gain level=(0.23+0.76*$t)*(1+0.67*$low-0.58*$high+0.56*~cn.valve)
+add
+filter type=lp12 freq=2650+3300*$t+1250*~cn.valve q=0.77 track=0.16
+# Start promptly even on the bass side, then build pressure on a hold.
+rise=($b*(0.08+0.60*$low))
+gain level=((1-$rise)*~cn.key+$rise*~cn.push)*(1+0.08*$b*~cn.drift)
+gain level=0.83-0.18*$low-0.15*$mid+0.12*$high
+osc wave=noise seed=39 | filter type=bp12 freq=2260 q=1.1
+gain level=~cn.valve*0.38+~cn.tap*0.65
+osc wave=pink seed=20 | filter type=bp12 freq=580 q=1.7
+gain level=~cn.tap*1.6
+add | gain level=${tap=0.32}*(0.48+0.76*$v)
+add
+gain level=$amp*$v*$v*(1.15-0.21*$r)
+pan pos=${pan=0}
+
+# Optional room ----------------------------------------------------------
+
+@room: tail=2s
+reverb type=dattorro decay=1.22s size=0.74 predelay=12ms damp=0.55 width=0.96 mix=0.19
+
+@master:
+dcblock freq=32
+gain level=2.8db
+limit ceiling=-0.3db release=70ms
+
+# Buttonhook — a polka in D ----------------------------------------------
+# Call. Twice round the little turn from A down to E.
+&call: [D4 F#4 A4 - | G4 E4 F#4 . | B3 D4 E4 F#4 | E4 - A3 . | \
+        D4 F#4 A4 - | G4 E4 F#4 A4 | B4 A4 G4 E4 | A4 - - .]
+&lift: [0.79 0.67 0.82 - | 0.74 0.66 0.78 . | 0.71 0.67 0.73 0.64 | 0.78 - 0.69 . | \
+        0.82 0.70 0.84 - | 0.72 0.65 0.76 0.69 | 0.83 0.71 0.76 0.66 | 0.79 - - .]
+: concertina_simple pitch=&call vel=&lift dur=0.39b amp=0.28 pan=-0.14 >>@room
+
+# Answer. Take the turn up to D and close on the lower tonic.
+&answer: [F#4 A4 D5 - | C#5 A4 B4 . | G4 B4 D5 B4 | A4 - F#4 . | \
+          G4 B4 E5 - | D5 B4 A4 G4 | F#4 D4 E4 C#4 | D4 - - .]
+: concertina pitch=&answer vel=&lift dur=0.42b amp=0.31 tap=0.52 pan=0.14 >>@room
+
+# Duet. The left hand alternates a bass button with a clipped dyad.
+&chop: [D3 F#4,A4 A3 F#4,A4 | C#3 E4,A4 A3 E4,A4 | B2 D4,F#4 F#3 D4,F#4 | A2 C#4,E4 E3 C#4,E4 | \
+        G3 B3,D4 D3 B3,D4 | F#3 A3,D4 D3 A3,D4 | E3 G3,B3 A3 G3,C#4 | D3 F#3,A3 D4 .]
+&skip: [A4 - F#4 A4 | E5 C#5 A4 - | B4 - D5 B4 | C#5 A4 E4 . | \
+        D4 G4 B4 - | A4 F#4 D4 F#4 | G4 E4 C#4 E4 | D4 - - .]
+&step: [0.76 0.58 0.69 0.62]
+: concertina_simple pitch=&chop vel=&step dur=0.31b amp=0.21 tone=0.36 bellows=0.19 pan=-0.31 >>@room
+: concertina pitch=&skip vel=0.78 dur=0.41b amp=0.31 tone=0.64 rank=0.65 pan=0.27 >>@room
+
+# Hand the tune back across the room. Open the bellows on held notes.
+&left: [B4 - A4 F#4 | G4 - B4 D5 | C#5 B4 A4 G4 | F#4 - A4 . | \
+        B4 D5 G5 - | F#5 D5 B4 - | E5 C#5 A4 C#5 | D5 - - .]
+&right: [B3 - D4 - | G3 - - F#3 | E3 - A3 C#4 | D4 A3 F#3 . | \
+         G3 - B3,D4 - | B3 - D4,F#4 - | A3 E4 G4 E4 | F#4 - D4 .]
+&push: [0.78 0.78 0.31 0.22 | 0.73 0.73 0.35 0.24]
+: concertina_simple pitch=&left vel=0.77 dur=0.44b amp=0.29 tone=0.66 rank=0.69 pan=-0.24 >>@room
+: concertina pitch=&right vel=0.69 dur=0.43b amp=0.27 bellows=&push tone=0.46 pan=0.29 >>@room
+
+# The original hook in thirds. Leave a breath before the last two pushes.
+&low: [D4 F#4 A4 - | G4 E4 F#4 A4 | B4 A4 G4 E4 | F#4 - A3 . | \
+       G3 B3 D4 - | F#3 A3 D4 - | E4 C#4 A3 . | D3,A3 . D4,F#4 -]
+&top: [F#4 A4 D5 - | B4 G4 A4 C#5 | D5 C#5 B4 G4 | A4 - F#4 . | \
+       B3 D4 G4 B4 | A4 F#4 A4 D5 | C#5 B4 A4 . | F#4 . A4,D5 -]
+: concertina_simple pitch=&low vel=0.72 dur=0.38b amp=0.24 rank=0.37 pan=-0.30 >>@room
+: concertina pitch=&top vel=0.79 dur=0.42b amp=0.28 tap=0.62 bellows=0.29 pan=0.30 >>@room

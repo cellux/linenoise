@@ -1,0 +1,188 @@
+# Spacey organ  /  Night Ferry
+#
+# Copy either manual together with the signals just above it. For the
+# long reflections, copy @hall too and append >>@hall to each part.
+#   : spacey_organ_simple pitch=D2,A2,F#3 dur=2b amp=0.16
+#   : spacey_organ pitch=E3 dur=3b amp=0.25 sweep=0.83 spread=0.62
+#
+# Control    Range   Default   Both manuals
+# vel        0..1      0.78    Expression, silent at zero
+# tone       0..1      0.55    Upper stops and treble cutoff
+# spread     0..1      0.65    Tuning split and stereo chorus
+# sweep      0..1      0.70    Fast pitch undulation and slower phasing
+# pan       -1..1      0       Stereo placement
+#
+# Like Organ Spacey (bank 0, program 0), the lowest stop sounds one
+# octave above the key. Start low. Even C2 has a clear C4 in the mix.
+
+sr=48000 ch=2 bpm=82 step=1/2b root=D3 scale=major
+
+# Sketch manual — seven stops and a stereo sweep ---------------------------
+~sos.key: adsr attack=4ms:s decay=0ms sustain=1 release=465ms:exp
+~sos.spin: lfo shape=sine rate=7.3 sync=free
+
+spacey_organ_simple:
+v=(${vel=0.78})
+t=(${tone=0.55})
+d=(${spread=0.65})
+s=(${sweep=0.70})
+p=($pitch+0.29*$s*~sos.spin)
+bass=(1/(1+(($pitch-47.5)*32)db))
+top=(1/(1+((83.5-$pitch)*32)db))
+high=(1/(1+((71.5-$pitch)*32)db))
+mid=(1/(1+((59.5-$pitch)*32)db)-$high)
+solo=($high-$top)
+osc pitch=$p+12.05 amp=0.19+0.77*$mid+0.46*$top-0.11*$solo
+osc pitch=$p+23.97 phase=0.22 detune=0.11*$d amp=1.28-0.8*$top
+add
+osc pitch=$p+27.85 phase=0.67 amp=0.24-0.13*$mid-0.19*$solo
+osc pitch=$p+31.07 phase=0.42 amp=(0.76-0.23*$mid+0.24*$top-0.60*$solo)/(1+(($pitch-99)*8)db)
+add
+osc wave=saw pitch=$p+36 phase=0.16 amp=(0.038+0.26*$mid+0.025*$bass+0.043*$top)/(1+(($pitch-94)*9)db)
+add
+osc pitch=$p+39.87 phase=0.14 amp=(0.09+0.46*$bass+0.25*$top)/(1+(($pitch-90)*8)db)
+add
+osc pitch=$p+43.02 phase=0.80 amp=(0.12+0.43*$bass+0.10*$mid)/(1+(($pitch-87)*8)db)
+add | gain level=0.23+1.4*$t
+add
+filter type=lp12 freq=1890+7600*$t q=0.68 track=0.93
+phaser stages=4 rate=0.29 depth=$s mix=0.51*$s feedback=0.18
+chorus voices=2 delay=11ms depth=0.87*$d rate=0.83 level=1.38*$d
+trim=((0.54+0.15*$d+0.35*$s)*1.12/(1+0.40*$t*$t))
+gain level=$amp*$trim*$v*$v*(1+0.32*$solo)*~sos.key
+pan pos=${pan=0}
+
+# Full manual — split ranks, intermodulation and two moving paths --------
+~so.key: adsr attack=3ms:s decay=0ms sustain=1 release=462ms:exp
+~so.tip: adsr attack=14ms:s decay=88ms:exp sustain=0.92 release=380ms:exp
+~so.spin: lfo shape=sine rate=7.30 sync=free
+~so.drift: lfo shape=sine rate=0.52 sync=free phase=0.12
+~so.slow: lfo shape=sine rate=0.18 sync=free phase=0.68
+
+spacey_organ:
+v=(${vel=0.78})
+t=(${tone=0.55})
+d=(${spread=0.65})
+s=(${sweep=0.70})
+# The five stereo pairs change registration on successive Cs. Bass
+# carries a high major third, middle C brings up the 4', then the 2' takes
+# over. At C6 the fifth becomes the strongest component.
+bass=(1/(1+(($pitch-47.5)*44)db))
+mid=(1/(1+((59.5-$pitch)*44)db))
+high=(1/(1+((71.5-$pitch)*44)db))
+top=(1/(1+((83.5-$pitch)*44)db))
+body=($mid-$high)
+solo=($high-$top)
+p=($pitch+0.042*$d*~so.drift)
+osc pitch=$p+12.05 phase=0.08 detune=0.089*$d amp=0.28+0.97*$body-0.17*$solo+0.53*$top+0.33*$bass
+osc pitch=$p+23.97 phase=0.30 detune=0.081*$d amp=1.4-0.99*$top
+add
+osc pitch=$p+31.07 phase=0.62 detune=0.14*$d amp=(1.1-0.33*$body-0.84*$solo+0.31*$top)/(1+(($pitch-99)*9)db)
+add | gain level=~so.key
+# Multiplying the third, fourth and fifth harmonics by a low sine adds
+# weaker lines at 2.5, 3.5, 4.5 and 5.5 times the key frequency.
+osc pitch=$p+18.96 phase=0.37 amp=0.035+0.22*$body+0.042*$bass-0.023*$high
+osc pitch=$p+24.03 phase=0.13 amp=0.21+0.09*$body-0.11*$solo
+add
+osc pitch=$p+27.83 phase=0.22 amp=0.40-0.24*$mid-0.085*$high
+add
+osc pitch=$p-12 phase=0.19
+mul
+osc pitch=$p+18.96 phase=0.25 amp=0.05+0.15*$body+0.05*$bass-0.029*$high
+add
+osc pitch=$p+27.85 phase=0.78 amp=0.26-0.14*$mid-0.08*$solo
+add
+# Small bright stops taper before reaching the Nyquist limit.
+osc wave=saw pitch=$p+33.68 phase=0.47 amp=(0.045+0.095*$body+0.027*$bass)/(1+(($pitch-96)*9)db)
+add
+osc pitch=$p+36.02 phase=0.32 amp=(0.047+0.15*$bass+0.35*$body-0.024*$solo)/(1+(($pitch-94)*9)db)
+add
+osc pitch=$p+39.89 phase=0.77 amp=(0.068+0.56*$bass+0.09*$body+0.29*$top)/(1+(($pitch-90)*9)db)
+add
+osc pitch=$p+43.08 phase=0.15 amp=(0.079+0.51*$bass+0.16*$body+0.14*$solo)/(1+(($pitch-87)*9)db)
+add
+osc pitch=$p+45.69 phase=0.37 amp=(0.028+0.10*$body+0.03*$bass+0.06*$top)/(1+(($pitch-85)*9)db)
+add
+osc pitch=$p+50.15 phase=0.82 amp=(0.052+0.12*$body+0.032*$bass-0.024*$solo)/(1+(($pitch-80)*9)db)
+add
+osc pitch=$p+55.11 phase=0.55 amp=(0.02+0.13*$body+0.012*$bass-0.015*$solo)/(1+(($pitch-75)*9)db)
+add
+osc pitch=$p+58.92 phase=0.31 amp=(0.008+0.04*$body+0.016*$bass)/(1+(($pitch-71)*9)db)
+add | gain level=~so.tip*(0.17+1.53*$t)
+add
+filter type=lp12 freq=3540+11200*$t q=0.68 track=1
+# Fast opposing delay changes put sidebands about 7.3 Hz apart. Let
+# the slower phaser travel through them as the split ranks beat.
+move=($s*(0.53*~so.spin+0.18*~so.slow))
+haas time=(0.83+$move)ms
+haas time=(-0.83+$move)ms
+phaser stages=6 freq.min=170 freq.max=3800 depth=0.94*$s rate=0.23 mix=0.33*$s feedback=0.22
+chorus voices=2 delay=13ms depth=0.82*$d rate=0.68 level=0.86*$d
+width amount=0.94*$d
+trim=((0.62+0.23*$d+0.4*$s)*1.22/(1+0.55*$t*$t+0.13*$d*$d))
+gain level=$amp*$trim*$v*$v*(1+0.37*$solo-0.11*$body+0.12*$top-0.08*$bass)
+pan pos=${pan=0}
+
+# Optional hall ----------------------------------------------------------
+@hall: tail=5.5s
+reverb type=dattorro decay=4.2s predelay=34ms size=1.18 damp=0.58 width=0.96 mix=0.32
+
+@master:
+dcblock freq=32
+gain level=2.6db
+limit ceiling=-1db release=120ms
+
+# Night Ferry — 4/4 -----------------------------------------------------
+# Call. Three rising notes, a pause and a fall through the ninth.
+&call: [D3 - A3 B3 - - A3 F#3 | E3 - - - A2 - . .]
+&touch: [0.83 - 0.74 0.82 - - 0.73 0.72 | 0.81 - - - 0.75 - . .]
+&lights: [. . . . . . . . | C2,G2 - - - - - . .]
+: spacey_organ_simple pitch=&call vel=&touch dur=0.46b amp=0.38 pan=-0.14 >>@hall
+: spacey_organ_simple pitch=&lights vel=0.7 dur=0.43b amp=0.20 tone=0.32 pan=-0.08 >>@hall
+
+# Answer. Take the pickup up a fourth and leave it suspended over A.
+&answer: [G3 - D4 E4 - - D4 B3 | A3 - - E3 F#3 - . .]
+&arch: [0.82 - 0.74 0.79 - - 0.71 0.74 | 0.81 - - 0.70 0.77 - . .]
+&lights: [G1 - - - - - . . | A1,E2 - - - - - . .]
+: spacey_organ pitch=&answer vel=&arch dur=0.46b amp=0.32 pan=0.14 >>@hall
+: spacey_organ pitch=&lights vel=0.69 dur=0.41b amp=0.18 tone=0.32 pan=0.08 >>@hall
+
+# Duet. Pass the long note between manuals. The left settles into a
+# rocking three-three-two while the right fills in the gaps.
+&rock: [D1 - - A1 - - D2 - | C1 - - G1 - - C2 - | \
+        G1 - - D2 - - B1 - | A1 - - E2 - - A2 -]
+&pulse: [0.81 - - 0.70 - - 0.74 -]
+&left: [D3 - A3 B3 - - . . | . . . G3 - - E3 D3 | \
+        B2 - D3 A3 - - . . | . . . E3 - - C#3 -]
+&right: [. . . . . . A3 F#3 | E3 - G3 . . . . . | \
+         . . . . . . B3 D4 | E4 - D4 . . . A3 -]
+: spacey_organ_simple pitch=&rock vel=&pulse dur=0.42b amp=0.24 tone=0.36 sweep=0.38 pan=-0.10 >>@hall
+: spacey_organ_simple pitch=&left vel=0.78 dur=0.43b amp=0.33 spread=0.78 pan=-0.31 >>@hall
+: spacey_organ pitch=&right vel=0.79 dur=0.46b amp=0.33 sweep=0.79 pan=0.27 >>@hall
+
+# Change hands. Open the bright stops as the voices climb in thirds.
+&ground: [D1 - - - A1 - D2 - | C1 - - - G1 - C2 - | \
+          G1 - - - D2 - G2 - | A1 - - E2 - - A1 -]
+&rise: [F#3 - A3 B3 - - A3 F#3 | G3 - B3 C4 - - B3 G3 | \
+        B3 - D4 E4 - - D4 B3 | C#4 - E4 F#4 - E4 C#4 A3]
+&lower: [D3 - - - . . F#3 D3 | E3 - - - . . G3 E3 | \
+         G3 - B3 C4 - - B3 G3 | A3 - C#4 D4 - C#4 A3 E3]
+&shine: [0.40 0.40 0.42 0.47 0.47 0.47 0.51 0.52 | 0.56 0.56 0.57 0.60 0.60 0.60 0.62 0.63 | \
+         0.65 0.65 0.69 0.70 0.70 0.70 0.72 0.74 | 0.76 0.76 0.78 0.82 0.82 0.75 0.62 0.54]
+: spacey_organ pitch=&ground vel=0.73 dur=0.45b amp=0.24 tone=0.24 spread=0.47 pan=0.11 >>@hall
+: spacey_organ pitch=&rise vel=0.81 dur=0.46b amp=0.30 tone=&shine sweep=0.82 pan=0.26 >>@hall
+: spacey_organ_simple pitch=&lower vel=0.75 dur=0.41b amp=0.26 tone=0.51 spread=0.86 pan=-0.27 >>@hall
+
+# Reduce the sweep to a shimmer as the first phrase comes home.
+&bass: [G1 - - - - - D2 - | C1 - - - - - G1 - | A1 - - - - - . .]
+&echo: [D3 - A3 B3 - - A3 F#3 | E3 - - - G3 - . . | E3 - - - C#3 - . .]
+&float: [B3 - - - - - . . | . . E4 D4 - - B3 G3 | A3 - - - E3 - . .]
+: spacey_organ_simple pitch=&bass vel=0.74 dur=0.45b amp=0.22 tone=0.34 pan=-0.11 >>@hall
+: spacey_organ_simple pitch=&echo vel=0.76 dur=0.43b amp=0.30 sweep=0.44 pan=-0.25 >>@hall
+: spacey_organ pitch=&float vel=0.75 dur=0.46b amp=0.28 spread=0.74 sweep=0.52 pan=0.24 >>@hall
+
+bpm=69
+: spacey_organ_simple pitch=D1,A1 step=4b dur=3.82b amp=0.20 vel=0.72 tone=0.30 pan=-0.09 >>@hall
+: spacey_organ_simple pitch=F#3 step=4b dur=3.29b amp=0.21 vel=0.67 tone=0.44 pan=-0.25 >>@hall
+: spacey_organ pitch=E3 step=4b dur=2.86b amp=0.17 vel=0.64 tone=0.41 pan=0.26 >>@hall
+: spacey_organ pitch=D3 step=4b dur=3.95b amp=0.30 vel=0.78 tone=0.46 sweep=0.37 pan=0.14 >>@hall

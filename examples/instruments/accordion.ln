@@ -1,0 +1,184 @@
+# Accordion  /  The Last Tram
+#
+# Copy the sketch with its two envelopes, or the full instrument with
+# its signals and acc_reed helper. Add >>@room for a little café ambience.
+#   : accordion_simple pitch=D3,A3 dur=0.5b amp=0.18 swell=0.12
+#   : accordion pitch=F4 dur=2b amp=0.29 musette=0.75
+#
+# Control    Range   Default   Both instruments
+# vel        0..1      0.78    Bellows pressure, silent at zero
+# tone       0..1      0.56    Reed edge and grille brightness
+# musette    0..1      0.52    Spread of the reeds from dry to wet tuning
+# swell      0..1      0.21    Quick tongue to a long pull of the bellows
+# pan       -1..1      0       Player placement
+# button     0..1      0.32    Full only. Pallet clack and escaping air
+#
+# Use concert pitch for both bank 0, program 21 references. The stereo
+# Accordion samples sound an octave above their embedded root keys,
+# compensated by the instrument tuning. Musett_M has a wider, three-way tuning.
+
+sr=48000 ch=2 bpm=144 step=1/2b root=D4 scale=harmonic-minor
+
+# Sketch — Musett_M ------------------------------------------------------
+~acs.quick: adsr attack=25ms:s decay=116ms sustain=0.90 release=52ms:exp
+~acs.pull:  adsr attack=202ms:s decay=151ms sustain=0.94 release=95ms:exp
+
+accordion_simple:
+v=(${vel=0.78})
+t=(${tone=0.56})
+m=(${musette=0.52})
+s=(${swell=0.21})
+treble=(1/(1+((70-$pitch)*2.7)db))
+low=(1/(1+(($pitch-51)*2)db))
+d=($m*(0.45-0.085*$treble))
+osc wave=saw pitch=$pitch phase=0.11 amp=0.59-0.32*$treble+0.18*$low
+osc wave=pulse pitch=$pitch+0.07*$d pw=0.47 phase=0.67 detune=$d amp=0.51
+add
+osc pitch=$pitch phase=0.56 amp=0.32+0.12*$treble
+add
+osc pitch=$pitch+19.01955 phase=0.78 amp=(0.038+0.45*$treble)/(1+(($pitch-116)*6)db)
+add
+osc wave=pulse pw=0.056 pitch=$pitch phase=0.37
+filter type=hp12 freq=2950 q=0.88
+gain level=(0.27+0.44*$treble)*(1-$low)
+add
+eq type=peak freq=1050 q=1.3 gain=0.95+0.49*$t
+eq type=peak freq=6150 q=1.2 gain=1.2+(2.6+5.8*$treble)*$t
+filter type=lp12 freq=660+(6400+12600*$t)*$v*$v*$v*(1-0.82*$low) q=0.74
+gain level=$amp*0.91*$v*$v*(1-0.53*$treble)
+pull=($s+0.43*$low*(1-$s))
+gain level=(1-$pull)*~acs.quick+$pull*~acs.pull
+pan pos=${pan=0}
+
+# Full — 021 Accordion ---------------------------------------------------
+~ac.fast:  adsr attack=13ms:s decay=85ms sustain=0.87 release=47ms:exp
+~ac.slow:  adsr attack=185ms:s decay=196ms sustain=0.93 release=76ms:exp
+~ac.tip:   env attack=3ms decay=57ms:exp
+~ac.air:   env attack=11ms decay=168ms:exp
+~ac.hand:  lfo shape=sine rate=1.16 sync=free
+~ac.flex:  lfo shape=rand.smooth rate=3.7 seed=37 sync=free
+
+# Each tongue feeds the same grille. The fifth harmonic carries the
+# bass, the third takes over near C4, then the fundamental emerges.
+acc_reed:
+osc pitch=$key phase=0.10+$offset amp=0.99-0.61*$middle-0.73*$low
+osc pitch=$key+12 phase=0.57+$offset amp=(0.095+0.47*$middle)/(1+(($pitch-123)*6)db)
+osc pitch=$key+19.01955 phase=0.32+$offset amp=(0.23+0.64*$middle-0.10*$low)/(1+(($pitch-116)*6)db)
+add
+osc pitch=$key+24 phase=0.81+$offset amp=(0.065+0.51*$middle)/(1+(($pitch-111)*6)db)
+add
+osc pitch=$key+27.86314 phase=0.53+$offset amp=(0.083+0.60*$middle+0.76*$low)/(1+(($pitch-107)*6)db)
+add
+osc pitch=$key+31.01955 phase=0.18+$offset amp=(0.013+0.26*$middle+0.10*$low)/(1+(($pitch-104)*6)db)
+add
+osc wave=pulse pitch=$key+0.009*~ac.flex-0.04*~ac.air pw=0.36 phase=0.057+$offset
+filter type=hp12 freq=1420 track=0.66 q=0.87
+gain level=0.23+0.57*$middle+0.59*$low
+osc wave=pulse pitch=$key pw=0.046 phase=0.25+$offset
+filter type=hp12 freq=3520 track=0.26 q=0.98
+gain level=0.46+0.53*$middle-0.28*$low
+add
+add | gain level=(0.53+0.78*$t)*(1-(0.76-0.61*$middle)*~ac.air)
+add
+
+accordion:
+v=(${vel=0.78})
+t=(${tone=0.56})
+s=(${swell=0.21})
+m=(${musette=0.52})
+low=(1/(1+(($pitch-54)*3.3)db))
+middle=((1-$low)/(1+(($pitch-67)*4.4)db))
+a=(($pitch-74)/4)
+upper=(1/(1+$a*$a))
+p=($pitch+0.045)
+d=($m*(0.076+0.031*$middle))
+acc_reed key=($p-0.5*$d) offset=0
+pan pos=-0.81+0.20*$upper
+acc_reed key=($p+0.5*$d) offset=0.03
+pan pos=0.81-0.20*$upper
+add
+pull=($s+(1-$s)*0.25*$low)
+gain level=((1-$pull)*~ac.fast+$pull*~ac.slow)*(1+0.042*~ac.hand+0.027*~ac.flex+0.18*$middle*~ac.air)
+osc wave=pink seed=47 | filter type=bp12 freq=820 q=1.8
+gain level=2*~ac.tip
+osc wave=noise seed=29 | filter type=bp12 freq=3070 q=0.74
+gain level=0.18*~ac.air+0.016*~ac.fast
+add | gain level=${button=0.32}*(0.48+0.82*$v)
+add
+eq type=peak freq=890 gain=1.27 q=1.1
+filter type=lp12 freq=(2610+7910*$t+1030*$v)*(1-0.62*$low) q=0.71
+top=(1/(1+((81-$pitch)*4)db))
+gain level=$amp*0.82*$v*$v*(1-0.54*$middle-0.31*$low-0.21*$top)
+pan pos=${pan=0}
+
+# Optional room ----------------------------------------------------------
+@room: tail=2.3s
+reverb type=dattorro decay=1.38s predelay=17ms size=0.76 damp=0.57 width=0.92 mix=0.15
+
+@master:
+dcblock freq=32
+gain level=3db
+limit ceiling=-0.3db release=83ms
+
+# The Last Tram — a waltz in D minor ------------------------------------
+# Call. Climb the minor triad, drop a fifth, then turn on A7.
+&call: [D4 F4 A4 - - D4 | E4 - - G4 F4 E4 | \
+        F4 A4 D5 - - F4 | E4 - C#4 - . .]
+&touch: [0.76 0.73 0.84 - - 0.70 | 0.80 - - 0.73 0.70 0.67 | \
+         0.77 0.75 0.85 - - 0.71 | 0.80 - 0.72 - 0 0]
+: accordion_simple pitch=&call vel=&touch amp=0.34 dur=0.49b pan=-0.12 >>@room
+
+# Answer. Take the turn higher, then let it settle on the tonic.
+&answer: [D4 F4 A4 - - D4 | E4 - - G4 A4 Bb4 | \
+          C#5 E5 G5 - F5 E5 | D5 - - - . .]
+&reply: [0.77 0.75 0.84 - - 0.73 | 0.80 - - 0.73 0.76 0.77 | \
+         0.80 0.76 0.85 - 0.76 0.74 | 0.80 - - - 0 0]
+: accordion pitch=&answer vel=&reply amp=0.36 dur=0.48b pan=0.12 >>@room
+
+# Duet. Bass and two short chord buttons under the longer pulls.
+&roots: [G2 . . . . . | C3 . . . . . | \
+        F2 . . . . . | Bb2 . . . . .]
+&chords: [. . Bb3,D4 . A3,D4 . | . . Bb3,E4 . G3,E4 . | \
+          . . A3,C4 . A3,C4 . | . . F3,D4 . F3,C4 .]
+&buttons: [0 0 0.69 0 0.63 0]
+&song: [Bb4 - - A4 G4 D4 | E4 G4 Bb4 - A4 G4 | \
+        A4 - - G4 F4 C4 | D4 F4 A4 Bb4 - D5]
+&lift: [0.84 - - 0.75 0.72 0.69 | 0.74 0.76 0.82 - 0.75 0.69 | \
+        0.82 - - 0.73 0.71 0.68 | 0.72 0.74 0.78 0.83 - 0.77]
+: accordion_simple pitch=&roots amp=0.28 dur=0.91b vel=0.78 tone=0.39 swell=0.13 pan=-0.14 >>@room
+: accordion_simple pitch=&chords amp=0.19 dur=0.45b vel=&buttons swell=0.06 pan=-0.28 >>@room
+: accordion pitch=&song amp=0.37 dur=0.49b vel=&lift swell=0.38 musette=0.69 pan=0.22 >>@room
+
+# Exchange the melody over a descending inner line.
+&bass: [E3 . . . . . | A2 . . . . . | \
+        D3 . . . . . | D3 . . A2 B2 C#3]
+&chords: [. . G3,Bb3 . G3,D4 . | . . G3,C#4 . G3,Bb3 . | \
+          . . F3,D4 . F3,C4 . | . . F#3,C4 . . .]
+&line: [G4 Bb4 D5 - - Bb4 | A4 - - G4 F4 E4 | \
+        F4 A4 C5 - - A4 | F#4 - D4 - . .]
+: accordion pitch=&bass amp=0.26 dur=0.47b vel=0.77 button=0.55 pan=0.12 >>@room
+: accordion pitch=&chords amp=0.20 dur=0.50b vel=&buttons tone=0.44 swell=0.05 pan=0.26 >>@room
+: accordion_simple pitch=&line amp=0.35 dur=0.48b vel=&touch tone=0.57 musette=0.73 pan=-0.24 >>@room
+
+# They finish each other's phrases before climbing together in thirds.
+&left: [D4 G4 Bb4 . . . | . . . E4 G4 Bb4 | \
+        A4 - F4 G4 A4 C5 | D5 - C5 Bb4 A4 F4]
+&right: [. . . D5 - Bb4 | C5 - Bb4 . . . | \
+         C5 - A4 Bb4 C5 E5 | F5 - E5 D5 C5 A4]
+&peak: [0.78 0.74 0.81 0.86 0.77 0.73 | 0.84 0.74 0.76 0.73 0.72 0.76]
+: accordion_simple pitch=&roots amp=0.27 dur=1.35b vel=0.80 tone=0.4 pan=-0.12 >>@room
+: accordion_simple pitch=&left amp=0.32 dur=0.45b vel=&peak tone=0.62 musette=0.80 pan=-0.29 >>@room
+: accordion pitch=&right amp=0.36 dur=0.47b vel=&peak tone=0.72 musette=0.88 pan=0.26 >>@room
+
+# Last turn. Shorten the answers until only the button bass remains.
+&bass: [E3 . . . . . | A2 . . . . . | D3 - . A2 - .]
+&left: [G4 - - F4 E4 D4 | C#4 E4 G4 - - E4 | F4 - . . . .]
+&right: [Bb4 - - A4 G4 F4 | E4 G4 Bb4 - - G4 | A4 - . . . .]
+: accordion_simple pitch=&bass amp=0.28 dur=0.61b vel=0.77 pan=-0.13 >>@room
+: accordion_simple pitch=&left amp=0.31 dur=0.47b vel=0.73 musette=0.49 pan=-0.26 >>@room
+: accordion pitch=&right amp=0.35 dur=0.49b vel=0.78 button=0.49 pan=0.24 >>@room
+
+bpm=119
+: accordion_simple pitch=D3,A3 step=3b dur=2.63b amp=0.20 vel=0.70 tone=0.44 pan=-0.21 >>@room
+: accordion pitch=F4,B4 step=3b dur=2.48b amp=0.19 vel=0.69 swell=0.51 pan=0.15 >>@room
+: accordion pitch=D5 step=3b dur=2.77b amp=0.35 vel=0.76 musette=0.42 pan=0.25 >>@room
