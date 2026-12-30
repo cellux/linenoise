@@ -1,0 +1,244 @@
+# Palm-muted electric guitar  /  Heel Tap
+#
+# Copy either guitar with the signals just above it. For the small
+# practice amp, copy @amp too and append >>@amp to the part.
+#   : muted_guitar_simple pitch=E2,B2 dur=0.48b amp=0.21 palm=0.78
+#   : muted_guitar pitch=G3 dur=0.36b amp=0.29 vel=0.86 pick=0.69
+#
+# Control    Range   Default   Both guitars
+# vel        0..1      0.76    Stroke strength, silent at zero
+# tone       0..1      0.53    Round neck sound to bright bridge bite
+# palm       0..1      0.62    Light contact to a firmly damped thud
+# pick       0..1      0.56    Strength of the pick click and string rasp
+# rake       0..1      auto    Blend in the scraped accent, normally at vel 124/127
+# pan       -1..1      0       Stereo placement
+#                              Full guitar only
+# body       0..1      0.50    Wooden knock and low string resonance
+#
+# El. GTR (Mute), bank 0 / program 28. Play E2–C#6. Shorten dur to
+# choke the string early. Set rake=0 for pitched notes at any velocity,
+# or try rake=1 vel=0.54 for a soft scratch between downbeats.
+
+sr=48000 ch=2 bpm=105 step=1/4b root=E3 scale=minor
+
+# Sketch guitar ----------------------------------------------------------
+
+~mgs.low:   adsr attack=32ms:s decay=620ms:exp sustain=0 release=89ms:exp
+~mgs.mid:   adsr attack=7ms:s hold=9ms decay=355ms:exp sustain=0 release=72ms:exp
+~mgs.cut:   adsr attack=0ms hold=248ms decay=138ms:s sustain=0 release=90ms:exp
+~mgs.stop:  adsr attack=5ms hold=21ms decay=149ms:exp sustain=0 release=54ms:exp
+~mgs.edge:  env attack=1ms hold=4ms decay=105ms:exp
+~mgs.click: env attack=1ms hold=4ms decay=59ms:exp
+~mgs.rake:  adsr attack=6ms hold=63ms decay=126ms:s sustain=0 release=62ms:exp
+
+muted_guitar_simple:
+v=(${vel=0.76})
+p=(${pick=0.56})
+m=(${palm=0.62})
+auto=(1/(1+((0.972-$v)*2350)db))
+r=(${rake=$auto})
+light=(0.40+0.90*${tone=0.53}+0.21*$v)
+low=(1/(1+(($pitch-51)*6)db))
+top=(1/(1+((75-$pitch)*5)db))
+key=($pitch+0.13*$v*~mgs.edge)
+osc pitch=$key phase=0.19 amp=0.74-0.37*$top
+osc pitch=$key+12.02 phase=0.45 amp=0.45+0.25*$low+0.37*$top
+osc pitch=$key+19.06 phase=0.74 amp=0.19+0.46*$v*$v+0.28*$top
+add
+osc pitch=$key+24.09 phase=0.31 amp=0.08+0.32*$v*$v
+add | gain level=$light*(0.57+0.84*~mgs.edge+0.65*$top)
+add
+ring=($low*~mgs.low+(1-$low)*~mgs.mid)
+damp=($m*$m+0.45*$top*(1-$m*$m))
+gain level=(1-$r*(1-~mgs.rake))*(1-0.63*$r)*((1-$damp)*$ring+$damp*~mgs.stop)
+gain level=~mgs.cut
+osc wave=pulse pitch=$key+0.09 pw=0.095 phase=0.64
+filter type=bp12 freq=2280*$light q=1.38
+gain level=$light*(0.88*$p*$v*~mgs.stop+1.49*$r*~mgs.rake)
+add
+osc wave=noise seed=29 | filter type=bp12 freq=3580*$light q=1.28
+gain level=$p*((2.17+1.58*$v)*~mgs.click+0.68*$r*~mgs.rake)
+add
+gain level=0.59*$amp*$v*$v/(0.93+0.43*$r+0.55*$top+0.68*$p*$p-0.21*$low+0.26*$v*$v)
+pan pos=${pan=0}
+
+# Full guitar ------------------------------------------------------------
+
+~mg.low:    adsr attack=36ms:s hold=14ms decay=551ms:exp sustain=0 release=111ms:exp
+~mg.deep:   adsr attack=45ms:s hold=21ms decay=1.31s:exp sustain=0 release=122ms:exp
+~mg.mid:    adsr attack=10ms:s hold=4ms decay=448ms:exp sustain=0 release=92ms:exp
+~mg.plain:  adsr attack=8ms hold=12ms decay=390ms:exp sustain=0 release=82ms:exp
+~mg.cut:    adsr attack=0ms hold=272ms decay=139ms:s sustain=0 release=116ms:exp
+~mg.stop:   adsr attack=3ms hold=15ms decay=128ms:exp sustain=0 release=51ms:exp
+~mg.press:  adsr attack=2ms hold=14ms decay=308ms:exp sustain=0 release=65ms:exp
+~mg.slap:   adsr attack=5ms hold=48ms decay=104ms:s sustain=0 release=57ms:exp
+~mg.edge:   env attack=1ms hold=7ms decay=114ms:exp
+~mg.pick:   env attack=1ms hold=4ms decay=49ms:exp
+~mg.wood:   env attack=6ms hold=4ms decay=107ms:exp
+~mg.rake:   adsr attack=6ms:s hold=64ms decay=134ms:s sustain=0 release=58ms:exp
+
+muted_guitar:
+v=(${vel=0.76})
+p=(${pick=0.56})
+m=(${palm=0.62})
+b=(${body=0.50})
+light=(0.42+0.83*${tone=0.53}+0.21*$v)
+# Crossfade the four velocity bands around MIDI 64, 96 and 124.
+med=(1/(1+((0.50-$v)*162)db))
+hard=(1/(1+((0.752-$v)*228)db))
+auto=(1/(1+((0.972-$v)*2350)db))
+r=(${rake=$auto})
+deep=(1/(1+($pitch-40)*($pitch-40)/5))
+low=(1/(1+(($pitch-50)*6)db))
+plain=(1/(1+((57-$pitch)*9)db))
+high=(1/(1+((73-$pitch)*8)db))
+tip=(1/(1+((79-$pitch)*10)db))
+c=(1/(1+($pitch-60)*($pitch-60)/8))
+e=(1/(1+($pitch-76)*($pitch-76)/6))
+key=($pitch-0.045*$deep+0.034*$plain+(0.055+0.19*$v*$p)*~mg.edge)
+# Low E blooms under the palm, especially on the heavy downstroke.
+# Let the bass decay independently of the short-lived upper harmonics.
+osc pitch=$key phase=0.12 amp=0.72-0.14*$deep-0.21*$high-0.33*$tip
+oct=(0.21+0.13*$low+0.13*$deep+0.15*$med+0.13*$hard+0.24*$c+0.32*$tip)
+osc pitch=$key+12.016 phase=0.42 amp=$oct
+gain level=$light*(0.23+1.03*~mg.press+0.47*$tip+0.22*$deep)
+add
+# A hard pick leaves more of the third and fourth. On the high strings
+# the pickup also catches the fifth and the seventh near 2.3 kHz.
+osc pitch=$key+19.048 phase=0.82 amp=0.16+0.14*$med+0.21*$hard+0.36*$deep+0.31*$e+0.21*$c
+osc pitch=$key+24.072 phase=0.27 amp=0.072+0.11*$med+0.19*$hard+0.29*$high-0.20*$tip
+add
+osc pitch=$key+27.958 phase=0.64 amp=0.05+0.14*$hard+0.14*$plain+0.21*$e
+osc pitch=$key+31.137 phase=0.03 amp=0.05+0.15*$hard+0.085*$med
+add
+osc pitch=$key+33.84 phase=0.53 amp=0.07+0.28*$hard
+add | gain level=(1-0.76*$tip)*$light
+add
+gain level=$light*(0.75+0.38*$hard)*(0.08+1.03*~mg.press+0.19*$high+0.31*$deep)
+add
+filter type=lp12 freq=$light*(1380+2640*~mg.press+1740*$high) q=0.74
+bass=($deep*$hard)
+wound=($low*($bass*~mg.deep+(1-$bass)*~mg.low)+(1-$low)*~mg.mid)
+ring=($plain*~mg.plain+(1-$plain)*$wound)
+tight=($m*$m*$m)
+damp=($tight+(1-$tight)*(0.53*$c+0.90*$tip))
+gain level=(1-0.62*$r)*((1-$damp)*$ring+$damp*~mg.stop)
+# Close the last bit of ring once the palm settles, except for the
+# longer low E sample in the third layer.
+gain level=(1-$r*(1-~mg.rake))*($bass+(1-$bass)*~mg.cut)
+# A scrape keeps the bridge band alive after the pitched thud dies.
+osc wave=pulse pitch=$key+0.14 pw=0.076-0.041*$p phase=0.71
+filter type=bp12 freq=2280*$light q=1.72
+filter type=ap12 freq=2910 q=1.68
+gain level=$light*(($p+0.22)*(0.13+0.18*$hard)*~mg.stop+1.64*$r*~mg.rake)
+add
+# The pickup around 2.2 kHz rings through a hard stroke on the plain
+# strings. Let that band fade with the hand after the initial click.
+osc wave=pulse pitch=$key+0.07 pw=0.12 phase=0.22
+filter type=bp12 freq=2220 q=2.74
+gain level=$plain*$light*(0.09+0.47*$hard+0.79*$e)*(1-0.64*$c)*(1-$tight*0.49)*~mg.slap
+add
+# Pick contact feeds a short rattle at the fretted length.
+osc wave=noise seed=43
+filter type=hp12 freq=1670*$light q=0.73
+filter type=lp12 freq=7310*$light q=0.75
+gain level=~mg.pick+(0.16+0.25*$low)*$r*~mg.rake
+comb pitch=$pitch+0.08 feedback=0.72 damp=0.36
+gain level=$p*$light*(1.97+0.49*$med+0.42*$hard)*(1-0.35*$low-0.34*$tip)
+add
+# Contact with the heel of the hand excites the wood below the strings.
+osc freq=164 phase=0.24 amp=0.28
+osc wave=pink seed=61 | filter type=bp12 freq=495 q=1.67
+add | gain level=$b*(0.41+0.73*$m)*~mg.wood
+add
+filter type=hp12 freq=58 q=0.72
+eq type=peak freq=178 q=1.85 gain=1+0.51*$b
+trim=(0.64+0.43*$hard+0.15*$high+0.35*$r+0.69*$p*$p+0.20*$plain-0.07*$low+0.10*$med)
+gain level=$amp*$v*$v*0.48/$trim
+pan pos=${pan=0}
+
+# Optional amp -----------------------------------------------------------
+
+@amp: tail=1.5s
+dcblock freq=32
+distort type=soft drive=0.071 cutoff=5900
+eq type=peak freq=116 q=1.37 gain=1.7db
+reverb type=dattorro decay=770ms size=0.64 predelay=9ms damp=0.64 width=0.88 mix=0.095
+
+@master:
+gain level=8.5db
+limit ceiling=-1db release=52ms
+
+# Heel Tap  /  E minor, 4/4
+# Call. Lean on low E, then push the answer to the last sixteenth.
+&hook: [E2 . E2 G2 . A2 . . E2 . . B2 . D3 B2 . | \
+        E2 . E2 G2 . A2 . B2 . . D3 . B2 A2 . E3]
+&feet: [0.87 0.54 0.65 0.79 0.64 0.83 0.55 0.70 0.81 0.56 0.76 0.68 0.80 0.77 0.68 0.74]
+&gate: [0.39b 0.17b 0.19b 0.29b 0.18b 0.34b 0.16b 0.21b]
+: muted_guitar_simple pitch=&hook dur=&gate vel=&feet amp=0.30 palm=0.58 pick=0.45 pan=-0.08 >>@amp
+
+# Answer. Take the first bar up an octave, then fall back to the bass.
+&reply: [E3 . E3 G3 . A3 . . E3 . . B3 . D4 B3 . | \
+         E3 . D3 B2 . A2 . G2 . . E2 . G2 A2 . B2]
+&hand: [0.52 0.69 0.81 0.62 0.77 0.48 0.73 0.67]
+: muted_guitar pitch=&reply dur=&gate vel=&feet amp=0.39 palm=&hand body=0.62 pan=0.08 >>@amp
+
+# Duet. The chord chops fill the gaps in the hook. Catch the strings
+# on the way back up for a quieter scrape near the end of the bar.
+&chops: [. . . . G3,D4 . . B3,E4 . . G3,D4 . . . . E3 | \
+         . . . . G3,D4 . . . B3,E4 . . D4,G4 . . E3 .]
+&back: [0.72 0.57 0.68 0.71 0.83 0.65 0.60 0.74 0.82 0.64 0.76 0.81 0.67 0.59 0.57 0.58]
+&brush: [0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1]
+: muted_guitar_simple pitch=&hook dur=&gate vel=&feet amp=0.30 palm=0.54 tone=0.43 pan=-0.34 >>@amp
+: muted_guitar pitch=&chops dur=0.20b vel=&back amp=0.29 rake=&brush pick=0.69 palm=0.79 pan=0.35 >>@amp
+
+# Move to A7 and walk back down through C and B7.
+&walk: [A2 . A2 C3 . D3 . . A2 . . E3 . G3 E3 . | \
+        C3 . C3 E3 . G3 . E3 B2 . D#3 . F#3 A3 . B2]
+&stops: [. . . . G3,C#4 . . E4,A4 . . G3,C#4 . . . . A3 | \
+         . . . . G3,E4 . . . . . A3,D#4 . . . F#3,D#4 .]
+: muted_guitar_simple pitch=&walk dur=&gate vel=&feet amp=0.31 tone=0.45 palm=0.57 pan=-0.34 >>@amp
+: muted_guitar pitch=&stops dur=0.22b vel=&back amp=0.29 rake=&brush tone=0.62 palm=0.74 pan=0.35 >>@amp
+
+# Swap roles. Let the low strings open up against the tight high part.
+bpm=109
+&drive: [E2 . . E2 . B2 D3 . E3 . . D3 . B2 G2 . | \
+         A2 . . A2 . E3 G3 . A3 . . G3 . E3 C3 . | \
+         C3 . . C3 . G3 E3 . B2 . . D#3 . A3 F#3 . | \
+         E2 . . E2 . G2 A2 . B2 D3 E3 . . . . .]
+&cut: [. B3 E4 . G4 . . E4 . B3 D4 . E4 . . G3 | \
+       . C#4 E4 . A4 . . E4 . C#4 G4 . E4 . . A3 | \
+       . C4 E4 . G4 . . E4 . B3 D#4 . F#4 . . B3 | \
+       . B3 E4 . G4 . . A4 . . . . G4 E4 D4 B3]
+&up: [0.68 0.66 0.80 0.63 0.85 0.58 0.71 0.69 0.65 0.64 0.78 0.61 0.81 0.65 0.70 0.57]
+&down: [0.87 0.63 0.69 0.68 0.54 0.74 0.82 0.66 0.89 0.72 0.78 0.70 0.83 0.78 0.67 0.55]
+: muted_guitar pitch=&drive dur=&gate vel=&down amp=0.32 palm=0.44 tone=0.43 body=0.73 pan=0.28 >>@amp
+: muted_guitar_simple pitch=&cut dur=0.19b vel=&up amp=0.34 palm=0.76 pick=0.65 pan=-0.34 >>@amp
+
+# Break. The guitars pass a descending pentatonic line back and forth.
+# The scraped replies are played well below the automatic accent threshold.
+&left: [E5 D5 B4 . A4 . G4 E4 . . . E3 . . . E3 | \
+        . . . E3 . . . E3 E3 D3 B2 . A2 . G2 . | \
+        E2 . E2 . . . . . B2 . B2 . . . . . | \
+        C3 . . G3 . . E3 . B2 . . F#3 . . D#3 .]
+&right: [. . . E4 . . . E4 E4 D4 B3 . A3 . G3 . | \
+         E4 D4 B3 . A3 . G3 E3 . . . E3 . . . E3 | \
+         . . . . G3 . A3 B3 . . . . D4 . E4 G4 | \
+         . E4 G4 . E4 . . G3 . D#4 F#4 . A4 . . B4]
+&left.rake:  [0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 1 | 0 0 0 1 0 0 0 1 0]||
+&right.rake: [0 0 0 1 0 0 0 1 0 0 0 0 0 0 0 0 | 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 1 0]||
+&pass: [0.86 0.71 0.75 0.52 0.81 0.60 0.77 0.65 0.82 0.71 0.77 0.53 0.79 0.65 0.74 0.53]
+: muted_guitar_simple pitch=&left dur=0.22b vel=&pass amp=0.35 rake=&left.rake palm=0.64 pan=-0.38 >>@amp
+: muted_guitar pitch=&right dur=0.22b vel=&pass amp=0.38 rake=&right.rake palm=0.58 pan=0.37 >>@amp
+
+# Return in octaves, then stop together on the low E.
+bpm=105
+&high: [E3 . E3 G3 . A3 . . E3 . . B3 . D4 B3 . | \
+        E3 . E3 G3 . A3 . B3 . . D4 . B3 A3 . E4]
+: muted_guitar_simple pitch=&hook dur=&gate vel=&feet amp=0.29 tone=0.39 palm=0.48 pan=-0.31 >>@amp
+: muted_guitar pitch=&high dur=&gate vel=&feet amp=0.29 tone=0.64 pick=0.72 palm=0.71 pan=0.31 >>@amp
+
+&tag: [A2 . A2 C3 . D3 . E3 B2 . B2 D#3 . F#3 A3 . | E2 . . . . . E2 . E2 . . . . . . .]
+&snap: [. . E4 . G4 . A4 . . . D#4 . F#4 . . B3 | G3,B3 . . . . . B3 . E3,B3 . . . . . . .]
+: muted_guitar_simple pitch=&tag dur=&gate vel=&feet amp=0.34 palm=0.58 pan=-0.23 >>@amp
+: muted_guitar pitch=&snap dur=0.25b vel=&down amp=0.27 pick=0.71 palm=0.67 pan=0.25 >>@amp

@@ -98,8 +98,9 @@ Each file should define:
 - [x] `examples/instruments/clean_electric_guitar.ln` — Clean electric guitar (Strat-like bell shimmer, crisp pick transient, subtle spring/plate reverb)
   - Ref: `~/audio/sf2/top500/guitar_plucked/027 El. GTR (Clean).sf2`, `RolandSoloStrat.sf2`
   - Built both variants with a 2.3 kHz pickup resonance and adjustable solo sustain. The full guitar adds stretched harmonics, tuned pick rattle and delayed vibrato. Verified E2–D6 in both variants. “Glass Beach” peaks at −1.00 dBFS.
-- [ ] `examples/instruments/muted_guitar.ln` — Palm-muted electric guitar (very short woody chug, damped upper harmonics, tight rhythmic bite)
+- [x] `examples/instruments/muted_guitar.ln` — Palm-muted electric guitar (very short woody chug, damped upper harmonics, tight rhythmic bite)
   - Ref: `~/audio/sf2/top500/guitar_plucked/028 El. GTR (Mute).sf2`
+  - Built both variants with adjustable palm pressure and a scraped accent from MIDI velocity 124. The full guitar adds tuned pick rattle and a longer low E on heavy strokes. Verified E2–C#6 in both variants. “Heel Tap” peaks at −1.00 dBFS.
 - [ ] `examples/instruments/overdriven_guitar.ln` — Overdriven tube electric guitar (warm asymmetric saturation, singing mid-range cabinet EQ)
   - Ref: `~/audio/sf2/top500/guitar_plucked/029 Overdriven GTR.sf2`, `Valve OD GTR VSx.sf2`
 - [ ] `examples/instruments/distortion_guitar.ln` — High-gain distortion / heavy rock guitar (tight multi-stage distortion, scooped cab sim, power-chord sustain)
