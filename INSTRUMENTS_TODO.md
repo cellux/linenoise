@@ -89,12 +89,15 @@ Each file should define:
 - [x] `examples/instruments/steel_guitar.ln` — Steel-string acoustic guitar (sparkling metallic transient, resonant dreadnought body)
   - Ref: `~/audio/sf2/top500/guitar_plucked/025 Ac. GTR (Steel).sf2`, `Guitar Steel Collings.sf2`
   - Built both variants with velocity-sensitive pick attack and dreadnought body resonances. The full guitar adds stretched partials and a comb-filtered stereo pick rattle. Verified E2–E6 in both variants. “The Gravel Road” peaks at −1.00 dBFS.
-- [ ] `examples/instruments/twelve_string_guitar.ln` — 12-string acoustic guitar (octave + unison doubled courses, shimmering stereo chorus)
+- [x] `examples/instruments/twelve_string_guitar.ln` — 12-string acoustic guitar (octave + unison doubled courses, shimmering stereo chorus)
   - Ref: `~/audio/sf2/top500/strings_orch/12-string.sf2`
-- [ ] `examples/instruments/jazz_guitar.ln` — Hollowbody jazz archtop guitar (dark mellow neck-pickup tone, woody round attack)
+  - Built octave and unison pairs with adjustable stereo chorus and muted strokes. The full guitar adds staggered attacks, stretched partials and a tuned pick rattle. Verified D2–A4 in both variants. “Silver Thread” peaks at −1.00 dBFS.
+- [x] `examples/instruments/jazz_guitar.ln` — Hollowbody jazz archtop guitar (dark mellow neck-pickup tone, woody round attack)
   - Ref: `~/audio/sf2/top500/guitar_plucked/026 El. GTR (Jazz).sf2`, `Rory's Archtop V.2.sf2`
-- [ ] `examples/instruments/clean_electric_guitar.ln` — Clean electric guitar (Strat-like bell shimmer, crisp pick transient, subtle spring/plate reverb)
+  - Built both variants with a mellow neck pickup, adjustable pick attack and hollowbody resonance. The full archtop adds delayed vibrato and fret noise on release. Verified E2–B5 in both variants. “Table for Two” peaks at −1.00 dBFS.
+- [x] `examples/instruments/clean_electric_guitar.ln` — Clean electric guitar (Strat-like bell shimmer, crisp pick transient, subtle spring/plate reverb)
   - Ref: `~/audio/sf2/top500/guitar_plucked/027 El. GTR (Clean).sf2`, `RolandSoloStrat.sf2`
+  - Built both variants with a 2.3 kHz pickup resonance and adjustable solo sustain. The full guitar adds stretched harmonics, tuned pick rattle and delayed vibrato. Verified E2–D6 in both variants. “Glass Beach” peaks at −1.00 dBFS.
 - [ ] `examples/instruments/muted_guitar.ln` — Palm-muted electric guitar (very short woody chug, damped upper harmonics, tight rhythmic bite)
   - Ref: `~/audio/sf2/top500/guitar_plucked/028 El. GTR (Mute).sf2`
 - [ ] `examples/instruments/overdriven_guitar.ln` — Overdriven tube electric guitar (warm asymmetric saturation, singing mid-range cabinet EQ)

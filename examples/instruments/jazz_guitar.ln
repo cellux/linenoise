@@ -1,0 +1,235 @@
+# Jazz archtop  /  Table for Two
+#
+# Copy either guitar with the signals just above it. For the small combo
+# amp and room, copy @club too and append >>@club to the part.
+#   : jazz_guitar_simple pitch=Bb2,A3,D4 dur=0.8b amp=0.17 vel=0.69
+#   : jazz_guitar pitch=F4 dur=1.6b amp=0.28 vel=0.82 vib=0.48
+#
+# Control    Range   Default   Both guitars
+# vel        0..1      0.75    Finger pressure, from silence to a hard accent
+# tone       0..1      0.46    Neck pickup tone, rolled off to open
+# pick       0..1      0.34    Finger pad to a crisp plectrum stroke
+# body       0..1      0.45    Hollow top knock and how fast the strings settle
+# pan       -1..1      0       Stereo placement
+#                              Full guitar only
+# vib        0..1      0.18    Delayed fretting hand vibrato, up to 17 cents
+# lift       0..1      0.36    Quiet tap and fret noise as the finger lifts
+#
+# Play E2–B5. For the dark fingerstyle of El. GTR (Jazz), try pick=0
+# body=0. Turn up body for Rory's Archtop or pick for Archtop Picked.
+
+sr=48000 ch=2 bpm=96 step=1/2b root=Bb3 scale=major
+
+# Sketch guitar ----------------------------------------------------------
+
+~jgs.low:   adsr attack=36ms:s decay=5.1s:exp sustain=0 release=153ms:exp
+~jgs.high:  adsr attack=10ms:s decay=3.33s:exp sustain=0 release=112ms:exp
+~jgs.tip:   adsr attack=6ms:s decay=1.77s:exp sustain=0 release=101ms:exp
+~jgs.edge:  adsr attack=3ms hold=17ms decay=570ms:exp sustain=0 release=65ms:exp
+~jgs.wood:  env attack=24ms:s decay=204ms:exp
+~jgs.pick:  env attack=2ms hold=6ms decay=83ms:exp
+
+jazz_guitar_simple:
+v=(${vel=0.75})
+p=(${pick=0.34})
+b=(${body=0.45})
+low=(1/(1+(($pitch-49)*5)db))
+top=(1/(1+((75-$pitch)*7)db))
+mid=(1/(1+($pitch-57)*($pitch-57)/16))
+light=(0.45+0.98*${tone=0.46}+0.25*$p)
+bite=($v*$v*$v)
+osc pitch=$pitch phase=0.14 amp=0.90-0.20*$low-0.32*$low*$b
+osc pitch=$pitch+12.004 phase=0.46 amp=0.16+0.34*$low+0.37*$mid+0.36*$bite
+osc pitch=$pitch+19.031 phase=0.76 amp=(0.075+0.56*$bite)*(0.47+0.51*$low+0.64*$mid)
+add
+osc pitch=$pitch+27.89 phase=0.28 amp=0.12*($p+$bite)
+add | gain level=$light*(0.62+0.57*~jgs.edge)
+add
+filter type=lp12 freq=$light*(1270+1360*~jgs.edge) q=0.69
+gain level=($low*~jgs.low+(1-$low)*((1-$top)*~jgs.high+$top*~jgs.tip))*(0.92-$b*(0.56-0.28*$low)+0.30*$b*~jgs.edge)
+osc freq=204 phase=0.21 amp=0.63*$b*(1-0.67*$low)
+gain level=~jgs.wood
+add
+osc wave=noise seed=32 | filter type=bp12 freq=1850*$light q=0.86
+gain level=(0.20*$b+1.65*$p*$p+0.38*$bite)*(0.95+0.47*$bite)*(1-0.81*$low)*~jgs.pick
+add
+gain level=$amp*$v*$v*(0.94+0.24*~jgs.edge)/(1+0.35*$bite+0.48*$p*$p+0.20*$b)
+pan pos=${pan=0}
+
+# Hollowbody -------------------------------------------------------------
+
+~jg.bass:   adsr attack=53ms:s decay=6.9s:exp sustain=0 release=179ms:exp
+~jg.neck:   adsr attack=10ms:s decay=4.62s:exp sustain=0 release=159ms:exp
+~jg.high:   adsr attack=7ms:s decay=2.03s:exp sustain=0 release=130ms:exp
+~jg.tip:    adsr attack=4ms:s decay=1.19s:exp sustain=0 release=112ms:exp
+~jg.ring:   adsr attack=6ms hold=24ms decay=2.27s:exp sustain=0 release=115ms:exp
+~jg.edge:   adsr attack=2ms hold=10ms decay=580ms:exp sustain=0 release=73ms:exp
+~jg.bend:   env attack=1ms decay=182ms:exp
+~jg.touch:  env attack=2ms hold=4ms decay=77ms:exp
+~jg.wood:   adsr attack=29ms:s hold=8ms decay=179ms:exp sustain=0 release=66ms:exp
+~jg.grip:   adsr attack=0ms decay=0ms sustain=1 release=134ms:exp
+~jg.lift:   adsr attack=0ms decay=0ms sustain=1 release=12ms:exp
+~jg.vib:    lfo shape=sine rate=4.83hz sync=key
+~jg.depth:  adsr attack=440ms:in decay=0ms sustain=1 release=152ms:exp
+
+jazz_guitar:
+v=(${vel=0.75})
+p=(${pick=0.34})
+b=(${body=0.45})
+t=(${tone=0.46})
+light=(0.44+1.05*$t+0.20*$p)
+# Blend through the medium and loud layers of El. GTR (Jazz).
+med=(1/(1+((0.626-$v)*149)db))
+hard=(1/(1+((0.87-$v)*218)db))
+bass=(1/(1+(($pitch-47)*6)db))
+deep=(1/(1+($pitch-40)*($pitch-40)/8))
+g=(1/(1+($pitch-55)*($pitch-55)/6))
+c=(1/(1+($pitch-60)*($pitch-60)/4))
+high=(1/(1+((72-$pitch)*7)db))
+tip=(1/(1+((79-$pitch)*11)db))
+key=($pitch+(0.027+0.11*$v*$v)*~jg.bend+0.17*${vib=0.18}*~jg.vib*~jg.depth)
+# At low E the air cavity favors the octave. Around middle C the
+# fundamental dies away before the octave in the neck pickup.
+osc pitch=$key phase=0.11 amp=0.92-0.18*$deep-0.48*$deep*$b
+gain level=1-0.63*$c*(1-$b)*(1-~jg.ring)
+osc pitch=$key+12.004 phase=0.48
+oct=(0.14+0.14*$med+0.14*$hard+0.19*$bass+0.17*$deep+0.31*$deep*$b)
+neck=(0.31*$g*$med+0.31*$g*$hard*(1-$b)+0.34*$c*(1-$b))
+gain level=$oct+$neck-0.15*$high+0.17*$tip+0.19*$p*$p+0.17*$b*$med*(1-$c)
+gain level=$light*(0.43+0.70*~jg.ring+0.22*$c*(1-$b))
+add
+# Strong third on G3 accents, with a much weaker fourth above it.
+third=(0.037+0.088*$med+0.14*$hard+0.14*$p+0.061*$bass+0.35*$p*$p*$c)
+osc pitch=$key+19.026 phase=0.73 amp=$third+0.26*$g*$med+0.65*$hard*$g*(1-$b)
+osc pitch=$key+24.019 phase=0.33 amp=0.022+0.087*$hard+0.053*$p
+add
+osc pitch=$key+27.897 phase=0.89 amp=0.013+(0.14+0.22*$g)*$hard+0.051*$p
+osc pitch=$key+31.074 phase=0.17 amp=0.011+0.13*$hard+0.048*$p
+add
+add | gain level=$light*(0.24+0.66*~jg.ring+0.32*~jg.edge+0.60*$g*$hard*(1-$b))
+add
+# A hard stroke briefly exposes the upper harmonics past the pickup null.
+osc wave=pulse pitch=$key+0.054 pw=0.122-0.05*$p phase=0.42
+filter type=hp24 freq=1550 track=0.82 q=0.76
+gain level=$light*(0.040*$med+0.32*$hard+0.23*$p)*(0.63*~jg.ring+0.55*~jg.edge)
+add
+filter type=lp24 freq=(1230+690*$v+1250*~jg.edge)*$light track=0.37 q=0.67
+# The wound strings take longer to speak and the last frets damp quickly.
+gain level=$bass*~jg.bass+(1-$bass)*((1-$high)*~jg.neck+$high*((1-$tip)*~jg.high+$tip*~jg.tip))
+damp=(0.72*$b*(1-0.65*$bass-0.34/(1+($pitch-50)*($pitch-50)/5)))
+gain level=(1-$damp)*(0.80+(0.11+0.28*$hard+0.26*$p)*~jg.edge)
+# Fixed air and top modes, excited most clearly by the archtop's upstroke.
+osc freq=111 phase=0.16 amp=0.18
+osc freq=198 phase=0.61 amp=0.63
+add
+osc freq=216 phase=0.05 amp=0.41
+add | gain level=$b*(1-0.58*$bass-0.28*$high)*~jg.wood
+add
+osc wave=noise seed=47 | filter type=bp12 freq=1270+2830*$t q=1.06
+filter type=lp12 freq=3890*$light q=0.76
+gain level=~jg.touch
+comb pitch=$pitch+0.08 feedback=0.70 damp=0.30
+gain level=($p*$p*(2.44-0.92*$med)+$b*(0.25+1.08*$med+0.95*$hard))*(1-0.79*$bass)
+add
+# Two different release times isolate the instant the fretting hand lifts.
+osc wave=pink seed=83 | filter type=bp12 freq=790 track=0.46 q=1.34
+osc pitch=$pitch+0.21 amp=0.15
+add | gain level=${lift=0.36}*(~jg.grip-~jg.lift)
+add
+filter type=hp12 freq=56 q=0.73
+eq type=peak freq=172 q=1.85 gain=1+0.47*$b
+trim=(1+0.48*$hard+0.26*$med*$g+0.53*$hard*$g*(1-$b))
+gain level=$amp*$v*$v/($trim+0.79*$p*$p+0.23*$c*(1-$b)+0.22*$b*$med)
+pan pos=${pan=0}
+
+# Optional club amp ------------------------------------------------------
+
+@club: tail=2.4s
+dcblock freq=32
+distort type=soft drive=0.052 cutoff=4750
+eq type=peak freq=310 q=1.42 gain=-1.4db
+reverb type=dattorro decay=1.31s size=0.74 predelay=19ms damp=0.56 width=0.88 mix=0.16
+
+@master:
+gain level=6db
+limit ceiling=-1db release=82ms
+
+# Table for Two  /  Bb major, 4/4
+# Call. Three short notes climb out of a Bb major seventh. Leave space
+# after the turn on G7 and land on the thirteenth of F7.
+&swing: [0.63b 0.37b]
+&head: [. D4 F4 A4 . G4 F4 . | E4 . . Eb4 D4 . B3 . | \
+        C4 Eb4 G4 Bb4 . A4 G4 . | D4 . . . . . . .]
+&chords: [Bb2,A3,D4 . . . | G2,F3,B3 . . . | C3,Bb3,Eb4 . . . | F2,Eb3,A3 . F3,A3,C4 .]
+&touch: [0.79 0.69 0.76 0.85 0.74 0.68 0.76 0.70]
+&hang: [0.86b 0.34b 0.56b 0.92b 0.56b 0.33b 0.87b 0.32b | \
+        1.41b 0.34b 0.56b 0.34b 0.84b 0.33b 0.87b 0.32b]
+: jazz_guitar_simple pitch=&head step=&swing dur=&hang vel=&touch amp=0.33 body=0.26 pan=-0.08 >>@club
+: jazz_guitar_simple pitch=&chords step=1b dur=0.54b vel=0.69 amp=0.21 tone=0.37 pick=0.21 pan=-0.12 >>@club
+
+# Answer. Repeat the pickup, then stretch the line across the bar.
+&reply: [. D4 F4 A4 . C5 Bb4 A4 | G4 . F4 E4 Eb4 D4 . B3 | \
+         C4 D4 Eb4 G4 . F4 Eb4 C4 | Bb3 . . . . . . .]
+&changes: [Bb2,A3,D4 . . . | D3,C4,F4 . G2,F3,B3 . | C3,Bb3,Eb4 . F2,Eb3,A3 . | Bb2,G3,D4 . . .]
+&reply.len: [0.86b 0.34b 0.56b 0.92b 0.56b 0.33b 0.58b 0.34b | \
+             0.92b 0.34b 0.56b 0.34b 0.58b 0.93b 0.57b 0.32b | \
+             0.61b 0.32b 0.58b 0.95b 0.56b 0.34b 0.56b 0.32b | 2.45b]
+&tip: [0.44 0.28 0.38 0.53 0.36 0.29 0.40 0.26]
+: jazz_guitar pitch=&reply step=&swing dur=&reply.len vel=&touch amp=0.36 pick=&tip vib=0.36 pan=0.08 >>@club
+: jazz_guitar pitch=&changes step=1b dur=0.62b vel=0.70 amp=0.22 tone=0.36 body=0.34 pan=0.11 >>@club
+
+# Duet. A walking bass and clipped thirds and sevenths on the left,
+# a longer line on the right. Let the G fall to Gb over Ebm.
+bpm=102
+&walk: [Bb2 D3 F3 A2 | Bb2 F3 D3 E3 | Eb3 G3 Bb2 D3 | Eb3 Gb3 F3 Eb3 | \
+        D3 F3 A2 Ab2 | G2 B2 D3 Db3 | C3 Eb3 G2 E2 | F2 A2 C3 B2]
+&shells: [. . . G3,D4 . . A3,D4 . | . . Ab3,D4 . . Ab3,D4 . . | \
+          . . . G3,C4 . . G3,D4 . | . Gb3,C4 . . . Gb3,Db4 . . | \
+          . . . F3,C4 . . A3,C4 . | . . F3,B3 . . F3,B3 . . | \
+          . . . G3,Bb3 . . Bb3,Eb4 . | . A3,Eb4 . . A3,D4 . . .]
+&solo: [F4 . . D4 F4 G4 A4 C5 | Bb4 . Ab4 . . F4 D4 . | \
+        G4 . . Bb4 C5 . Bb4 G4 | Gb4 . F4 Eb4 . . . Db4 | \
+        D4 F4 A4 C5 . A4 F4 E4 | D4 . B3 D4 F4 Ab4 G4 F4 | \
+        Eb4 . . G4 Bb4 C5 D5 Eb5 | D5 . C5 A4 . G4 F4 .]
+&foot: [0.78 0.69 0.75 0.68]
+&accent: [0.83 0.68 0.76 0.79 0.81 0.70 0.77 0.72]
+&sing: [1.35b 0.33b 0.57b 0.34b 0.58b 0.32b 0.54b 0.35b | \
+        0.94b 0.32b 1.34b 0.32b 0.56b 0.34b 0.94b 0.34b | \
+        1.52b 0.33b 0.57b 0.34b 0.92b 0.32b 0.54b 0.35b | \
+        0.94b 0.32b 0.59b 1.81b 0.56b 0.34b 0.54b 0.34b | \
+        0.58b 0.33b 0.57b 0.92b 0.58b 0.32b 0.54b 0.35b | \
+        0.94b 0.32b 0.59b 0.33b 0.56b 0.34b 0.58b 0.34b | \
+        1.35b 0.33b 0.57b 0.34b 0.58b 0.32b 0.54b 0.35b | \
+        0.94b 0.32b 0.59b 0.93b 0.56b 0.34b 0.94b 0.34b]
+: jazz_guitar_simple pitch=&walk step=1b dur=0.89b vel=&foot amp=0.29 tone=0.30 body=0.18 pick=0.16 pan=-0.26 >>@club
+: jazz_guitar_simple pitch=&shells step=&swing dur=0.28b vel=0.69 amp=0.18 body=0.54 pan=-0.35 >>@club
+: jazz_guitar pitch=&solo step=&swing dur=&sing vel=&accent amp=0.36 tone=0.57 pick=&tip vib=0.52 pan=0.29 >>@club
+
+# Trade places. The archtop plays a bass line and offbeat chords
+# while the sketch guitar answers in octaves.
+&octaves: [D3,D4 . F3,F4 G3,G4 . . F3,F4 . | C3,C4 . . D3,D4 Eb3,Eb4 . . . | \
+           G3,G4 . F3,F4 Eb3,Eb4 . D3,D4 C3,C4 . | A2,A3 . . . . . . .]
+&drop: [Bb2 A2 | G2 D3 | C3 Bb2 | F2 A2]
+&off: [. . . A3,D4 . . . G3,D4 | . . F3,B3 . . F3,B3,Eb4 . . | \
+       . . . G3,Bb3 . . G3,C4 . | . . A3,C4,Eb4 . . . A3,Eb4 .]
+: jazz_guitar pitch=&drop step=2b dur=1.62b amp=0.30 vel=0.75 body=0.26 pick=0.19 pan=0.22 >>@club
+: jazz_guitar pitch=&off step=&swing dur=0.42b amp=0.23 vel=0.74 pick=0.68 lift=0.61 pan=0.34 >>@club
+: jazz_guitar_simple pitch=&octaves step=&swing dur=&hang amp=0.24 vel=&accent tone=0.59 pan=-0.31 >>@club
+
+# One last chorus of the head, now in harmony.
+bpm=96
+&below: [. Bb3 D4 F4 . Eb4 D4 . | C4 . . B3 B3 . G3 . | \
+         G3 C4 Eb4 G4 . F4 Eb4 . | A3 . . . . C4 Eb4 F4]
+&above: [. D4 F4 A4 . G4 F4 . | E4 . . Eb4 D4 . B3 . | \
+         C4 Eb4 G4 Bb4 . A4 G4 . | D4 . . . . Eb4 G4 A4]
+&rise: [0.84 0.74 0.81 0.91 0.70 0.75 0.83 0.74]
+: jazz_guitar_simple pitch=&below step=&swing dur=&hang amp=0.27 vel=&touch tone=0.41 pan=-0.31 >>@club
+: jazz_guitar_simple pitch=&chords step=1b dur=0.59b amp=0.19 vel=0.71 body=0.22 pan=-0.19 >>@club
+: jazz_guitar pitch=&above step=&swing dur=&hang amp=0.35 vel=&rise pick=0.49 vib=0.45 pan=0.26 >>@club
+
+# A rolled Bb6/9.
+bpm=82
+&last: [Bb2 F3 G3 . . .]
+&six: [. . . D4 G4 C5]
+: jazz_guitar_simple pitch=&last step=46ms dur=3.1b amp=0.25 vel=0.70 tone=0.34 pan=-0.23 >>@club
+: jazz_guitar pitch=&six step=46ms dur=2.9b amp=0.24 vel=0.74 pick=0.25 body=0.39 vib=0.24 pan=0.21 >>@club

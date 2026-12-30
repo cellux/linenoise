@@ -1,0 +1,215 @@
+# Twelve-string acoustic guitar  /  Silver Thread
+#
+# Copy either guitar with the signals just above it. For the optional
+# room, copy @room too and append >>@room to the part.
+#   : twelve_string_guitar_simple pitch=D3,A3,F#4 dur=2b amp=0.16
+#   : twelve_string_guitar pitch=G3 dur=2b amp=0.27 vel=0.82 shimmer=0.72
+#
+# Control    Range   Default   Both guitars
+# vel        0..1      0.76    Touch, from silence to a hard downstroke
+# tone       0..1      0.54    Warm fingerboard sound to bright bridge sound
+# pick       0..1      0.58    Pick scrape and initial burst of harmonics
+# pair       0..1      0.80    Level of the second string in each course
+# shimmer    0..1      0.46    Tuning spread, stereo separation and chorus
+# mute       0..1      0       Blend from open strings to a dead stroke
+# pan       -1..1      0       Stereo placement
+#
+# Lundsfryd 12-string, bank 0 / program 0. Play D2–A4 at sounding pitch.
+# The octave string gives way to a unison at C4. Use mute=1 for the
+# A#4/B4 dead stroke. Play the upper mapping's major and minor strums
+# as rolled chords, leaving the high keys available for melody.
+
+sr=48000 ch=2 bpm=116 step=1/2b root=D3 scale=major
+
+# Sketch guitar ----------------------------------------------------------
+
+~tss.low:  adsr attack=32ms:s decay=5.7s:exp sustain=0 release=66ms:exp
+~tss.high: adsr attack=17ms:s decay=4.2s:exp sustain=0 release=58ms:exp
+~tss.edge: adsr attack=3ms hold=16ms decay=850ms:exp sustain=0 release=68ms:exp
+~tss.ring: adsr attack=8ms hold=30ms decay=1.66s:exp sustain=0 release=68ms:exp
+~tss.hit:  env attack=4ms hold=9ms decay=133ms:exp
+
+twelve_string_guitar_simple:
+v=(${vel=0.76})
+s=(${shimmer=0.46})
+m=(${mute=0})
+p=(${pick=0.58})
+light=(0.37+0.85*${tone=0.54}+0.25*$v)
+low=(1/(1+(($pitch-51)*7)db))
+oct=(1/(1+(($pitch-59.5)*180)db))
+key=($pitch+0.046+0.08*$v*~tss.hit)
+mate=($key+12*$oct+0.13*$s)
+osc pitch=$key phase=0.51 amp=0.41-0.18*$low
+osc wave=saw pitch=$key phase=0.04 amp=$light*(0.68+0.53*~tss.edge)
+add
+osc pitch=$mate phase=0.23 amp=0.53
+osc wave=pulse pitch=$mate pw=0.095 phase=0.07 amp=$light*(0.49+0.73*~tss.ring)
+add | gain level=${pair=0.80}
+lr.merge | width amount=0.43*$s
+filter type=hp12 freq=76 q=0.73
+filter type=lp12 freq=$light*(2200+5900*~tss.ring) track=0.25 q=0.76
+chorus voices=2 delay=9ms depth=0.27 rate=0.74 level=0.59*$s
+gain level=(1-$m)*($low*~tss.low+(1-$low)*~tss.high)
+osc wave=noise seed=63 | filter type=bp12 freq=4900*$light q=0.84
+gain level=(1.28+0.38*$v)*$p
+osc freq=95 amp=0.90*$m
+add | gain level=~tss.hit
+add
+eq type=peak freq=176 gain=1.38 q=1.78
+gain level=$amp*$v*$v*(0.66+0.18*~tss.edge)/(0.88+0.36*$p*$p*$light*$light)
+pan pos=${pan=0}
+
+# Paired steel strings ---------------------------------------------------
+
+~ts.bass:   adsr attack=34ms:s decay=5.9s:exp sustain=0 release=68ms:exp
+~ts.mid:    adsr attack=23ms:s decay=3.65s:exp sustain=0 release=60ms:exp
+~ts.top:    adsr attack=15ms:s decay=4.4s:exp sustain=0 release=55ms:exp
+~ts.second: ramp dur=13ms from=0 to=1 sync=key
+~ts.flash:  adsr attack=5ms hold=18ms decay=820ms:exp sustain=0 release=68ms:exp
+~ts.wire:   adsr attack=43ms:s hold=71ms decay=2.36s:exp sustain=0 release=68ms:exp
+~ts.bend:   env attack=1ms decay=212ms:exp
+~ts.pick:   env attack=3ms hold=8ms decay=69ms:exp
+~ts.wood:   adsr attack=13ms:s hold=8ms decay=305ms:exp sustain=0 release=57ms:exp
+~ts.waver:  lfo shape=rand.smooth rate=2.7 seed=37 sync=free
+
+twelve_string_guitar:
+v=(${vel=0.76})
+p=(${pick=0.58})
+s=(${shimmer=0.46})
+m=(${mute=0})
+light=(0.34+0.92*${tone=0.54}+0.21*$v)
+partner=(${pair=0.80})
+# Blend through the SF2 velocity split at 95. The open G3 and E4
+# courses have especially strong upper partials.
+hard=(1/(1+((0.746-$v)*149)db))
+oct=(1/(1+(($pitch-59.5)*180)db))
+bass=(1/(1+(($pitch-51)*7)db))
+deep=(1/(1+(($pitch-42)*12)db))
+g=(1/(1+($pitch-55)*($pitch-55)/6))
+high=(1/(1+((65.5-$pitch)*14)db))
+e=(1/(1+($pitch-64)*($pitch-64)/3))
+key=($pitch+0.044+0.013*$g+0.067*$deep+0.059*$high+(0.055+0.14*$v)*~ts.bend)
+split=(0.088-0.36*$deep-0.19*$high-0.15*$e-0.041*$g+0.023*~ts.waver)
+mate=($key+12*$oct+$s*$split-0.08*~ts.bend)
+# Main string. Low E favors the octave. On the G course the fifth
+# harmonic rings against the third harmonic of the thinner string.
+osc pitch=$key phase=0.06 amp=0.81-0.48*$deep-0.51*$g-0.37*$high-0.18*$e
+osc pitch=$key+12.007 phase=0.34 amp=0.27+0.26*$deep+0.36*$high+0.18*$e
+add
+osc pitch=$key+19.035 phase=0.78 amp=0.21+0.24*$g+0.21*$deep*$hard+0.19*$high+0.24*$e
+osc pitch=$key+24.032 phase=0.49 amp=0.16+0.17*$deep
+add
+osc pitch=$key+27.907 phase=0.17 amp=0.12+0.25*$deep+0.32*$g+0.11*$high
+add | gain level=$light*(0.68+0.66*~ts.flash)
+add
+# Second string. A softer stroke lets the thin string's upper partials
+# come through, especially around the transition to unison courses.
+osc pitch=$mate phase=0.10 amp=0.82-0.33*$bass*$hard-0.14*$e-0.41*$g*(1-$hard)-0.52*$high
+osc pitch=$mate+12.008 phase=0.60 amp=0.38+0.21*$high+0.14*$oct+0.16*$e
+osc pitch=$mate+19.038 phase=0.31 amp=0.22+0.64*$g+0.21*$high
+add
+osc pitch=$mate+24.043 phase=0.87 amp=0.17+0.21*$deep
+add
+osc pitch=$mate+27.931 phase=0.47 amp=0.12+0.18*$g+0.13*$high
+add | gain level=$light*(1.12-0.29*$hard+0.41*~ts.flash)
+add | gain level=$partner*~ts.second
+lr.merge | width amount=0.54*$s
+# The bright edge at the bridge dies away ahead of the low harmonics.
+osc wave=pulse pitch=$key+0.11 pw=0.074+0.029*$hard phase=0.39
+osc wave=pulse pitch=$mate+0.08 pw=0.103 phase=0.71 amp=$partner
+add
+filter type=hp24 freq=1390 track=0.69 q=0.76
+filter type=lp12 freq=$light*(3250+3300*~ts.wire+2100*~ts.flash) q=0.73
+filter type=ap12 freq=2310 q=1.76
+gain level=$light*(0.94-0.65*$bass-0.14*$g+0.67/(1+($pitch-50)*($pitch-50)/5))*(0.035+(0.48+0.76*$p)*~ts.wire)
+add
+# Pick scrape feeding a short, pitched rattle.
+osc wave=noise seed=13 | filter type=hp12 freq=2100 q=0.72
+filter type=lp12 freq=8300*$light q=0.74
+gain level=~ts.pick
+comb pitch=$key+0.06 feedback=0.966 damp=0.20
+gain level=$p*$light*(0.64+0.24*$hard-0.38*$g+0.59*$hard*$e)
+add
+chorus voices=2 delay=11ms depth=0.23 rate=0.67 level=0.65*$s
+gain level=$bass*~ts.bass+(1-$bass)*($oct*~ts.mid+(1-$oct)*~ts.top)
+gain level=(1-$m)*(0.81+(0.29+0.52*$p+0.32*$g-0.15*$bass)*~ts.flash)
+# A stopped stroke leaves the air and top modes at 94 and 175 Hz.
+osc freq=94 phase=0.04 amp=0.13+0.66*$m
+osc freq=175 phase=0.37 amp=0.10+0.17*$m
+add | gain level=~ts.wood
+osc wave=noise seed=53 | filter type=bp12 freq=4300*$light q=0.85
+gain level=(0.70+2.32*$m)*$p*~ts.pick
+add
+add
+filter type=hp12 freq=69 q=0.73
+eq type=peak freq=186 q=2.3 gain=1.34
+eq type=peak freq=419 q=2.1 gain=1.18
+# Leave headroom when a bright tone and a hard pick coincide.
+trim=(0.81+0.56*$p*$p*$light*$light)
+gain level=$amp*$v*$v*(0.69+0.19*$bass-0.09*$g-0.07*$high)/$trim
+pan pos=${pan=0}
+
+# Optional room ----------------------------------------------------------
+
+@room: tail=2.8s
+reverb type=dattorro decay=1.68s size=0.86 predelay=17ms damp=0.49 width=0.96 mix=0.17
+
+@master:
+dcblock freq=32
+gain level=4.5db
+limit ceiling=-1db release=73ms
+
+# Silver Thread  /  D major, 6/8
+# Call. The low D rings across a rising figure on the top two courses.
+&call: [A3 D4 E4 F#4 . E4 | D4 B3 . A3 . . | B3 D4 E4 G4 F#4 D4 | E4 . . A3 . .]
+&bass: [D2 A2 | G2 D3 | B2 G2 | A2 E3]
+&touch: [0.79 0.69 0.74 0.86 0.71 0.67]
+&air: [1.32b 0.92b 0.47b 1.08b 0.51b 0.53b]
+: twelve_string_guitar_simple pitch=&call dur=&air vel=&touch amp=0.32 pan=-0.08 >>@room
+: twelve_string_guitar_simple pitch=&bass step=1.5b dur=1.84b vel=0.71 amp=0.28 tone=0.41 pan=-0.10 >>@room
+
+# Answer. Take the pickup up to high A, then fall back to the open D.
+&answer: [A3 D4 E4 F#4 A4 F#4 | G4 . E4 D4 B3 . | C#4 E4 G4 F#4 E4 C#4 | D4 . . . . .]
+&reply: [D2 A2 | G2 D3 | A2 E3 | D2 A2]
+&lift: [0.78 0.70 0.73 0.84 0.76 0.67]
+: twelve_string_guitar pitch=&answer dur=&air vel=&lift amp=0.33 shimmer=0.57 pan=0.09 >>@room
+: twelve_string_guitar pitch=&reply step=1.5b dur=1.84b vel=0.75 amp=0.28 tone=0.41 pan=0.08 >>@room
+
+# Duet. Keep the low roll in two, with three accents against it above.
+bpm=120
+&roll: [B2 F#3 D4 B3 F#3 D4 | G2 D3 B3 G3 D3 B3 | D2 A2 F#3 D3 A2 F#3 | A2 E3 C#4 A3 E3 C#4 | \
+        B2 F#3 D4 B3 F#3 D4 | G2 D3 B3 G3 D3 B3 | E2 B2 G3 A2 E3 G3 | D2 A2 F#3 A3 D4 .]
+&top: [F#4 . E4 . D4 . | B3 . D4 E4 . D4 | F#4 . A4 . F#4 . | E4 . . . C#4 E4 | \
+       F#4 . E4 . D4 . | G4 F#4 D4 B3 . . | B3 D4 E4 G4 F#4 E4 | D4 . . . . .]
+&pulse: [0.79 0.60 0.68 0.72 0.59 0.65]
+&arc: [0.83 0.67 0.78 0.81 0.74 0.69]
+&brush: [0.59 0.34 0.43 0.50 0.33 0.37]
+: twelve_string_guitar_simple pitch=&roll dur=1.04b amp=0.26 vel=&pulse pick=&brush pair=0.64 pan=-0.35 >>@room
+: twelve_string_guitar pitch=&top dur=&air amp=0.35 vel=&arc tone=0.61 shimmer=0.63 pan=0.28 >>@room
+
+# Swap roles. Brush four courses in 34 ms, then catch the strings
+# with the heel of the hand. The other guitar walks up from the bass.
+&stroke: [G2 B2 D3 G3 G3 | D3 F#3 A3 D4 D4 | E2 B2 E3 G3 G3 | A2 E3 A3 C#4 C#4]
+# At 120 bpm the first four steps together span two beats.
+&time: [12ms 12ms 10ms 966ms 1b]
+&hold: [1.96b 1.91b 1.87b 1.82b 0.35b]
+&stop: [0 0 0 0 1]
+&hand: [0.79 0.74 0.71 0.67 0.73]
+&line: [B3 . A3 G3 B3 D4 | A3 . F#3 D3 F#3 A3 | G3 A3 B3 E4 D4 B3 | A3 B3 C#4 E4 . .]
+: twelve_string_guitar pitch=&stroke step=&time dur=&hold mute=&stop vel=&hand amp=0.24 tone=0.38 pick=0.39 pan=0.32 >>@room
+: twelve_string_guitar_simple pitch=&line dur=&air vel=&touch amp=0.32 tone=0.62 shimmer=0.62 pan=-0.29 >>@room
+
+# Reprise in thirds. Broaden the last cadence and let both guitars ring.
+bpm=114
+&thirds: [F#3 B3 C#4 D4 . C#4 | B3 G3 . F#3 . . | G3 B3 C#4 E4 D4 B3 | C#4 . . E4 D4 C#4]
+&return: [A3 D4 E4 F#4 . E4 | D4 B3 . A3 . . | B3 D4 E4 G4 F#4 D4 | E4 . . G4 F#4 E4]
+&push: [0.85 0.74 0.78 0.91 0.78 0.73]
+: twelve_string_guitar_simple pitch=&bass step=1.5b dur=1.65b vel=0.75 amp=0.26 tone=0.42 pan=-0.19 >>@room
+: twelve_string_guitar_simple pitch=&thirds dur=&air vel=&lift amp=0.27 pair=0.72 pan=-0.33 >>@room
+: twelve_string_guitar pitch=&return dur=&air vel=&push amp=0.32 pick=0.68 shimmer=0.71 pan=0.29 >>@room
+
+bpm=94
+&open: [D2 A2 D3 . . .]
+&close: [. . . F#3 A3 D4]
+: twelve_string_guitar_simple pitch=&open step=1/10b dur=4.5b vel=0.73 amp=0.23 tone=0.36 pan=-0.22 >>@room
+: twelve_string_guitar pitch=&close step=1/10b dur=4b vel=0.77 amp=0.26 shimmer=0.61 pan=0.22 >>@room

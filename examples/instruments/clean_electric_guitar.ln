@@ -1,0 +1,240 @@
+# Clean electric guitar  /  Glass Beach
+#
+# Copy either guitar with the signals immediately above it. For the
+# optional plate, copy @plate too and append >>@plate to the part.
+#   : clean_electric_guitar_simple pitch=A2,E3,C#4 dur=1.5b amp=0.16
+#   : clean_electric_guitar pitch=E4 dur=2b amp=0.28 solo=0.67 vib=0.48
+#
+# Control    Range   Default   Both guitars
+# vel        0..1      0.76    Playing strength, silent at zero
+# tone       0..1      0.55    Rolled off to bright single-coil tone
+# pick       0..1      0.57    Pick scrape and initial snap
+# chime      0..1      0.62    Bell-like upper harmonics
+# solo       0..1      0.28    Rounder attack, longer sustain and stereo chorus
+# pan       -1..1      0       Stereo placement
+#                              Full guitar only
+# vib        0..1      0.18    Delayed finger vibrato, up to 19 cents
+#
+# Play E2–D6 at sounding pitch. Use solo=0 for El. GTR (Clean), bank 0
+# program 27, or solo=1 for the sustained sound of Roland Solo Strat.
+# The Roland preset raises its recordings an octave to sound at pitch.
+
+sr=48000 ch=2 bpm=112 step=1/2b root=A3 scale=major
+
+# Sketch guitar ----------------------------------------------------------
+
+~ces.low:  adsr attack=41ms:s decay=6.9s:exp sustain=0 release=195ms:exp
+~ces.high: adsr attack=17ms:s decay=3.35s:exp sustain=0 release=182ms:exp
+~ces.solo: adsr attack=22ms:s decay=540ms:exp sustain=0.60 release=773ms:exp
+~ces.ring: adsr attack=12ms:s decay=2.65s:exp sustain=0 release=146ms:exp
+~ces.pick: env attack=3ms hold=7ms decay=96ms:exp
+
+clean_electric_guitar_simple:
+v=(${vel=0.76})
+s=(${solo=0.28})
+b=(${chime=0.62})
+p=(${pick=0.57})
+light=(0.42+0.78*${tone=0.55}+0.25*$v)
+low=(1/(1+(($pitch-57)*3)db))
+key=($pitch+0.14*$v*~ces.pick)
+osc pitch=$key phase=0.17 amp=0.67
+osc pitch=$key+12.006 phase=0.46 amp=0.29+0.27*$low+0.21*$s
+add
+osc pitch=$key+19.038 phase=0.73 amp=0.33+0.16*$low+0.27*$s
+osc pitch=$key+24.034 phase=0.08 amp=0.24+0.13*$low
+add | gain level=$light*(0.62+0.43*~ces.ring)
+add
+# A short pulse excites the pickup resonance around 2.3 kHz.
+osc wave=pulse pitch=$key+0.065 pw=0.061 phase=0.29
+filter type=bp12 freq=2280*$light q=1.85
+gain level=$b*(1-0.85*$s)*(0.80+2.27*~ces.ring)
+add
+filter type=lp12 freq=3900*$light q=0.73
+gain level=(1-$s)*($low*~ces.low+(1-$low)*~ces.high)+$s*~ces.solo
+osc wave=noise seed=73 | filter type=bp12 freq=3670*$light q=0.84
+gain level=$p*(0.44+0.96*$v*$v+1.48*$s)*~ces.pick
+add
+chorus voices=2 delay=9ms depth=0.22 rate=0.57 level=0.43*$s
+gain level=0.53*$amp*$v*$v*(1+0.35*$s+0.28*~ces.pick)/(0.87+0.32*$p*$p+0.13*$b*$light)
+pan pos=${pan=0}
+
+# Single-coil guitar -----------------------------------------------------
+
+~ce.bass:   adsr attack=52ms:s hold=28ms decay=7.65s:exp sustain=0 release=207ms:exp
+~ce.neck:   adsr attack=19ms:s hold=8ms decay=4.88s:exp sustain=0 release=196ms:exp
+~ce.high:   adsr attack=14ms:s hold=8ms decay=2.95s:exp sustain=0 release=180ms:exp
+~ce.solo:   adsr attack=23ms:s hold=10ms decay=512ms:exp sustain=0.60 release=796ms:exp
+~ce.wire:   adsr attack=7ms hold=36ms decay=2.17s:exp sustain=0 release=146ms:exp
+~ce.glass:  adsr attack=10ms:s hold=12ms decay=3.46s:exp sustain=0 release=157ms:exp
+~ce.snap:   env attack=3ms hold=4ms decay=104ms:exp
+~ce.bend:   env attack=1ms decay=258ms:exp
+~ce.fret:   adsr attack=0ms decay=0ms sustain=1 release=172ms:exp
+~ce.lift:   adsr attack=0ms decay=0ms sustain=1 release=11ms:exp
+~ce.vib:    lfo shape=sine rate=5.28hz sync=key
+~ce.depth:  adsr attack=460ms:in decay=0ms sustain=1 release=208ms:exp
+
+clean_electric_guitar:
+v=(${vel=0.76})
+p=(${pick=0.57})
+s=(${solo=0.28})
+b=(${chime=0.62})
+t=(${tone=0.55})
+light=(0.43+0.78*$t+0.19*$v)
+# The medium stroke has a particularly glassy ring. Harder strokes
+# expose a different set of partials and a sharper pick transient.
+med=(1/(1+((0.626-$v)*192)db))
+firm=(1/(1+((0.752-$v)*214)db))
+hard=(1/(1+((0.878-$v)*224)db))
+bass=(1/(1+(($pitch-51)*5)db))
+high=(1/(1+((68-$pitch)*5)db))
+top=(1/(1+((82-$pitch)*9)db))
+mid=(1/(1+($pitch-61)*($pitch-61)/14))
+d=(1/(1+($pitch-50)*($pitch-50)/6))
+a=(1/(1+($pitch-69)*($pitch-69)/10))
+e=(1/(1+($pitch-76)*($pitch-76)/7))
+bend=((0.04+0.15*$v*$p)*~ce.bend)
+key=($pitch+0.016*$firm-0.032*$s+$bend+0.19*${vib=0.18}*~ce.vib*~ce.depth)
+# Wound strings carry the octave and twelfth. The solo pickup brings
+# out the third harmonic near C4, with a second peak at the octave on A4.
+osc pitch=$key phase=0.08 amp=0.68-0.15*$bass-0.31*$s*$mid-0.15*$top-0.12*$e
+oct=(0.53+0.045*$bass-0.29*$high-0.11*$e+0.39*$top)
+osc pitch=$key+12.006 phase=0.41 amp=$oct+$s*(0.11+0.47*$a-0.26*$mid)
+add
+third=(0.48+0.22*$bass-0.32*$a+0.33*$e-0.23*$top)
+osc pitch=$key+19.031 phase=0.79 amp=$third+$s*(0.81*$mid+0.13*$a)
+osc pitch=$key+24.022 phase=0.22 amp=0.37+0.06*$bass-0.14*$mid-0.28*$top
+add | gain level=$light*(0.58+0.46*~ce.glass+0.37*$s)
+add
+# As the note rises the pickup peak moves from H9 on C4 through H7
+# on E4 and H5 on A4. Stretch the upper modes slightly for the bell tone.
+glass=(1-0.52*$firm+0.39*$hard+0.74*$hard*$d)
+osc pitch=$key+27.904 phase=0.66 amp=0.23+0.41*$a+(0.21+0.71*($med-$firm))*$e
+osc pitch=$key+31.078 phase=0.13 amp=0.18+0.48*$mid
+add
+osc pitch=$key+33.745 phase=0.52 amp=0.12+0.61*$mid
+add
+osc pitch=$key+36.075 phase=0.91 amp=0.07+0.32*$mid
+osc pitch=$key+38.132 phase=0.31 amp=0.05+0.45*$mid
+add
+add
+eq type=peak freq=2300 q=3.1 gain=1.94
+filter type=lp12 freq=3640*$light q=0.70
+gain level=$b*$light*$glass*(1-0.93*$s)*(0.70-0.31*$firm+1.00*~ce.glass+0.43*$firm*~ce.wire)
+add
+# Bridge detail. Pick angle changes the spacing of the spectral notches.
+osc wave=pulse pitch=$key+0.13 pw=0.088-0.043*$p phase=0.54
+filter type=hp24 freq=1550 track=0.53 q=0.74
+filter type=lp12 freq=$light*(2300+3910*~ce.wire) q=0.79
+filter type=ap12 freq=2990 q=1.64
+gain level=$light*(0.27+0.47*$p+0.69*$hard)*(1-0.69*$s)*~ce.wire
+add
+filter type=lp12 freq=(3890+2540*~ce.wire)*$light q=0.74
+# Crossfade from the decaying string into the Roland's sustained loop.
+ring=($bass*~ce.bass+(1-$bass)*((1-$high)*~ce.neck+$high*~ce.high))
+gain level=(1-$s)*$ring*(0.94+0.16*$firm*~ce.wire+0.29*~ce.bend)+$s*~ce.solo
+# The plectrum slips past the string, exciting a short tuned rattle.
+osc wave=noise seed=37 | filter type=bp12 freq=3300*$light q=0.91
+gain level=~ce.snap
+comb pitch=$pitch+0.092 feedback=0.88 damp=0.24
+gain level=$p*(1.09+0.24*$med+1.47*$hard+0.84*$s*(1-$hard))*(1-0.41*$bass)
+add
+# A separate fret-noise layer enters at velocity 120 on the solo patch.
+fret=(1/(1+((0.94-$v)*370)db))
+osc wave=noise seed=17 | filter type=bp12 freq=5480 q=1.48
+gain level=0.28*$s*$fret*(~ce.fret-~ce.lift)
+add
+chorus voices=2 delay=11ms rate=0.72 depth=0.18 level=0.47*$s
+trim=(0.79+0.19*$hard+0.14*$bass+0.52*$p*$p)
+bright=($b*(1-$s)*(0.30+0.98*$mid+0.39*$hard))
+gain level=$amp*$v*$v*0.72/($trim+$bright)
+pan pos=${pan=0}
+
+# Optional plate ---------------------------------------------------------
+
+@plate: tail=3.1s
+dcblock freq=32
+distort type=soft drive=0.026 cutoff=7900
+reverb type=dattorro decay=1.86s size=0.82 predelay=21ms damp=0.41 mod=0.19 width=0.97 mix=0.19
+
+@master:
+gain level=5db
+limit ceiling=-1db release=71ms
+
+# Glass Beach  /  A major, 4/4
+# Call. Keep the low A ringing under a three-note pickup into E.
+&call: [. C#4 D4 E4 . . B3 C#4 | A3 . . E4 . C#4 B3 . | \
+        . C#4 D4 E4 . F#4 E4 C#4 | B3 . . . . . . .]
+&roots: [A2 E3 | D3 A2 | F#2 C#3 | E2 B2]
+&touch: [0.79 0.67 0.72 0.84 0.69 0.76 0.73 0.68]
+&length: [1.32b 0.43b 0.46b 1.36b 0.49b 0.45b 0.46b 0.44b | \
+          1.39b 0.43b 0.47b 0.86b 0.45b 0.46b 0.90b 0.42b | \
+          0.43b 0.44b 0.46b 0.91b 0.46b 0.43b 0.44b 0.46b | \
+          1.36b 0.43b 0.45b 0.46b 0.45b 0.46b 0.44b 0.45b]
+: clean_electric_guitar_simple pitch=&call vel=&touch dur=&length amp=0.36 solo=0.08 pan=-0.08 >>@plate
+: clean_electric_guitar_simple pitch=&roots step=2b vel=0.71 dur=1.87b amp=0.28 chime=0.37 pan=-0.11 >>@plate
+
+# Answer. Climb to A and lean into the held notes.
+&answer: [. C#4 D4 E4 . . F#4 G#4 | A4 . . F#4 . E4 D4 . | \
+          . E4 F#4 A4 . B4 A4 F#4 | E4 . . . . . . .]
+&bass: [A2 E3 | D3 A2 | B2 F#3 | A2 E3]
+&hold: [1.34b 0.43b 0.45b 1.37b 0.49b 0.43b 0.46b 0.44b | \
+        1.40b 0.43b 0.47b 0.91b 0.45b 0.46b 0.87b 0.42b | \
+        0.43b 0.44b 0.46b 0.91b 0.46b 0.43b 0.44b 0.46b | 2.92b]
+: clean_electric_guitar pitch=&answer vel=&touch dur=&hold amp=0.34 chime=0.69 vib=0.42 pan=0.09 >>@plate
+: clean_electric_guitar pitch=&bass step=2b vel=0.72 dur=1.87b amp=0.28 tone=0.42 pan=0.11 >>@plate
+
+# Duet. The guitar on the left picks across open strings. On the right
+# alternate short, bright replies with a sustained solo tone.
+bpm=116
+&roll: [F#2 C#3 A3 E4 C#3 A3 E4 C#3 | D3 A3 E4 F#4 A3 E4 F#4 A3 | \
+        A2 E3 B3 C#4 E3 B3 C#4 E3 | E2 B2 G#3 B3 B2 G#3 B3 G#3 | \
+        F#2 C#3 A3 E4 C#3 A3 E4 C#3 | D3 A3 E4 F#4 A3 E4 F#4 A3 | \
+        B2 F#3 A3 D4 E2 B2 D3 G#3 | A2 E3 B3 C#4 E4 . . .]
+&lead: [A4 . . C#5 . B4 A4 . | F#4 . E4 . . F#4 A4 B4 | \
+        C#5 . . E5 . C#5 B4 A4 | G#4 . . . . . E4 G#4 | \
+        A4 . . C#5 . B4 A4 . | D5 . C#5 . . B4 A4 F#4 | \
+        F#4 A4 B4 D5 C#5 B4 G#4 B4 | A4 . . . . . . .]
+&gate: [1.39b 0.4b 0.4b 0.88b 0.4b 0.45b 0.91b 0.42b | \
+        0.88b 0.4b 1.39b 0.4b 0.4b 0.45b 0.45b 0.43b | \
+        1.38b 0.4b 0.4b 0.88b 0.4b 0.45b 0.45b 0.45b | \
+        2.82b 0.4b 0.4b 0.4b 0.4b 0.4b 0.46b 0.43b | \
+        1.39b 0.4b 0.4b 0.88b 0.4b 0.45b 0.91b 0.42b | \
+        0.88b 0.4b 1.39b 0.4b 0.4b 0.45b 0.45b 0.43b | \
+        0.44b 0.46b 0.43b 0.45b 0.47b 0.44b 0.42b 0.46b | 3.27b]
+&pulse: [0.79 0.58 0.66 0.74 0.59 0.62 0.72 0.57]
+&arc: [0.83 0.71 0.75 0.86 0.74 0.70 0.76 0.72]
+&color: [0.76 0.23 0.28 0.12 0.23 0.25 0.47 0.23]
+: clean_electric_guitar_simple pitch=&roll dur=1.14b vel=&pulse amp=0.26 pick=0.38 solo=0.14 pan=-0.39 >>@plate
+: clean_electric_guitar pitch=&lead dur=&gate vel=&arc amp=0.35 solo=&color vib=0.54 tone=0.59 pan=0.32 >>@plate
+
+# Swap registers. A lower melody on the full guitar meets clipped
+# sixteenth-note double stops on the sketch guitar.
+&run: [D3 . E3 F#3 . A3 B3 A3 | C#3 . E3 F#3 . E3 C#3 . | \
+       B2 . D3 E3 . F#3 A3 F#3 | E3 . G#3 B3 D4 B3 G#3 E3]
+&stabs: [. . F#4,A4 . . . . E4,A4 . . F#4,A4 . . C#4,E4 . . | \
+         . . E4,A4 . . . . C#4,E4 . . E4,A4 . . . . . | \
+         . . D4,F#4 . . . . D4,A4 . . D4,F#4 . . E4,A4 . . | \
+         . . D4,G#4 . . . . E4,B4 . . D4,G#4 . . . . .]
+&pluck: [0.55 0.44 0.52 0.71 0.49 0.43 0.60 0.52]
+&stride: [0.91b 0.4b 0.46b 0.87b 0.42b 0.45b 0.47b 0.42b | \
+          0.91b 0.4b 0.46b 0.47b 0.42b 0.45b 0.47b 0.42b]
+: clean_electric_guitar pitch=&run vel=&arc dur=&stride amp=0.35 pick=&pluck solo=0.44 pan=0.26 >>@plate
+: clean_electric_guitar_simple pitch=&stabs step=1/4b vel=0.74 dur=0.21b amp=0.25 solo=0 chime=0.74 pan=-0.32 >>@plate
+
+# The opening motif returns in parallel thirds and expands into a run.
+bpm=112
+&lower: [. A3 B3 C#4 . . G#3 A3 | F#3 . . C#4 . A3 G#3 . | \
+         . A3 B3 C#4 . D4 C#4 A3 | G#3 . . . . . . .]
+&upper: [. C#4 D4 E4 . . B3 C#4 | A3 . . E4 . C#4 B3 . | \
+         . C#4 D4 E4 . F#4 E4 C#4 | B3 . . E4 F#4 G#4 B4 G#4]
+&push: [0.83 0.74 0.79 0.91 0.77 0.82 0.80 0.76]
+: clean_electric_guitar_simple pitch=&roots step=2b dur=1.87b amp=0.25 vel=0.74 tone=0.40 pan=-0.17 >>@plate
+: clean_electric_guitar_simple pitch=&lower dur=&length vel=&touch amp=0.27 pick=0.42 pan=-0.33 >>@plate
+: clean_electric_guitar pitch=&upper dur=&length vel=&push amp=0.32 chime=0.77 pick=0.64 pan=0.29 >>@plate
+
+# Let an Aadd9 spread out under the high A.
+bpm=92
+&open: [A2 E3 B3 A3 . .]
+&close: [A4 . . . E4 C#4]
+: clean_electric_guitar_simple pitch=&open step=1/8b dur=3.83b vel=0.69 amp=0.23 tone=0.42 pan=-0.25 >>@plate
+: clean_electric_guitar pitch=&close step=1/8b dur=3.26b vel=0.74 amp=0.25 solo=0.49 vib=0.31 pan=0.23 >>@plate
